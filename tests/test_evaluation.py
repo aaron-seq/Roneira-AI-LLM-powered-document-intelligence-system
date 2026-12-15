@@ -6,6 +6,7 @@ Unit tests for Task 6: Accuracy Evaluation
 
 import pytest
 import json
+import math
 from pathlib import Path
 
 # Add src to path
@@ -83,7 +84,44 @@ class TestRAGEvaluator:
         assert "precision_at_k" in metrics
         assert "recall_at_k" in metrics
         assert "mrr" in metrics
-        assert "ndcg" in metrics
+        assert metrics["ndcg"] == pytest.approx(1.0)
+
+    def test_ndcg_discounts_a_high_grade_at_a_lower_rank(self):
+        sample = EvaluationSample(
+            query="test query",
+            retrieved_contexts=["partly relevant", "best"],
+            ground_truth_contexts=["best"],
+            relevance_scores=[0.25, 1.0],
+        )
+
+        metrics = RAGEvaluator().evaluate_retrieval([sample])
+
+        rank_two = 1 / math.log2(3)
+        assert metrics["ndcg"] == pytest.approx(
+            (0.25 + rank_two) / (1.0 + 0.25 * rank_two)
+        )
+
+    def test_ndcg_counts_a_repeated_context_only_once(self):
+        sample = EvaluationSample(
+            query="test query",
+            retrieved_contexts=["found", "found", "other"],
+            ground_truth_contexts=["found", "missing"],
+        )
+
+        metrics = RAGEvaluator().evaluate_retrieval([sample])
+
+        assert metrics["ndcg"] == pytest.approx(1.0 / (1.0 + 1.0 / math.log2(3)))
+
+    def test_ndcg_uses_binary_relevance_for_ungraded_contexts(self):
+        sample = EvaluationSample(
+            query="test query",
+            retrieved_contexts=["irrelevant", "relevant"],
+            ground_truth_contexts=["relevant"],
+        )
+
+        metrics = RAGEvaluator().evaluate_retrieval([sample])
+
+        assert metrics["ndcg"] == pytest.approx(1.0 / math.log2(3))
 
     def test_evaluate_generation(self):
         """Test generation metrics calculation."""

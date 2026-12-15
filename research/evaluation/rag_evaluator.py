@@ -96,6 +96,7 @@ class EvaluationSample:
     actual_answer: Optional[str] = None
     retrieved_contexts: List[str] = field(default_factory=list)
     ground_truth_contexts: List[str] = field(default_factory=list)
+    # Optional nonnegative grades in retrieved_contexts order.
     relevance_scores: List[float] = field(default_factory=list)
     latency: float = 0.0
     metadata: Dict[str, Any] = field(default_factory=dict)
@@ -363,18 +364,21 @@ class RAGEvaluator:
         if not retrieved or not relevant:
             return 0.0
 
-        # DCG
+        # Use one gain per context for both rankings. Unreturned ground truth
+        # remains in the ideal ranking with its binary relevance.
+        gains = dict.fromkeys(relevant, 1.0)
+        seen = set()
         dcg = 0.0
         for i, doc in enumerate(retrieved):
-            rel = 1.0 if doc in relevant else 0.0
-            if scores and i < len(scores):
-                rel = scores[i]
-            dcg += rel / math.log2(i + 2)  # i+2 because log_2(1) = 0
+            if doc in seen:
+                continue
+            seen.add(doc)
+            gain = scores[i] if i < len(scores) else gains.get(doc, 0.0)
+            gains[doc] = gain
+            dcg += gain / math.log2(i + 2)
 
-        # Ideal DCG
-        ideal_rels = sorted([1.0] * len(relevant), reverse=True)
-        idcg = sum(rel / math.log2(i + 2) for i, rel in enumerate(ideal_rels))
-
+        ideal_gains = sorted(gains.values(), reverse=True)
+        idcg = sum(gain / math.log2(i + 2) for i, gain in enumerate(ideal_gains))
         return dcg / idcg if idcg > 0 else 0.0
 
     def evaluate_generation(
