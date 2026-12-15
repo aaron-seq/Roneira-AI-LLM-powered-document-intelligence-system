@@ -1,80 +1,157 @@
-import React, { useState, useEffect } from 'react';
-import { 
-    Grid, 
-    Card, 
-    CardContent, 
-    Typography, 
-    Box, 
-    Chip,
-    IconButton,
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+    Alert,
+    Box,
     Button,
+    Card,
+    CardContent,
+    Chip,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogContentText,
+    DialogTitle,
+    Grid,
+    IconButton,
+    LinearProgress,
+    List,
+    ListItem,
+    ListItemButton,
     Skeleton,
-    LinearProgress
+    Stack,
+    Tooltip,
+    Typography,
 } from '@mui/material';
-import { 
-    Article, 
-    CheckCircle, 
-    Refresh,
+import { alpha } from '@mui/material/styles';
+import {
+    Article,
     AutoAwesome,
+    CheckCircle,
+    DeleteOutline,
+    ErrorOutline,
+    HourglassTop,
+    Memory,
     PieChart,
-    Timeline,
+    Refresh,
+    Schedule,
     Storage,
-    Memory
+    Timeline,
+    UploadFile,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
+import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
-import { describeHealth, formatFeedback } from './indicators';
+import { palette } from '../../styles/palette';
+import { extractErrorMessage } from '../../utils/errors';
+import {
+    describeHealth,
+    formatFeedback,
+    formatFileSize,
+    getStatusMeta,
+} from './indicators';
+
+const PAGE_SIZE = 10;
+
+type StatusFilter = 'all' | 'completed' | 'processing' | 'queued' | 'failed';
+
+interface DocumentListItem {
+    document_id: string;
+    status: string;
+    progress?: number;
+    message?: string | null;
+    filename?: string | null;
+    error?: string | null;
+    page_count?: number | null;
+    word_count?: number | null;
+    chunk_count?: number;
+    size_bytes?: number;
+    embeddings_are_real?: boolean;
+}
+
+interface HealthComponent {
+    status: string;
+    detail?: string | null;
+}
+
+interface HealthResponse {
+    status?: string;
+    components?: Record<string, HealthComponent>;
+}
+
+interface DashboardMetrics {
+    total_documents?: number;
+    documents_by_status?: Record<string, number>;
+    indexed_chunks?: number;
+    total_words?: number;
+    feedback?: {
+        total: number;
+        satisfaction_rate: number | null;
+    };
+    embeddings_are_real?: boolean;
+    ai_enrichment_available?: boolean;
+}
 
 interface MetricCardProps {
     title: string;
     value: string | number;
     subValue?: string;
     icon: React.ReactNode;
-    gradient: string;
-    glowColor: string;
+    accentColor: string;
     loading?: boolean;
 }
 
-const MetricCard = ({ title, value, subValue, icon, gradient, glowColor, loading }: MetricCardProps) => (
-    <Card sx={{ 
-        height: '100%',
-        cursor: 'pointer',
-        position: 'relative',
-        overflow: 'hidden',
-        '&:hover': { 
-            transform: 'translateY(-4px)',
-            boxShadow: `0 20px 60px rgba(0, 0, 0, 0.5), ${glowColor}` 
-        },
-        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
-    }}>
-        <Box sx={{ 
-            position: 'absolute', top: 0, right: 0, width: '100px', height: '100px', 
-            background: gradient, opacity: 0.1, borderRadius: '0 0 0 100%' 
-        }} />
-        
+const MetricCard = ({ title, value, subValue, icon, accentColor, loading }: MetricCardProps) => (
+    <Card
+        sx={{
+            height: '100%',
+            position: 'relative',
+            overflow: 'hidden',
+            bgcolor: 'background.paper',
+        }}
+    >
+        <Box
+            sx={{
+                position: 'absolute',
+                top: 0,
+                right: 0,
+                width: 96,
+                height: 96,
+                background: accentColor,
+                opacity: 0.08,
+                borderRadius: '0 0 0 100%',
+            }}
+        />
         <CardContent sx={{ p: 3 }}>
             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 2 }}>
-                <Box sx={{ p: 1.5, borderRadius: 3, background: 'rgba(255,255,255,0.05)', backdropFilter: 'blur(10px)' }}>
+                <Box
+                    sx={{
+                        p: 1.25,
+                        borderRadius: 1.5,
+                        bgcolor: alpha(accentColor, 0.12),
+                        border: `1px solid ${alpha(accentColor, 0.25)}`,
+                        display: 'inline-flex',
+                    }}
+                >
                     {icon}
                 </Box>
             </Box>
-            
+
             <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 600, mb: 0.5 }}>
                 {title}
             </Typography>
-            
+
             {loading ? (
-                <Skeleton variant="text" width={120} height={60} />
+                <Skeleton variant="text" width={120} height={52} />
             ) : (
-                <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
-                    <Typography variant="h3" sx={{ 
-                        fontWeight: 800, 
-                        fontSize: '2.5rem',
-                        background: gradient, 
-                        backgroundClip: 'text', 
-                        WebkitBackgroundClip: 'text', 
-                        color: 'transparent'
-                    }}>
+                <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, flexWrap: 'wrap' }}>
+                    <Typography
+                        variant="h3"
+                        sx={{
+                            fontWeight: 700,
+                            fontSize: '2.25rem',
+                            color: accentColor,
+                        }}
+                    >
                         {value}
                     </Typography>
                     {subValue && (
@@ -88,224 +165,354 @@ const MetricCard = ({ title, value, subValue, icon, gradient, glowColor, loading
     </Card>
 );
 
-const DistributionBar = ({ label, value, color, count }: { label: string, value: number, color: string, count: number }) => (
+const DistributionBar = ({
+    label,
+    value,
+    color,
+    count,
+}: {
+    label: string;
+    value: number;
+    color: string;
+    count: number;
+}) => (
     <Box sx={{ mb: 2 }}>
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
-            <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary', textTransform: 'uppercase' }}>{label}</Typography>
-            <Typography variant="caption" sx={{ fontWeight: 600, color: color }}>{count} docs</Typography>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.75 }}>
+            <Typography
+                variant="caption"
+                sx={{ fontWeight: 600, color: 'text.secondary', textTransform: 'uppercase' }}
+            >
+                {label}
+            </Typography>
+            <Typography variant="caption" sx={{ fontWeight: 600, color }}>
+                {count} docs
+            </Typography>
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-            <LinearProgress 
-                variant="determinate" 
-                value={value} 
-                sx={{ 
-                    flex: 1, height: 8, borderRadius: 4, 
-                    background: 'rgba(255,255,255,0.05)',
-                    '& .MuiLinearProgress-bar': { background: color, borderRadius: 4 }
-                }} 
+            <LinearProgress
+                variant="determinate"
+                value={value}
+                sx={{
+                    flex: 1,
+                    height: 6,
+                    borderRadius: 3,
+                    bgcolor: palette.rule,
+                    '& .MuiLinearProgress-bar': { bgcolor: color, borderRadius: 3 },
+                }}
             />
-            <Typography variant="caption" sx={{ width: 35, textAlign: 'right', color: 'text.secondary' }}>{Math.round(value)}%</Typography>
+            <Typography variant="caption" sx={{ width: 38, textAlign: 'right', color: 'text.secondary' }}>
+                {Math.round(value)}%
+            </Typography>
         </Box>
     </Box>
 );
 
+const STATUS_FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
+    { value: 'all', label: 'All' },
+    { value: 'completed', label: 'Completed' },
+    { value: 'processing', label: 'Processing' },
+    { value: 'queued', label: 'Queued' },
+    { value: 'failed', label: 'Failed' },
+];
+
 const Dashboard = () => {
     const navigate = useNavigate();
-    const [documents, setDocuments] = useState<any[]>([]);
-    const [health, setHealth] = useState<any>(null);
-    const [metrics, setMetrics] = useState<any>(null);
+    const [documents, setDocuments] = useState<DocumentListItem[]>([]);
+    const [totalDocs, setTotalDocs] = useState(0);
+    const [hasMore, setHasMore] = useState(false);
+    const [page, setPage] = useState(0);
+    const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+
+    const [health, setHealth] = useState<HealthResponse | null>(null);
+    const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
     const [loading, setLoading] = useState(true);
-    
-    // Flat accents rather than two-hue gradients. A gradient from ochre to
-    // purple says nothing about the number underneath it, and the palette only
-    // has one accent to spend â€” on provenance.
-    const gradients = {
-        primary: '#D0A215',
-        info: '#5E7A8A',
-        success: '#7A9A5B',
-        warning: '#C25E3F',
-        error: '#C25E3F',
-        dark: '#2A2B26'
-    };
+    const [loadError, setLoadError] = useState<string | null>(null);
 
-    const glows = {
-        primary: '0 0 24px rgba(208, 162, 21, 0.18)',
-        info: '0 0 24px rgba(94, 122, 138, 0.18)',
-        success: '0 0 24px rgba(122, 154, 91, 0.18)',
-        warning: '0 0 24px rgba(194, 94, 63, 0.18)',
-    };
+    const [deleteTarget, setDeleteTarget] = useState<DocumentListItem | null>(null);
+    const [isDeleting, setIsDeleting] = useState(false);
 
-    const fetchData = async () => {
+    const fetchData = useCallback(async () => {
         try {
-            // apiClient, not fetch: document endpoints require a bearer token
-            // and bare fetch sends none, so every request 401'd and the whole
-            // dashboard rendered zeros against a full index.
-            //
-            // Health is deliberately the one exception â€” it is unauthenticated
-            // and must stay readable even when a token has expired, which is
-            // exactly when you want to know what is wrong.
+            // apiClient sends the bearer token; /health stays readable even when unauthenticated.
+            const params: Record<string, string | number> = {
+                limit: PAGE_SIZE,
+                offset: page * PAGE_SIZE,
+            };
+            if (statusFilter !== 'all') {
+                params.status_filter = statusFilter;
+            }
+
             const [docsRes, healthRes, metricsRes] = await Promise.allSettled([
-                apiClient.get('/documents?limit=100'),
+                apiClient.get('/documents', { params }),
                 apiClient.get('/health'),
                 apiClient.get('/dashboard/metrics'),
             ]);
 
             if (docsRes.status === 'fulfilled') {
                 setDocuments(docsRes.value.data?.documents ?? []);
+                setTotalDocs(docsRes.value.data?.total ?? 0);
+                setHasMore(Boolean(docsRes.value.data?.has_more));
+                setLoadError(null);
+            } else {
+                setLoadError(extractErrorMessage(docsRes.reason, 'Failed to load documents.'));
             }
+
             setHealth(healthRes.status === 'fulfilled' ? healthRes.value.data : null);
             setMetrics(metricsRes.status === 'fulfilled' ? metricsRes.value.data : null);
-            setLoading(false);
         } catch (error) {
-            console.error(error);
+            setLoadError(extractErrorMessage(error, 'Failed to refresh dashboard data.'));
+        } finally {
             setLoading(false);
+        }
+    }, [page, statusFilter]);
+
+    useEffect(() => {
+        fetchData();
+        const intervalId = setInterval(fetchData, 15000);
+        return () => clearInterval(intervalId);
+    }, [fetchData]);
+
+    const handleConfirmDelete = async () => {
+        if (!deleteTarget) return;
+        setIsDeleting(true);
+        try {
+            await apiClient.delete(`/documents/${deleteTarget.document_id}`);
+            toast.success(`Deleted ${deleteTarget.filename || deleteTarget.document_id}`);
+            const deletingLastOnPage = documents.length === 1 && page > 0;
+            setDeleteTarget(null);
+            if (deletingLastOnPage) {
+                setPage((prev) => Math.max(0, prev - 1));
+            } else {
+                await fetchData();
+            }
+        } catch (error) {
+            toast.error(extractErrorMessage(error, 'Could not delete this document.'));
+        } finally {
+            setIsDeleting(false);
         }
     };
 
-    useEffect(() => { fetchData(); const i = setInterval(fetchData, 15000); return () => clearInterval(i); }, []);
-
-    // Calculated Metrics
-    const total = metrics?.total_documents ?? documents.length;
-    const processing = metrics?.documents_by_status?.processing ?? documents.filter(d => d.status === 'processing').length;
-    
-    // Document Types
-    const getDocType = (name: string) => {
-        const n = name.toLowerCase();
-        if (n.includes('inv')) return 'Finance';
-        if (n.includes('hr') || n.includes('policy')) return 'HR';
-        if (n.includes('case') || n.includes('eng') || n.includes('spec')) return 'Engineering';
-        return 'General';
-    };
-    
-    const types = documents.reduce((acc, doc) => {
-        const type = getDocType(doc.filename || 'unknown');
-        acc[type] = (acc[type] || 0) + 1;
-        return acc;
-    }, {} as Record<string, number>);
+    const total = metrics?.total_documents ?? totalDocs;
+    const byStatus = metrics?.documents_by_status ?? {};
+    const completedCount = byStatus.completed ?? 0;
+    const processingCount = byStatus.processing ?? 0;
+    const queuedCount = byStatus.queued ?? 0;
+    const failedCount = byStatus.failed ?? 0;
 
     const feedbackRating = formatFeedback(metrics);
-    const storageUsed = (documents.reduce((acc, d) => acc + (d.size_bytes ?? 0), 0) / 1024 / 1024).toFixed(2);
-    const healthColor = health?.status === 'healthy' ? '#7A9A5B' : '#C25E3F';
+    const healthColor = health?.status === 'healthy' ? palette.moss : palette.oxide;
+
+    const startIndex = totalDocs === 0 ? 0 : page * PAGE_SIZE + 1;
+    const endIndex = Math.min(totalDocs, page * PAGE_SIZE + documents.length);
+
+    const renderStatusIcon = (status: string) => {
+        switch (status.toLowerCase()) {
+            case 'completed':
+                return <CheckCircle fontSize="small" color="success" />;
+            case 'failed':
+                return <ErrorOutline fontSize="small" color="error" />;
+            case 'processing':
+            case 'analyzing':
+            case 'enhancing':
+                return <HourglassTop fontSize="small" color="warning" />;
+            case 'queued':
+            case 'pending':
+                return <Schedule fontSize="small" color="info" />;
+            default:
+                return <Article fontSize="small" color="primary" />;
+        }
+    };
 
     return (
-        <Box sx={{ flexGrow: 1, p: { xs: 2, md: 4, lg: 5 }, minHeight: '100vh', background: '#0F100E' }}>
+        <Box sx={{ flexGrow: 1, p: { xs: 1, md: 2 }, minHeight: '100%' }}>
             {/* Header */}
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 5 }}>
+            <Box
+                sx={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: { xs: 'flex-start', sm: 'center' },
+                    flexDirection: { xs: 'column', sm: 'row' },
+                    gap: 2,
+                    mb: 4,
+                }}
+            >
                 <Box>
-                    <Typography variant="h4" sx={{ fontWeight: 800, letterSpacing: '-0.02em', mb: 1, color: 'white' }}>
+                    <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5, color: 'text.primary' }}>
                         Document overview
                     </Typography>
-                    <Typography variant="body1" sx={{ color: 'text.secondary', fontWeight: 500 }}>
+                    <Typography variant="body1" sx={{ color: 'text.secondary' }}>
                         Documents, answer feedback, and service availability
                     </Typography>
                 </Box>
-                <Box sx={{ display: 'flex', gap: 2 }}>
-                    <Button 
-                        variant="contained" 
-                        size="large"
+                <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
+                    <Button
+                        variant="outlined"
+                        startIcon={<UploadFile />}
+                        onClick={() => navigate('/upload')}
+                    >
+                        Upload
+                    </Button>
+                    <Button
+                        variant="contained"
+                        color="primary"
                         startIcon={<AutoAwesome />}
                         onClick={() => navigate('/chat')}
-                        sx={{ 
-                            background: gradients.primary, 
-                            borderRadius: 3, 
-                            px: 4, py: 1.5,
-                            fontSize: '1rem',
-                            fontWeight: 700,
-                            boxShadow: glows.primary
-                        }}
                     >
                         Ask AI Assistant
                     </Button>
-                    <IconButton 
-                        onClick={fetchData} 
-                        aria-label="Refresh dashboard"
-                        sx={{ 
-                            background: 'rgba(255,255,255,0.05)', 
-                            borderRadius: 3,
-                            width: 50, height: 50,
-                            '&:hover': { background: 'rgba(255,255,255,0.1)' }
-                        }}
-                    >
-                        <Refresh />
-                    </IconButton>
+                    <Tooltip title="Refresh dashboard">
+                        <IconButton
+                            onClick={fetchData}
+                            aria-label="Refresh dashboard"
+                            sx={{
+                                border: `1px solid ${palette.rule}`,
+                                borderRadius: 1.5,
+                                width: 40,
+                                height: 40,
+                            }}
+                        >
+                            <Refresh fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
                 </Box>
             </Box>
 
+            {loadError && (
+                <Alert severity="error" role="alert" sx={{ mb: 3 }}>
+                    {loadError}
+                </Alert>
+            )}
+
             {/* Core Metrics Grid */}
-            <Grid container spacing={3} sx={{ mb: 4 }}>
+            <Grid container spacing={3} sx={{ mb: 3 }}>
                 <Grid item xs={12} sm={6} lg={4}>
-                    <MetricCard 
+                    <MetricCard
                         title="Documents"
-                        value={total} 
-                        subValue="documents"
-                        icon={<Storage sx={{ color: '#a855f7' }} />} 
-                        gradient={gradients.primary} 
-                        glowColor={glows.primary} 
-                        loading={loading} 
+                        value={total}
+                        subValue={`${completedCount} completed`}
+                        icon={<Storage sx={{ color: palette.ochre }} />}
+                        accentColor={palette.ochre}
+                        loading={loading}
                     />
                 </Grid>
                 <Grid item xs={12} sm={6} lg={4}>
-                    <MetricCard 
+                    <MetricCard
                         title="Positive answer feedback"
                         value={feedbackRating}
                         subValue={metrics?.feedback ? `${metrics.feedback.total} ratings` : undefined}
-                        icon={<CheckCircle sx={{ color: '#7A9A5B' }} />}
-                        gradient={gradients.success} 
-                        glowColor={glows.success} 
-                        loading={loading} 
+                        icon={<CheckCircle sx={{ color: palette.moss }} />}
+                        accentColor={palette.moss}
+                        loading={loading}
                     />
                 </Grid>
                 <Grid item xs={12} sm={6} lg={4}>
-                    <MetricCard 
-                        title="Loaded file size"
-                        value={storageUsed} 
-                        subValue="MB"
-                        icon={<Memory sx={{ color: '#C9922B' }} />} 
-                        gradient={gradients.warning} 
-                        glowColor={glows.warning} 
-                        loading={loading} 
+                    <MetricCard
+                        title="Indexed chunks"
+                        value={metrics?.indexed_chunks ?? 0}
+                        subValue={`${(metrics?.total_words ?? 0).toLocaleString()} words`}
+                        icon={<Memory sx={{ color: palette.slate }} />}
+                        accentColor={palette.slate}
+                        loading={loading}
                     />
                 </Grid>
             </Grid>
 
-            {/* Main Visualizations */}
+            {/* Main Visualizations & Document List */}
             <Grid container spacing={3}>
-                {/* Document Type Distribution */}
+                {/* Document Status Breakdown */}
                 <Grid item xs={12} md={4}>
-                    <Card sx={{ height: '100%', background: 'rgba(10, 11, 9, 0.6)', backdropFilter: 'blur(20px)', border: '1px solid rgba(255,255,255,0.05)' }}>
-                        <CardContent sx={{ p: 4 }}>
-                            <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 4 }}>
-                                <Typography variant="h6" sx={{ fontWeight: 700, color: 'white' }}>Filename groups</Typography>
+                    <Card sx={{ height: '100%' }}>
+                        <CardContent sx={{ p: 3 }}>
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 3 }}>
+                                <Typography variant="h6" sx={{ fontWeight: 700, color: 'text.primary' }}>
+                                    Index status
+                                </Typography>
                                 <PieChart sx={{ color: 'text.secondary' }} />
                             </Box>
-                            
-                            <DistributionBar label="Finance & Invoices" value={documents.length > 0 ? ((types['Finance'] || 0) / documents.length) * 100 : 0} count={types['Finance'] || 0} color="#D0A215" />
-                            <DistributionBar label="Human Resources" value={documents.length > 0 ? ((types['HR'] || 0) / documents.length) * 100 : 0} count={types['HR'] || 0} color="#7A9A5B" />
-                            <DistributionBar label="Engineering" value={documents.length > 0 ? ((types['Engineering'] || 0) / documents.length) * 100 : 0} count={types['Engineering'] || 0} color="#C9922B" />
-                            <DistributionBar label="Uncategorized" value={documents.length > 0 ? ((types['General'] || 0) / documents.length) * 100 : 0} count={types['General'] || 0} color="#95907F" />
-                            
-                            <Box sx={{ textAlign: 'center' }}>
-                                <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                                    Grouped from the loaded document filenames
-                                </Typography>
-                            </Box>
+
+                            <DistributionBar
+                                label="Completed"
+                                value={total > 0 ? (completedCount / total) * 100 : 0}
+                                count={completedCount}
+                                color={palette.moss}
+                            />
+                            <DistributionBar
+                                label="Processing"
+                                value={total > 0 ? (processingCount / total) * 100 : 0}
+                                count={processingCount}
+                                color={palette.amber}
+                            />
+                            <DistributionBar
+                                label="Queued"
+                                value={total > 0 ? (queuedCount / total) * 100 : 0}
+                                count={queuedCount}
+                                color={palette.slate}
+                            />
+                            <DistributionBar
+                                label="Failed"
+                                value={total > 0 ? (failedCount / total) * 100 : 0}
+                                count={failedCount}
+                                color={palette.oxide}
+                            />
+
+                            {metrics && (
+                                <Stack direction="row" spacing={1} sx={{ mt: 2, flexWrap: 'wrap', gap: 1 }}>
+                                    <Chip
+                                        size="small"
+                                        variant="outlined"
+                                        color={metrics.embeddings_are_real ? 'success' : 'warning'}
+                                        label={
+                                            metrics.embeddings_are_real
+                                                ? 'Semantic embeddings'
+                                                : 'Keyword-only index'
+                                        }
+                                    />
+                                    <Chip
+                                        size="small"
+                                        variant="outlined"
+                                        color={metrics.ai_enrichment_available ? 'success' : 'warning'}
+                                        label={
+                                            metrics.ai_enrichment_available
+                                                ? 'AI enrichment ready'
+                                                : 'Extractive mode'
+                                        }
+                                    />
+                                </Stack>
+                            )}
                         </CardContent>
                     </Card>
                 </Grid>
 
-                {/* System Health & Activity */}
+                {/* System Health & Paginated Documents */}
                 <Grid item xs={12} md={8}>
                     <Grid container spacing={3}>
                         {/* System Status */}
                         <Grid item xs={12}>
-                            <Card sx={{ background: 'rgba(255,255,255,0.03)', border: `1px solid ${healthColor}` }}>
-                                <CardContent sx={{ p: 3, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <Card sx={{ borderColor: healthColor }}>
+                                <CardContent
+                                    sx={{
+                                        p: 3,
+                                        display: 'flex',
+                                        alignItems: { xs: 'flex-start', sm: 'center' },
+                                        justifyContent: 'space-between',
+                                        flexDirection: { xs: 'column', sm: 'row' },
+                                        gap: 2,
+                                    }}
+                                >
                                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                                        <Box sx={{ position: 'relative' }}>
-                                            <Box sx={{ width: 12, height: 12, borderRadius: '50%', background: healthColor }} />
-                                        </Box>
+                                        <Box
+                                            sx={{
+                                                width: 12,
+                                                height: 12,
+                                                borderRadius: '50%',
+                                                bgcolor: healthColor,
+                                                flexShrink: 0,
+                                            }}
+                                        />
                                         <Box>
-                                            <Typography variant="h6" sx={{ fontWeight: 700, color: 'white' }}>{describeHealth(health?.status)}</Typography>
+                                            <Typography variant="h6" sx={{ fontWeight: 700, color: 'text.primary' }}>
+                                                {describeHealth(health?.status)}
+                                            </Typography>
                                             <Typography variant="body2" sx={{ color: 'text.secondary' }}>
                                                 Document and model service availability
                                             </Typography>
@@ -313,17 +520,34 @@ const Dashboard = () => {
                                     </Box>
                                     <Box sx={{ display: 'flex', gap: 3 }}>
                                         <Box sx={{ textAlign: 'right' }}>
-                                            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>Database</Typography>
-                                            <Typography variant="body1" sx={{ fontWeight: 600, color: health?.components?.database?.status === 'ok' ? '#7A9A5B' : '#C25E3F' }}>
+                                            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                                                Database
+                                            </Typography>
+                                            <Typography
+                                                variant="body1"
+                                                sx={{
+                                                    fontWeight: 600,
+                                                    color:
+                                                        health?.components?.database?.status === 'ok'
+                                                            ? palette.moss
+                                                            : palette.oxide,
+                                                }}
+                                            >
                                                 {health?.components?.database?.status ?? 'unknown'}
                                             </Typography>
                                         </Box>
                                         <Box sx={{ textAlign: 'right' }}>
-                                            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>Processing</Typography>
-                                            <Typography variant="body1" sx={{ fontWeight: 600, color: '#D0A215' }}>{processing} documents</Typography>
+                                            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                                                Processing
+                                            </Typography>
+                                            <Typography variant="body1" sx={{ fontWeight: 600, color: palette.amber }}>
+                                                {processingCount} docs
+                                            </Typography>
                                         </Box>
                                         <Box sx={{ textAlign: 'right' }}>
-                                            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>Services</Typography>
+                                            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                                                Services
+                                            </Typography>
                                             <Typography variant="body1" sx={{ fontWeight: 600, color: healthColor }}>
                                                 {health?.status ?? 'unknown'}
                                             </Typography>
@@ -333,49 +557,240 @@ const Dashboard = () => {
                             </Card>
                         </Grid>
 
-                        {/* Recent Activity Feed */}
+                        {/* Paginated Documents List */}
                         <Grid item xs={12}>
-                            <Card sx={{ background: 'rgba(10, 11, 9, 0.6)', backdropFilter: 'blur(20px)', border: '1px solid rgba(255,255,255,0.05)' }}>
-                                <CardContent sx={{ p: 4 }}>
-                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 3 }}>
-                                        <Typography variant="h6" sx={{ fontWeight: 700, color: 'white' }}>Recent documents</Typography>
-                                        <Timeline sx={{ color: 'text.secondary' }} />
-                                    </Box>
-                                    
-                                    {documents.slice(0, 4).map((doc, idx) => (
-                                        <Box key={doc.document_id} sx={{ mb: 2, pb: 2, borderBottom: idx < 3 ? '1px solid rgba(255,255,255,0.05)' : 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                                                <Box sx={{ 
-                                                    width: 40, height: 40, borderRadius: 2, 
-                                                    background: 'rgba(208, 162, 21, 0.08)', color: '#D0A215',
-                                                    display: 'flex', alignItems: 'center', justifyContent: 'center'
-                                                }}>
-                                                    <Article fontSize="small" />
-                                                </Box>
-                                                <Box>
-                                                    <Typography variant="body2" sx={{ fontWeight: 600, color: 'white' }}>{doc.filename}</Typography>
-                                                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                                                        {doc.size_bytes} bytes
-                                                    </Typography>
-                                                </Box>
-                                            </Box>
-                                            <Chip 
-                                                label={String(doc.status ?? 'unknown').toUpperCase()}
-                                                size="small" 
-                                                sx={{ 
-                                                    fontWeight: 700, fontSize: '0.7rem',
-                                                    background: doc.status === 'completed' ? 'rgba(122, 154, 91, 0.1)' : 'rgba(201, 146, 43, 0.1)',
-                                                    color: doc.status === 'completed' ? '#7A9A5B' : '#C9922B'
-                                                }} 
-                                            />
+                            <Card>
+                                <CardContent sx={{ p: 3 }}>
+                                    <Box
+                                        sx={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            flexWrap: 'wrap',
+                                            gap: 1.5,
+                                            mb: 2,
+                                        }}
+                                    >
+                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                            <Timeline sx={{ color: 'text.secondary' }} />
+                                            <Typography variant="h6" sx={{ fontWeight: 700, color: 'text.primary' }}>
+                                                Your documents
+                                            </Typography>
                                         </Box>
-                                    ))}
+                                        <Stack direction="row" spacing={0.75} sx={{ flexWrap: 'wrap', gap: 0.75 }}>
+                                            {STATUS_FILTER_OPTIONS.map((option) => (
+                                                <Chip
+                                                    key={option.value}
+                                                    label={option.label}
+                                                    size="small"
+                                                    clickable
+                                                    color={statusFilter === option.value ? 'primary' : 'default'}
+                                                    variant={statusFilter === option.value ? 'filled' : 'outlined'}
+                                                    onClick={() => {
+                                                        setStatusFilter(option.value);
+                                                        setPage(0);
+                                                    }}
+                                                    sx={
+                                                        statusFilter === option.value
+                                                            ? { color: 'primary.contrastText', fontWeight: 700 }
+                                                            : undefined
+                                                    }
+                                                />
+                                            ))}
+                                        </Stack>
+                                    </Box>
+
+                                    {loading ? (
+                                        <Stack spacing={1.5}>
+                                            <Skeleton variant="rounded" height={56} />
+                                            <Skeleton variant="rounded" height={56} />
+                                            <Skeleton variant="rounded" height={56} />
+                                        </Stack>
+                                    ) : documents.length === 0 ? (
+                                        <Box sx={{ py: 4, textAlign: 'center' }}>
+                                            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                                                {statusFilter === 'all'
+                                                    ? 'No documents uploaded yet.'
+                                                    : `No ${statusFilter} documents found.`}
+                                            </Typography>
+                                            {statusFilter === 'all' && (
+                                                <Button
+                                                    variant="outlined"
+                                                    startIcon={<UploadFile />}
+                                                    onClick={() => navigate('/upload')}
+                                                >
+                                                    Upload your first document
+                                                </Button>
+                                            )}
+                                        </Box>
+                                    ) : (
+                                        <List disablePadding>
+                                            {documents.map((doc, idx) => {
+                                                const meta = getStatusMeta(doc.status);
+                                                const docLabel = doc.filename || doc.document_id;
+                                                return (
+                                                    <ListItem
+                                                        key={doc.document_id}
+                                                        disablePadding
+                                                        divider={idx < documents.length - 1}
+                                                        secondaryAction={
+                                                            <Tooltip title={`Delete ${docLabel}`}>
+                                                                <IconButton
+                                                                    edge="end"
+                                                                    aria-label={`Delete ${docLabel}`}
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        setDeleteTarget(doc);
+                                                                    }}
+                                                                    sx={{
+                                                                        color: 'text.secondary',
+                                                                        '&:hover': { color: 'error.main' },
+                                                                    }}
+                                                                >
+                                                                    <DeleteOutline fontSize="small" />
+                                                                </IconButton>
+                                                            </Tooltip>
+                                                        }
+                                                    >
+                                                        <ListItemButton
+                                                            onClick={() => navigate(`/documents/${doc.document_id}`)}
+                                                            sx={{
+                                                                mx: 0,
+                                                                py: 1.5,
+                                                                pr: 7,
+                                                                display: 'flex',
+                                                                alignItems: 'center',
+                                                                justifyContent: 'space-between',
+                                                                gap: 2,
+                                                            }}
+                                                        >
+                                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.75, minWidth: 0, flex: 1 }}>
+                                                                <Box
+                                                                    sx={{
+                                                                        width: 38,
+                                                                        height: 38,
+                                                                        borderRadius: 1.5,
+                                                                        bgcolor: alpha(palette.rule, 0.5),
+                                                                        display: 'flex',
+                                                                        alignItems: 'center',
+                                                                        justifyContent: 'center',
+                                                                        flexShrink: 0,
+                                                                    }}
+                                                                >
+                                                                    {renderStatusIcon(doc.status)}
+                                                                </Box>
+                                                                <Box sx={{ minWidth: 0, flex: 1 }}>
+                                                                    <Typography
+                                                                        variant="body2"
+                                                                        noWrap
+                                                                        sx={{ fontWeight: 600, color: 'text.primary' }}
+                                                                    >
+                                                                        {docLabel}
+                                                                    </Typography>
+                                                                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                                                                        {formatFileSize(doc.size_bytes)}
+                                                                        {doc.page_count ? ` · ${doc.page_count} pages` : ''}
+                                                                    </Typography>
+                                                                    {doc.status === 'failed' && doc.error && (
+                                                                        <Typography
+                                                                            variant="caption"
+                                                                            role="alert"
+                                                                            sx={{
+                                                                                display: 'block',
+                                                                                color: 'error.main',
+                                                                                mt: 0.25,
+                                                                            }}
+                                                                        >
+                                                                            {doc.error}
+                                                                        </Typography>
+                                                                    )}
+                                                                </Box>
+                                                            </Box>
+                                                            <Chip
+                                                                label={meta.label}
+                                                                size="small"
+                                                                color={meta.tone}
+                                                                variant="outlined"
+                                                                sx={{ fontWeight: 700, flexShrink: 0 }}
+                                                            />
+                                                        </ListItemButton>
+                                                    </ListItem>
+                                                );
+                                            })}
+                                        </List>
+                                    )}
+
+                                    {/* Server-backed Pagination Controls */}
+                                    <Box
+                                        sx={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            mt: 2.5,
+                                            pt: 2,
+                                            borderTop: `1px solid ${palette.rule}`,
+                                        }}
+                                    >
+                                        <Typography variant="caption" color="text.secondary">
+                                            {totalDocs > 0
+                                                ? `Showing ${startIndex}–${endIndex} of ${totalDocs}`
+                                                : '0 documents'}
+                                        </Typography>
+                                        <Box sx={{ display: 'flex', gap: 1 }}>
+                                            <Button
+                                                size="small"
+                                                variant="outlined"
+                                                disabled={page === 0 || loading}
+                                                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                                            >
+                                                Previous
+                                            </Button>
+                                            <Button
+                                                size="small"
+                                                variant="outlined"
+                                                disabled={!hasMore || loading}
+                                                onClick={() => setPage((p) => p + 1)}
+                                            >
+                                                Next
+                                            </Button>
+                                        </Box>
+                                    </Box>
                                 </CardContent>
                             </Card>
                         </Grid>
                     </Grid>
                 </Grid>
             </Grid>
+
+            {/* Accessible Delete Confirmation Dialog */}
+            <Dialog
+                open={Boolean(deleteTarget)}
+                onClose={() => !isDeleting && setDeleteTarget(null)}
+                aria-labelledby="delete-document-dialog-title"
+                aria-describedby="delete-document-dialog-description"
+            >
+                <DialogTitle id="delete-document-dialog-title">Delete document</DialogTitle>
+                <DialogContent>
+                    <DialogContentText id="delete-document-dialog-description">
+                        Delete{' '}
+                        <strong>{deleteTarget?.filename || deleteTarget?.document_id}</strong>?
+                        This removes the stored file, extracted text, and search index entries permanently.
+                    </DialogContentText>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setDeleteTarget(null)} disabled={isDeleting}>
+                        Cancel
+                    </Button>
+                    <Button
+                        onClick={handleConfirmDelete}
+                        color="error"
+                        variant="contained"
+                        disabled={isDeleting}
+                    >
+                        {isDeleting ? 'Deleting...' : 'Delete'}
+                    </Button>
+                </DialogActions>
+            </Dialog>
         </Box>
     );
 };

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { describeHealth, formatFeedback } from '../../src/pages/Dashboard/indicators.ts';
+import {
+    describeHealth,
+    formatFeedback,
+    formatFileSize,
+    getStatusMeta,
+} from '../../src/pages/Dashboard/indicators.ts';
 
 for (const [name, input, expected] of [
     ['missing metrics are unavailable', undefined, 'Unavailable'],
@@ -24,3 +29,17 @@ for (const [status, expected] of [
         assert.equal(describeHealth(status), expected);
     });
 }
+
+test('formatFileSize formats bytes cleanly into B, KB, and MB', () => {
+    assert.equal(formatFileSize(0), '0 B');
+    assert.equal(formatFileSize(512), '512 B');
+    assert.equal(formatFileSize(2048), '2.0 KB');
+    assert.equal(formatFileSize(1572864), '1.50 MB');
+});
+
+test('getStatusMeta distinguishes failed (error) from processing (warning) and completed (success)', () => {
+    assert.equal(getStatusMeta('failed').tone, 'error');
+    assert.equal(getStatusMeta('processing').tone, 'warning');
+    assert.equal(getStatusMeta('queued').tone, 'info');
+    assert.equal(getStatusMeta('completed').tone, 'success');
+});

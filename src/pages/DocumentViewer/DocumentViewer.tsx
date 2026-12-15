@@ -1,35 +1,42 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import {
-    Box,
-    Typography,
-    Paper,
-    TextField,
-    Button,
-    CircularProgress,
-    Grid,
-    Chip,
-    Divider,
     Alert,
+    Box,
+    Button,
+    Chip,
+    CircularProgress,
+    Divider,
+    Grid,
     MenuItem,
+    Paper,
     Select,
     Stack,
+    TextField,
     Tooltip,
+    Typography,
 } from '@mui/material';
 import {
-    Download,
+    CompareArrows,
+    DeleteSweep,
     Description,
     DocumentScanner,
+    Download,
     PrivacyTip,
+    VerifiedUser,
     WarningAmber,
-    CompareArrows,
 } from '@mui/icons-material';
-import { apiClient } from '../../api/client';
 import toast from 'react-hot-toast';
+import { apiClient } from '../../api/client';
+import { palette } from '../../styles/palette';
+import { extractErrorMessage } from '../../utils/errors';
+import {
+    buildDocumentChatPayload,
+    formatComparisonPageLabel,
+    getPiiNoticeState,
+    PiiSummary,
+} from './viewerHelpers';
 
-// Mirrors GET /api/documents/{id}. `result` is only present on this endpoint —
-// the previous version fetched /status, which never carries it, so the
-// extracted text panel always read "No text extracted yet."
 interface DocumentDetail {
     document_id: string;
     status: string;
@@ -43,12 +50,34 @@ interface DocumentDetail {
         summary?: string;
         summary_source?: string;
         entities?: Record<string, string[]>;
-        pii?: { found: number; confident: number; by_type: Record<string, number> };
+        pii?: PiiSummary;
     } | null;
     result?: {
         original_text?: string;
-        metadata?: Record<string, any>;
+        metadata?: {
+            ocr_pages?: number[];
+            ocr_skipped_pages?: number[];
+            [key: string]: unknown;
+        };
     } | null;
+}
+
+interface ChatSource {
+    document_id: string;
+    chunk_id: string;
+    filename?: string | null;
+    page_number?: number | null;
+    score: number;
+    content_preview: string;
+}
+
+interface DocumentChatEntry {
+    role: 'user' | 'assistant';
+    content: string;
+    grounded?: boolean;
+    embeddingsAreReal?: boolean;
+    sources?: ChatSource[];
+    error?: string;
 }
 
 interface ComparisonChange {
@@ -59,21 +88,25 @@ interface ComparisonChange {
     right_page?: number | null;
 }
 
-/** "1 pages" is the sort of thing that makes an interface look unfinished. */
-const plural = (count: number, noun: string) =>
-    `${count} ${noun}${count === 1 ? '' : 's'}`;
+interface DocumentComparisonResult {
+    left_document_id: string;
+    right_document_id: string;
+    changes: ComparisonChange[];
+    added: number;
+    removed: number;
+    changed: number;
+    similarity: number;
+    truncated: boolean;
+}
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
 const CHANGE_COLOURS: Record<string, string> = {
-    added: '#7A9A5B',
-    removed: '#C25E3F',
-    changed: '#f59e0b',
+    added: palette.moss,
+    removed: palette.oxide,
+    changed: palette.amber,
 };
 
-/**
- * How the summary was produced. `verbatim` means the document was too short to
- * compress, so what follows is the whole thing — saying "Summary" over it
- * would claim work that was not done.
- */
 const SUMMARY_CAPTIONS: Record<string, string> = {
     llm: 'Written by the language model from the document.',
     extractive:
@@ -84,48 +117,84 @@ const SUMMARY_CAPTIONS: Record<string, string> = {
 const DocumentViewer = () => {
     const { documentId } = useParams();
     const [documentData, setDocumentData] = useState<DocumentDetail | null>(null);
+    const [loadError, setLoadError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [question, setQuestion] = useState('');
-    const [chatHistory, setChatHistory] = useState<any[]>([]);
+    const [chatHistory, setChatHistory] = useState<DocumentChatEntry[]>([]);
     const [isAnswering, setIsAnswering] = useState(false);
 
     const [otherDocuments, setOtherDocuments] = useState<DocumentDetail[]>([]);
     const [compareWith, setCompareWith] = useState('');
-    const [comparison, setComparison] = useState<any>(null);
+    const [comparison, setComparison] = useState<DocumentComparisonResult | null>(null);
     const [isComparing, setIsComparing] = useState(false);
 
     const fetchDocument = useCallback(async () => {
+        if (!documentId) return;
+        setIsLoading(true);
+        setLoadError(null);
         try {
-            const response = await apiClient.get(`/documents/${documentId}`);
+            const response = await apiClient.get<DocumentDetail>(`/documents/${documentId}`);
             setDocumentData(response.data);
-        } catch {
-            toast.error('Failed to load this document.');
+        } catch (error) {
+            const message = extractErrorMessage(error, 'Failed to load this document.');
+            setLoadError(message);
+            toast.error(message);
         } finally {
             setIsLoading(false);
         }
     }, [documentId]);
 
+    // Reset transient state and hydrate document-scoped session history when documentId changes.
     useEffect(() => {
-        if (documentId) fetchDocument();
+        if (!documentId) return;
+        let cancelled = false;
+
+        setDocumentData(null);
+        setComparison(null);
+        setCompareWith('');
+        setQuestion('');
+        setChatHistory([]);
+
+        fetchDocument();
+
+        apiClient
+            .get<{ messages?: Array<{ role: string; content: string }> }>(
+                `/memory/doc-${documentId}`,
+            )
+            .then((response) => {
+                if (cancelled) return;
+                const serverMessages = response.data?.messages ?? [];
+                if (serverMessages.length > 0) {
+                    setChatHistory(
+                        serverMessages
+                            .filter((m) => m.role === 'user' || m.role === 'assistant')
+                            .map((m) => ({
+                                role: m.role as 'user' | 'assistant',
+                                content: m.content,
+                            })),
+                    );
+                }
+            })
+            .catch(() => undefined);
+
+        return () => {
+            cancelled = true;
+        };
     }, [documentId, fetchDocument]);
 
     useEffect(() => {
         apiClient
-            .get('/documents?limit=100')
+            .get<{ documents?: DocumentDetail[] }>('/documents?limit=100')
             .then((response) =>
                 setOtherDocuments(
                     (response.data?.documents ?? []).filter(
-                        (d: DocumentDetail) =>
-                            d.document_id !== documentId && d.status === 'completed',
+                        (d) => d.document_id !== documentId && d.status === 'completed',
                     ),
                 ),
             )
             .catch(() => undefined);
     }, [documentId]);
 
-    // Both downloads go through apiClient rather than a plain href or
-    // window.open: these endpoints require a bearer token, and a browser
-    // navigation sends no Authorization header, so the link would just 401.
     const saveBlob = (data: BlobPart, filename: string) => {
         const url = window.URL.createObjectURL(new Blob([data]));
         const link = document.createElement('a');
@@ -143,8 +212,13 @@ const DocumentViewer = () => {
                 responseType: 'blob',
             });
             saveBlob(response.data, documentData?.filename || String(documentId));
-        } catch {
-            toast.error('The source file is no longer retained for this document.');
+        } catch (error) {
+            toast.error(
+                extractErrorMessage(
+                    error,
+                    'The source file is no longer retained for this document.',
+                ),
+            );
         }
     };
 
@@ -154,8 +228,8 @@ const DocumentViewer = () => {
                 responseType: 'blob',
             });
             saveBlob(response.data, `${documentData?.filename || documentId}.md`);
-        } catch {
-            toast.error('Could not export this document.');
+        } catch (error) {
+            toast.error(extractErrorMessage(error, 'Could not export this document.'));
         }
     };
 
@@ -163,33 +237,49 @@ const DocumentViewer = () => {
         if (!compareWith) return;
         setIsComparing(true);
         try {
-            const response = await apiClient.get('/documents/compare', {
+            const response = await apiClient.get<DocumentComparisonResult>('/documents/compare', {
                 params: { left: documentId, right: compareWith },
             });
             setComparison(response.data);
-        } catch {
-            toast.error('Could not compare these documents.');
+        } catch (error) {
+            toast.error(extractErrorMessage(error, 'Could not compare these documents.'));
         } finally {
             setIsComparing(false);
         }
     };
 
-    const handleAskQuestion = async () => {
-        if (!question.trim()) return;
-        setIsAnswering(true);
+    const handleClearDocumentChat = async () => {
+        if (!documentId) return;
+        try {
+            await apiClient.delete(`/memory/doc-${documentId}`);
+        } catch {
+            // Best-effort clear on server memory.
+        }
+        setChatHistory([]);
+        toast.success('Document conversation cleared.');
+    };
 
-        const newHistory = [...chatHistory, { role: 'user', content: question }];
+    const handleAskQuestion = async () => {
+        if (!question.trim() || !documentId || isAnswering) return;
+        const promptText = question.trim();
+        setIsAnswering(true);
+        setQuestion('');
+
+        const newHistory: DocumentChatEntry[] = [
+            ...chatHistory,
+            { role: 'user', content: promptText },
+        ];
         setChatHistory(newHistory);
 
         try {
-            const response = await apiClient.post('/chat', {
-                message: question,
-                session_id: `doc-${documentId}`,
-                use_rag: true,
-                rag_top_k: 3,
-                document_id: documentId,
-                detailed: false,
-            });
+            const response = await apiClient.post(
+                '/chat',
+                buildDocumentChatPayload({
+                    question: promptText,
+                    documentId,
+                    ragTopK: 3,
+                }),
+            );
 
             setChatHistory([
                 ...newHistory,
@@ -197,12 +287,21 @@ const DocumentViewer = () => {
                     role: 'assistant',
                     content: response.data.message,
                     grounded: response.data.grounded,
+                    embeddingsAreReal: response.data.embeddings_are_real,
+                    sources: response.data.sources ?? [],
                 },
             ]);
-            setQuestion('');
-        } catch {
-            toast.error('Failed to get an answer.');
-            setChatHistory(newHistory);
+        } catch (error) {
+            const msg = extractErrorMessage(error, 'Failed to get an answer.');
+            toast.error(msg);
+            setChatHistory([
+                ...newHistory,
+                {
+                    role: 'assistant',
+                    content: msg,
+                    error: msg,
+                },
+            ]);
         } finally {
             setIsAnswering(false);
         }
@@ -211,34 +310,54 @@ const DocumentViewer = () => {
     if (isLoading) return <CircularProgress />;
 
     if (!documentData) {
-        return <Alert severity="error">This document could not be loaded.</Alert>;
+        return (
+            <Alert severity="error" role="alert">
+                {loadError || 'This document could not be loaded.'}
+            </Alert>
+        );
     }
 
     const metadata = documentData.result?.metadata ?? {};
     const insights = documentData.ai_insights ?? {};
-    const ocrPages: number[] = metadata.ocr_pages ?? [];
+    const ocrPages: number[] = Array.isArray(metadata.ocr_pages) ? metadata.ocr_pages : [];
+    const ocrSkippedPages: number[] = Array.isArray(metadata.ocr_skipped_pages)
+        ? metadata.ocr_skipped_pages
+        : [];
     const pii = insights.pii;
+    const piiNotice = getPiiNoticeState(pii);
     const entities = insights.entities ?? {};
     const text = documentData.result?.original_text;
 
     return (
         <Grid container spacing={3}>
             <Grid item xs={12}>
-                <Typography variant="h5">
-                    {documentData.filename || 'Document'}
-                </Typography>
+                <Typography variant="h5">{documentData.filename || 'Document'}</Typography>
 
                 <Stack direction="row" spacing={1} sx={{ mt: 1, flexWrap: 'wrap', gap: 1 }}>
                     <Chip
                         size="small"
                         label={documentData.status}
-                        color={documentData.status === 'completed' ? 'success' : 'default'}
+                        color={
+                            documentData.status === 'completed'
+                                ? 'success'
+                                : documentData.status === 'failed'
+                                  ? 'error'
+                                  : 'default'
+                        }
                     />
                     {documentData.page_count ? (
-                        <Chip size="small" variant="outlined" label={plural(documentData.page_count, 'page')} />
+                        <Chip
+                            size="small"
+                            variant="outlined"
+                            label={plural(documentData.page_count, 'page')}
+                        />
                     ) : null}
                     {documentData.word_count ? (
-                        <Chip size="small" variant="outlined" label={plural(documentData.word_count, 'word')} />
+                        <Chip
+                            size="small"
+                            variant="outlined"
+                            label={plural(documentData.word_count, 'word')}
+                        />
                     ) : null}
                     <Chip
                         size="small"
@@ -246,8 +365,6 @@ const DocumentViewer = () => {
                         label={plural(documentData.chunk_count ?? 0, 'searchable chunk')}
                     />
 
-                    {/* Machine-read pages are worth flagging: OCR quality is
-                        limited by the scan, and this text is what gets cited. */}
                     {ocrPages.length > 0 && (
                         <Tooltip title="These pages had no text layer and were read with OCR. Check them against the original before relying on an answer drawn from them.">
                             <Chip
@@ -256,6 +373,18 @@ const DocumentViewer = () => {
                                 variant="outlined"
                                 icon={<DocumentScanner sx={{ fontSize: 16 }} />}
                                 label={`OCR: page${ocrPages.length > 1 ? 's' : ''} ${ocrPages.join(', ')}`}
+                            />
+                        </Tooltip>
+                    )}
+
+                    {ocrSkippedPages.length > 0 && (
+                        <Tooltip title="OCR could not recover text on these pages.">
+                            <Chip
+                                size="small"
+                                color="warning"
+                                variant="outlined"
+                                icon={<WarningAmber sx={{ fontSize: 16 }} />}
+                                label={`OCR skipped: ${ocrSkippedPages.join(', ')}`}
                             />
                         </Tooltip>
                     )}
@@ -280,32 +409,20 @@ const DocumentViewer = () => {
                     >
                         Original
                     </Button>
-                    <Button
-                        size="small"
-                        startIcon={<Description />}
-                        onClick={handleExport}
-                    >
+                    <Button size="small" startIcon={<Description />} onClick={handleExport}>
                         Export
                     </Button>
                 </Stack>
 
                 {documentData.error && (
-                    <Alert severity="error" sx={{ mt: 2 }}>
+                    <Alert severity="error" role="alert" sx={{ mt: 2 }}>
                         {documentData.error}
                     </Alert>
                 )}
 
-                {pii && pii.found > 0 && (
-                    <Alert
-                        severity="warning"
-                        icon={<PrivacyTip />}
-                        sx={{ mt: 2 }}
-                    >
-                        Possible personal data found:{' '}
-                        {Object.entries(pii.by_type)
-                            .map(([type, count]) => `${count} x ${type.toLowerCase().replace(/_/g, ' ')}`)
-                            .join(', ')}
-                        . Detected by pattern matching, so treat it as a prompt to check, not a verdict.
+                {piiNotice.kind !== 'none' && (
+                    <Alert severity={piiNotice.kind} icon={<PrivacyTip />} sx={{ mt: 2 }}>
+                        {piiNotice.message}
                     </Alert>
                 )}
             </Grid>
@@ -339,9 +456,20 @@ const DocumentViewer = () => {
                                         <Typography variant="caption" color="text.secondary">
                                             {type}
                                         </Typography>
-                                        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>
+                                        <Box
+                                            sx={{
+                                                display: 'flex',
+                                                flexWrap: 'wrap',
+                                                gap: 0.5,
+                                                mt: 0.5,
+                                            }}
+                                        >
                                             {values.map((value) => (
-                                                <Chip key={`${type}-${value}`} size="small" label={value} />
+                                                <Chip
+                                                    key={`${type}-${value}`}
+                                                    size="small"
+                                                    label={value}
+                                                />
                                             ))}
                                         </Box>
                                     </Box>
@@ -365,9 +493,30 @@ const DocumentViewer = () => {
 
             <Grid item xs={12} md={6}>
                 <Paper sx={{ p: 2, height: '70vh', display: 'flex', flexDirection: 'column' }}>
-                    <Typography variant="h6" gutterBottom>
-                        Ask about this document
+                    <Box
+                        sx={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            mb: 1,
+                        }}
+                    >
+                        <Typography variant="h6">Ask about this document</Typography>
+                        {chatHistory.length > 0 && (
+                            <Button
+                                size="small"
+                                startIcon={<DeleteSweep fontSize="small" />}
+                                onClick={handleClearDocumentChat}
+                            >
+                                Clear
+                            </Button>
+                        )}
+                    </Box>
+                    <Typography variant="caption" color="text.secondary" sx={{ mb: 1.5 }}>
+                        Session <Box component="code">doc-{documentId}</Box> lasts for the current
+                        server process.
                     </Typography>
+
                     <Box sx={{ flexGrow: 1, overflowY: 'auto', mb: 2 }}>
                         {chatHistory.length === 0 && (
                             <Typography variant="body2" color="text.secondary">
@@ -378,20 +527,140 @@ const DocumentViewer = () => {
                         {chatHistory.map((entry, index) => (
                             <Box
                                 key={index}
-                                sx={{ mb: 1, textAlign: entry.role === 'user' ? 'right' : 'left' }}
+                                sx={{
+                                    mb: 1.5,
+                                    textAlign: entry.role === 'user' ? 'right' : 'left',
+                                }}
                             >
-                                <Typography variant="caption" color="text.secondary">
+                                <Typography
+                                    variant="caption"
+                                    color="text.secondary"
+                                    sx={{ display: 'block', mb: 0.25 }}
+                                >
                                     {entry.role}
                                 </Typography>
-                                <Paper sx={{ p: 1, display: 'inline-block' }}>{entry.content}</Paper>
-                                {entry.role === 'assistant' && entry.grounded === false && (
-                                    <Typography variant="caption" display="block" color="warning.main">
-                                        Not supported by this document
+                                <Paper
+                                    role={entry.error ? 'alert' : undefined}
+                                    sx={{
+                                        p: 1.25,
+                                        display: 'inline-block',
+                                        textAlign: 'left',
+                                        maxWidth: '92%',
+                                        bgcolor:
+                                            entry.role === 'user' ? 'primary.main' : 'background.paper',
+                                        color:
+                                            entry.role === 'user'
+                                                ? 'primary.contrastText'
+                                                : entry.error
+                                                  ? 'error.main'
+                                                  : 'text.primary',
+                                    }}
+                                >
+                                    <Typography
+                                        variant="body2"
+                                        sx={{ whiteSpace: 'pre-wrap', color: 'inherit' }}
+                                    >
+                                        {entry.content}
                                     </Typography>
+                                </Paper>
+
+                                {entry.role === 'assistant' && !entry.error && (
+                                    <Stack
+                                        direction="row"
+                                        spacing={0.75}
+                                        sx={{ mt: 0.75, flexWrap: 'wrap', gap: 0.75 }}
+                                    >
+                                        {entry.grounded !== undefined && (
+                                            <Chip
+                                                size="small"
+                                                variant="outlined"
+                                                color={entry.grounded ? 'success' : 'warning'}
+                                                icon={
+                                                    entry.grounded ? (
+                                                        <VerifiedUser sx={{ fontSize: 14 }} />
+                                                    ) : (
+                                                        <WarningAmber sx={{ fontSize: 14 }} />
+                                                    )
+                                                }
+                                                label={
+                                                    entry.grounded
+                                                        ? 'Grounded in this document'
+                                                        : 'Not supported by this document'
+                                                }
+                                            />
+                                        )}
+                                        {entry.embeddingsAreReal === false && (
+                                            <Tooltip title="No embedding model is loaded, so search is matching keywords rather than meaning.">
+                                                <Chip
+                                                    size="small"
+                                                    variant="outlined"
+                                                    color="warning"
+                                                    icon={<WarningAmber sx={{ fontSize: 14 }} />}
+                                                    label="Keyword-only search"
+                                                />
+                                            </Tooltip>
+                                        )}
+                                    </Stack>
                                 )}
+
+                                {entry.role === 'assistant' &&
+                                    entry.sources &&
+                                    entry.sources.length > 0 && (
+                                        <Box
+                                            sx={{
+                                                mt: 1,
+                                                pl: 1.25,
+                                                borderLeft: `2px solid ${palette.ochreDim}`,
+                                            }}
+                                        >
+                                            <Typography
+                                                variant="caption"
+                                                sx={{ color: 'primary.main', fontWeight: 600 }}
+                                            >
+                                                Sources ({entry.sources.length})
+                                            </Typography>
+                                            {entry.sources.map((src) => (
+                                                <Box key={src.chunk_id} sx={{ mt: 0.5 }}>
+                                                    <Stack
+                                                        direction="row"
+                                                        spacing={0.75}
+                                                        alignItems="center"
+                                                        sx={{ flexWrap: 'wrap' }}
+                                                    >
+                                                        {src.page_number != null && (
+                                                            <Chip
+                                                                size="small"
+                                                                variant="outlined"
+                                                                label={`p. ${src.page_number}`}
+                                                                sx={{ height: 20 }}
+                                                            />
+                                                        )}
+                                                        <Typography
+                                                            variant="caption"
+                                                            color="text.secondary"
+                                                        >
+                                                            {Math.round(src.score * 100)}% match
+                                                        </Typography>
+                                                    </Stack>
+                                                    <Typography
+                                                        variant="caption"
+                                                        sx={{
+                                                            display: 'block',
+                                                            fontFamily: 'monospace',
+                                                            color: 'text.secondary',
+                                                            mt: 0.25,
+                                                        }}
+                                                    >
+                                                        {src.content_preview}
+                                                    </Typography>
+                                                </Box>
+                                            ))}
+                                        </Box>
+                                    )}
                             </Box>
                         ))}
                     </Box>
+
                     <Box sx={{ display: 'flex' }}>
                         <TextField
                             fullWidth
@@ -399,15 +668,20 @@ const DocumentViewer = () => {
                             label="Ask a question about the document"
                             value={question}
                             onChange={(e) => setQuestion(e.target.value)}
-                            onKeyPress={(e) => e.key === 'Enter' && handleAskQuestion()}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    handleAskQuestion();
+                                }
+                            }}
                         />
                         <Button
                             variant="contained"
                             onClick={handleAskQuestion}
-                            disabled={isAnswering}
+                            disabled={isAnswering || !question.trim()}
                             sx={{ ml: 1 }}
                         >
-                            {isAnswering ? <CircularProgress size={24} /> : 'Ask'}
+                            {isAnswering ? <CircularProgress size={22} color="inherit" /> : 'Ask'}
                         </Button>
                     </Box>
                 </Paper>
@@ -419,8 +693,8 @@ const DocumentViewer = () => {
                         Compare with another document
                     </Typography>
                     <Typography variant="body2" color="text.secondary" gutterBottom>
-                        Differences are computed from the text of both documents, so nothing
-                        here is generated.
+                        Differences are computed from the text of both documents, so nothing here is
+                        generated.
                     </Typography>
 
                     <Stack direction="row" spacing={1} sx={{ mt: 2, alignItems: 'center' }}>
@@ -458,8 +732,15 @@ const DocumentViewer = () => {
 
                     {comparison && (
                         <Box sx={{ mt: 2 }}>
-                            <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: 'wrap', gap: 1 }}>
-                                <Chip size="small" label={`${Math.round(comparison.similarity * 100)}% unchanged`} />
+                            <Stack
+                                direction="row"
+                                spacing={1}
+                                sx={{ mb: 2, flexWrap: 'wrap', gap: 1 }}
+                            >
+                                <Chip
+                                    size="small"
+                                    label={`${Math.round(comparison.similarity * 100)}% unchanged`}
+                                />
                                 <Chip size="small" label={`${comparison.changed} changed`} />
                                 <Chip size="small" label={`${comparison.added} added`} />
                                 <Chip size="small" label={`${comparison.removed} removed`} />
@@ -471,35 +752,41 @@ const DocumentViewer = () => {
                                 </Alert>
                             )}
 
-                            {comparison.changes.map((change: ComparisonChange, index: number) => (
-                                <Box
-                                    key={index}
-                                    sx={{
-                                        mb: 1.5,
-                                        pl: 1.5,
-                                        borderLeft: `3px solid ${CHANGE_COLOURS[change.kind] ?? '#888'}`,
-                                    }}
-                                >
-                                    <Typography variant="caption" sx={{ color: CHANGE_COLOURS[change.kind] }}>
-                                        {change.kind}
-                                        {change.left_page ? ` — page ${change.left_page}` : ''}
-                                    </Typography>
-                                    {change.left.map((paragraph, i) => (
-                                        <Typography
-                                            key={`l-${i}`}
-                                            variant="body2"
-                                            sx={{ textDecoration: 'line-through', opacity: 0.7 }}
-                                        >
-                                            {paragraph}
+                            {comparison.changes.map((change, index) => {
+                                const changeColor = CHANGE_COLOURS[change.kind] ?? palette.graphite;
+                                return (
+                                    <Box
+                                        key={index}
+                                        sx={{
+                                            mb: 1.5,
+                                            pl: 1.5,
+                                            borderLeft: `3px solid ${changeColor}`,
+                                        }}
+                                    >
+                                        <Typography variant="caption" sx={{ color: changeColor }}>
+                                            {change.kind}
+                                            {formatComparisonPageLabel(
+                                                change.left_page,
+                                                change.right_page,
+                                            )}
                                         </Typography>
-                                    ))}
-                                    {change.right.map((paragraph, i) => (
-                                        <Typography key={`r-${i}`} variant="body2">
-                                            {paragraph}
-                                        </Typography>
-                                    ))}
-                                </Box>
-                            ))}
+                                        {change.left.map((paragraph, i) => (
+                                            <Typography
+                                                key={`l-${i}`}
+                                                variant="body2"
+                                                sx={{ textDecoration: 'line-through', opacity: 0.7 }}
+                                            >
+                                                {paragraph}
+                                            </Typography>
+                                        ))}
+                                        {change.right.map((paragraph, i) => (
+                                            <Typography key={`r-${i}`} variant="body2">
+                                                {paragraph}
+                                            </Typography>
+                                        ))}
+                                    </Box>
+                                );
+                            })}
 
                             {comparison.truncated && (
                                 <Alert severity="info">
