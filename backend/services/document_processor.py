@@ -54,6 +54,8 @@ class DocumentProcessorService:
         # Shared with ChatService: one index, one embedding model, one cache.
         self.retrieval_service = retrieval_service
         self.llm_service = llm_service or LocalLLMService()
+        self._in_flight: set[str] = set()
+        self._deleted_ids: set[str] = set()
 
     # ------------------------------------------------------------- lifecycle
     @with_correlation_id
@@ -84,7 +86,7 @@ class DocumentProcessorService:
     @property
     def ai_enabled(self) -> bool:
         """True when LLM enrichment is available."""
-        return self.llm_service.is_initialized
+        return getattr(self.llm_service, "is_available", self.llm_service.is_initialized)
 
     # ----------------------------------------------------------------- intake
     async def accept_upload(
@@ -147,6 +149,33 @@ class DocumentProcessorService:
         directory = os.path.join(self.settings.upload_directory, safe_owner)
         return os.path.join(directory, f"{document_id}{extension}")
 
+    async def _is_aborted(self, document_id: str) -> bool:
+        """True if the document was deleted before or during processing."""
+        if document_id in self._deleted_ids:
+            return True
+        return (await self.repository.get(document_id)) is None
+
+    async def _cleanup_aborted(
+        self, document_id: str, file_path: str, *, cleanup_vectors: bool = False
+    ) -> None:
+        """Remove any artifacts created before a mid-flight deletion."""
+        if cleanup_vectors:
+            await self.retrieval_service.delete_document(document_id)
+        try:
+            os.remove(file_path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning(
+                "Could not remove aborted source file",
+                document_id=document_id,
+                error=str(exc),
+            )
+        logger.info(
+            "Aborted document processing after deletion",
+            document_id=document_id,
+        )
+
     # ------------------------------------------------------------ processing
     @with_correlation_id
     async def process_document(
@@ -166,8 +195,13 @@ class DocumentProcessorService:
         """
         started = time.perf_counter()
         file_extension = os.path.splitext(filename)[1].lstrip(".").lower() or "unknown"
+        self._in_flight.add(document_id)
 
         try:
+            if await self._is_aborted(document_id):
+                await self._cleanup_aborted(document_id, file_path)
+                return
+
             await self._advance(
                 document_id,
                 DocumentStatus.PROCESSING,
@@ -181,6 +215,10 @@ class DocumentProcessorService:
             extracted_text, doc_metadata = await extract_text_from_file(file_path)
             doc_metadata = {**doc_metadata, "filename": filename}
 
+            if await self._is_aborted(document_id):
+                await self._cleanup_aborted(document_id, file_path)
+                return
+
             await self._advance(
                 document_id,
                 DocumentStatus.PROCESSING,
@@ -190,6 +228,10 @@ class DocumentProcessorService:
             )
 
             ai_analysis = await self._enrich(extracted_text, doc_metadata, options)
+
+            if await self._is_aborted(document_id):
+                await self._cleanup_aborted(document_id, file_path)
+                return
 
             await self._advance(
                 document_id,
@@ -215,21 +257,27 @@ class DocumentProcessorService:
                 owner_id=owner_id,
             )
 
+            if await self._is_aborted(document_id):
+                await self._cleanup_aborted(document_id, file_path, cleanup_vectors=True)
+                return
+
             if not indexing.success:
                 raise RuntimeError(f"Indexing failed: {indexing.error}")
 
-            await self.repository.replace_chunks(
-                document_id, owner_id, indexing.chunk_records
-            )
-
-            await self.repository.mark_completed(
+            synced = await self.repository.sync_chunks(
                 document_id,
+                owner_id,
+                indexing.chunk_records,
+                chunk_count=indexing.chunks_indexed,
+                embeddings_are_real=indexing.embeddings_are_real,
                 extracted_text=extracted_text,
                 doc_metadata=doc_metadata,
                 ai_analysis=ai_analysis,
-                chunk_count=indexing.chunks_indexed,
-                embeddings_are_real=indexing.embeddings_are_real,
+                mark_completed=True,
             )
+            if synced is None:
+                await self._cleanup_aborted(document_id, file_path, cleanup_vectors=True)
+                return
 
             await self._maybe_delete_source(document_id, file_path)
             await self._notify(document_id, progress_callback)
@@ -244,6 +292,9 @@ class DocumentProcessorService:
             )
 
         except Exception as exc:
+            if await self._is_aborted(document_id):
+                await self._cleanup_aborted(document_id, file_path, cleanup_vectors=True)
+                return
             logger.error(
                 "Document processing failed",
                 document_id=document_id,
@@ -254,6 +305,9 @@ class DocumentProcessorService:
             await self._maybe_delete_source(document_id, file_path)
             await self._notify(document_id, progress_callback)
             self._record_metrics("error", file_extension, time.perf_counter() - started)
+        finally:
+            self._in_flight.discard(document_id)
+            self._deleted_ids.discard(document_id)
 
     async def _enrich(
         self,
@@ -292,16 +346,74 @@ class DocumentProcessorService:
         result = await self.llm_service.enhance_document_data(
             extracted_text, doc_metadata
         )
-        result.setdefault("enrichment", "completed")
-        result.setdefault("summary_source", "llm")
         # The full text is already stored on the document row; keeping a second
         # copy inside the JSON column doubled the storage for no benefit.
         result.pop("enhanced_text", None)
+
+        if (
+            result.get("enrichment") != "completed"
+            or not (result.get("summary") or "").strip()
+        ):
+            result.update(self._extractive_summary(extracted_text))
+            result.setdefault("enrichment", "unavailable")
+        else:
+            result.setdefault("summary_source", "llm")
 
         # Pattern-derived entities are exact spans from the document, so they
         # supersede the model's recollection of them.
         result.update(insights)
         return result
+
+    async def reindex_document(
+        self,
+        document_id: str,
+        owner_id: str,
+        content: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        chunk_size: Optional[int] = None,
+        chunk_overlap: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Re-index an owned document and synchronise vector store and SQLite."""
+        document = await self.repository.get(document_id, owner_id=owner_id)
+        if document is None:
+            return None
+
+        text_to_index = (
+            content if content is not None else (document.extracted_text or "")
+        )
+        if not text_to_index.strip():
+            raise ValueError("Document has no extracted text to index.")
+
+        merged_metadata: Dict[str, Any] = {
+            **(document.doc_metadata or {}),
+            **(metadata or {}),
+            "filename": document.filename,
+            "document_id": document_id,
+        }
+
+        indexing = await self.retrieval_service.index_document(
+            document_id=document_id,
+            content=text_to_index,
+            metadata=merged_metadata,
+            owner_id=owner_id,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
+        if not indexing.success:
+            return indexing.to_dict()
+
+        synced = await self.repository.sync_chunks(
+            document_id,
+            owner_id,
+            indexing.chunk_records,
+            chunk_count=indexing.chunks_indexed,
+            embeddings_are_real=indexing.embeddings_are_real,
+        )
+        if synced is None:
+            await self.retrieval_service.delete_document(document_id)
+            return None
+
+        return indexing.to_dict()
 
     @staticmethod
     def _extractive_summary(extracted_text: str) -> Dict[str, Any]:
@@ -444,19 +556,29 @@ class DocumentProcessorService:
         if document is None:
             return False
 
-        storage_path = document.storage_path
-        await self.retrieval_service.delete_document(document_id)
-        deleted = await self.repository.delete(document_id, owner_id=owner_id)
+        self._deleted_ids.add(document_id)
+        try:
+            storage_path = document.storage_path
+            await self.retrieval_service.delete_document(document_id)
+            deleted = await self.repository.delete(document_id, owner_id=owner_id)
 
-        if deleted and storage_path:
-            try:
-                os.remove(storage_path)
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                logger.warning(f"Could not delete source file {storage_path}: {exc}")
+            if deleted and storage_path:
+                try:
+                    os.remove(storage_path)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    logger.warning(
+                        "Could not delete source file",
+                        document_id=document_id,
+                        storage_path=storage_path,
+                        error=str(exc),
+                    )
 
-        return deleted
+            return deleted
+        finally:
+            if document_id not in self._in_flight:
+                self._deleted_ids.discard(document_id)
 
     async def stats(self, owner_id: Optional[str] = None) -> Dict[str, Any]:
         """Aggregate document counts for dashboards."""

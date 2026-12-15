@@ -6,12 +6,29 @@ document processing progress and status updates to clients.
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
+from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now_iso() -> str:
+    """Return a timezone-aware UTC ISO-8601 timestamp string."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _json_default(obj: Any) -> Any:
+    """Serialize datetime and Enum objects embedded in WebSocket payloads."""
+    if isinstance(obj, datetime):
+        if obj.tzinfo is None:
+            return obj.replace(tzinfo=timezone.utc).isoformat()
+        return obj.astimezone(timezone.utc).isoformat()
+    if isinstance(obj, Enum):
+        return obj.value
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
 
 class WebSocketManager:
@@ -45,7 +62,7 @@ class WebSocketManager:
                 "type": "connection",
                 "status": "connected",
                 "client_id": client_id,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": _utc_now_iso(),
             },
         )
 
@@ -96,7 +113,7 @@ class WebSocketManager:
             "document_id": document_id,
             "progress": progress,
             "stage": stage,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": _utc_now_iso(),
         }
 
         await self._broadcast_to_document_subscribers(document_id, message)
@@ -116,7 +133,7 @@ class WebSocketManager:
             "document_id": document_id,
             "status": status,
             "data": data,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": _utc_now_iso(),
         }
 
         await self._broadcast_to_document_subscribers(document_id, message)
@@ -136,7 +153,7 @@ class WebSocketManager:
             "document_id": document_id,
             "error": error,
             "error_code": error_code,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": _utc_now_iso(),
         }
 
         await self._broadcast_to_document_subscribers(document_id, message)
@@ -164,7 +181,7 @@ class WebSocketManager:
             elif message_type == "ping":
                 await self._send_to_client(
                     client_id,
-                    {"type": "pong", "timestamp": datetime.utcnow().isoformat()},
+                    {"type": "pong", "timestamp": _utc_now_iso()},
                 )
 
             else:
@@ -206,7 +223,8 @@ class WebSocketManager:
             message: Message dictionary to send as JSON.
         """
         try:
-            await websocket.send_json(message)
+            payload = json.dumps(message, default=_json_default)
+            await websocket.send_text(payload)
         except Exception as e:
             logger.warning(f"Failed to send WebSocket message: {e}")
 

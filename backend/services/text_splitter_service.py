@@ -54,23 +54,55 @@ class BaseTextSplitter(ABC):
         pass
 
     def _create_chunks(
-        self, texts: List[str], metadata: Optional[Dict[str, Any]] = None
+        self,
+        texts: List[str],
+        metadata: Optional[Dict[str, Any]] = None,
+        source_text: Optional[str] = None,
     ) -> List[TextChunk]:
-        """Create TextChunk objects from list of text strings."""
-        chunks = []
-        current_pos = 0
+        """Create TextChunk objects from text strings with true offsets."""
+        chunks: List[TextChunk] = []
+        prev_start = 0
+        prev_end = 0
 
-        for i, text in enumerate(texts):
-            if text.strip():  # Skip empty chunks
-                chunk = TextChunk(
-                    content=text.strip(),
-                    chunk_index=len(chunks),
-                    start_char=current_pos,
-                    end_char=current_pos + len(text),
-                    metadata=metadata or {},
+        for raw_text in texts:
+            content = raw_text.strip()
+            if not content:
+                continue
+
+            if source_text is not None:
+                anchor = (
+                    max(prev_start + 1, prev_end - self.chunk_overlap) if chunks else 0
                 )
-                chunks.append(chunk)
-            current_pos += len(text)
+                idx = source_text.find(content, anchor)
+                if idx == -1 and chunks:
+                    idx = source_text.find(content, prev_start + 1)
+                if idx == -1:
+                    prefix = content[:32].strip()
+                    if prefix:
+                        idx = source_text.find(prefix, anchor)
+                        if idx == -1 and chunks:
+                            idx = source_text.find(prefix, prev_start + 1)
+                if idx != -1:
+                    start_char = idx
+                    end_char = min(len(source_text), idx + len(content))
+                else:
+                    start_char = min(len(source_text), prev_end)
+                    end_char = min(len(source_text), start_char + len(content))
+            else:
+                start_char = prev_end
+                end_char = start_char + len(content)
+
+            chunks.append(
+                TextChunk(
+                    content=content,
+                    chunk_index=len(chunks),
+                    start_char=start_char,
+                    end_char=end_char,
+                    metadata=dict(metadata) if metadata else {},
+                )
+            )
+            prev_start = start_char
+            prev_end = end_char
 
         return chunks
 
@@ -89,7 +121,9 @@ class RecursiveCharacterTextSplitter(BaseTextSplitter):
         keep_separator: bool = True,
     ):
         super().__init__(chunk_size, chunk_overlap)
-        self.separators = separators or ["\n\n", "\n", ". ", " ", ""]
+        self.separators = (
+            separators if separators is not None else ["\n\n", "\n", ". ", " ", ""]
+        )
         self.keep_separator = keep_separator
 
     def split_text(
@@ -97,13 +131,13 @@ class RecursiveCharacterTextSplitter(BaseTextSplitter):
     ) -> List[TextChunk]:
         """Split text recursively using separators."""
         final_chunks = self._split_text_recursive(text, self.separators)
-        return self._create_chunks(final_chunks, metadata)
+        return self._create_chunks(final_chunks, metadata, source_text=text)
 
     def _split_text_recursive(self, text: str, separators: List[str]) -> List[str]:
-        """Recursively split text."""
-        final_chunks = []
+        """Recursively split text while preserving document order."""
+        final_chunks: List[str] = []
         separator = separators[-1]
-        new_separators = []
+        new_separators: List[str] = []
 
         # Find the appropriate separator
         for i, sep in enumerate(separators):
@@ -117,55 +151,73 @@ class RecursiveCharacterTextSplitter(BaseTextSplitter):
 
         # Split by the separator
         if separator:
-            splits = text.split(separator)
+            raw_splits = text.split(separator)
+            if self.keep_separator:
+                splits = [
+                    f"{part}{separator}" if idx < len(raw_splits) - 1 else part
+                    for idx, part in enumerate(raw_splits)
+                ]
+            else:
+                splits = raw_splits
         else:
             splits = list(text)
 
-        # Process splits
-        good_splits = []
+        # Process splits, flushing accumulated small splits before recursing so
+        # output remains strictly in document order.
+        good_splits: List[str] = []
         for split in splits:
-            if self.keep_separator and separator:
-                if good_splits:
-                    good_splits[-1] += separator
-
             if self.length_function(split) < self.chunk_size:
                 good_splits.append(split)
-            elif new_separators:
-                # Recursively split large chunks
-                recursive_chunks = self._split_text_recursive(split, new_separators)
-                final_chunks.extend(recursive_chunks)
             else:
-                good_splits.append(split)
+                if good_splits:
+                    final_chunks.extend(self._merge_splits(good_splits, separator))
+                    good_splits = []
 
-        # Merge small splits
+                if new_separators:
+                    final_chunks.extend(self._split_text_recursive(split, new_separators))
+                else:
+                    final_chunks.append(split)
+
         if good_splits:
-            merged = self._merge_splits(good_splits, separator)
-            final_chunks.extend(merged)
+            final_chunks.extend(self._merge_splits(good_splits, separator))
 
         return final_chunks
 
     def _merge_splits(self, splits: List[str], separator: str) -> List[str]:
-        """Merge small splits while respecting chunk_size."""
-        merged_chunks = []
-        current_chunk = []
+        """Merge small splits while respecting chunk_size and chunk_overlap."""
+        merged_chunks: List[str] = []
+        current_chunk: List[str] = []
         current_length = 0
+        join_sep = "" if self.keep_separator else separator
+        join_len = self.length_function(join_sep) if join_sep else 0
 
         for split in splits:
             split_length = self.length_function(split)
+            added_length = split_length + (join_len if current_chunk else 0)
 
-            if current_length + split_length > self.chunk_size:
-                if current_chunk:
-                    merged_chunks.append("".join(current_chunk))
-                    # Handle overlap
-                    overlap_text = "".join(current_chunk)[-self.chunk_overlap :]
-                    current_chunk = [overlap_text] if self.chunk_overlap > 0 else []
-                    current_length = len(overlap_text) if self.chunk_overlap > 0 else 0
+            if current_chunk and current_length + added_length > self.chunk_size:
+                joined = join_sep.join(current_chunk)
+                merged_chunks.append(joined)
+
+                if self.chunk_overlap > 0:
+                    overlap_budget = min(
+                        self.chunk_overlap,
+                        max(0, self.chunk_size - split_length - join_len),
+                    )
+                    overlap_text = joined[-overlap_budget:] if overlap_budget > 0 else ""
+                    current_chunk = [overlap_text] if overlap_text else []
+                    current_length = (
+                        self.length_function(overlap_text) if overlap_text else 0
+                    )
+                else:
+                    current_chunk = []
+                    current_length = 0
 
             current_chunk.append(split)
-            current_length += split_length
+            current_length += split_length + (join_len if len(current_chunk) > 1 else 0)
 
         if current_chunk:
-            merged_chunks.append("".join(current_chunk))
+            merged_chunks.append(join_sep.join(current_chunk))
 
         return merged_chunks
 
@@ -193,7 +245,7 @@ class SentenceTextSplitter(BaseTextSplitter):
         """Split text by sentences."""
         sentences = self._split_into_sentences(text)
         merged = self._merge_sentences(sentences)
-        return self._create_chunks(merged, metadata)
+        return self._create_chunks(merged, metadata, source_text=text)
 
     def _split_into_sentences(self, text: str) -> List[str]:
         """Split text into individual sentences."""
@@ -286,8 +338,10 @@ class TextSplitterService:
         Returns:
             List of TextChunk objects
         """
-        chunk_size = chunk_size or self.default_chunk_size
-        chunk_overlap = chunk_overlap or self.default_chunk_overlap
+        if chunk_size is None:
+            chunk_size = self.default_chunk_size
+        if chunk_overlap is None:
+            chunk_overlap = self.default_chunk_overlap
 
         splitter = self._get_splitter(strategy, chunk_size, chunk_overlap)
         chunks = splitter.split_text(text, metadata)

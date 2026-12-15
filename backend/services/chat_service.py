@@ -1,15 +1,14 @@
 """
 Chat Service for RAG-Powered Conversations
 
-Provides chat completion functionality with RAG integration,
-streaming responses, and conversation management.
+Provides chat completion functionality with RAG integration
+and conversation management.
 """
 
-import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from backend.services.local_llm_service import LocalLLMService
 from backend.services.memory_service import MemoryService
@@ -28,7 +27,7 @@ class ChatResponse:
     session_id: str
     sources: List[Dict[str, Any]]
     model: str
-    usage: Dict[str, int]
+    usage: Dict[str, Any]
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -38,18 +37,6 @@ class ChatResponse:
             "model": self.model,
             "usage": self.usage,
         }
-
-
-@dataclass
-class ChatRequest:
-    """Request for a chat completion."""
-
-    message: str
-    session_id: Optional[str] = None
-    use_rag: bool = True
-    rag_top_k: int = 5
-    document_filter: Optional[str] = None
-    stream: bool = False
 
 
 class ChatService:
@@ -98,6 +85,7 @@ class ChatService:
         document_filter: Optional[str] = None,
         owner_id: Optional[str] = None,
         allowed_document_ids: Optional[List[str]] = None,
+        truncate_history_to: Optional[int] = None,
     ) -> ChatResponse:
         """
         Process a chat message with optional RAG.
@@ -110,6 +98,7 @@ class ChatService:
             document_filter: Restrict retrieval to a single document
             owner_id: Restrict retrieval to this user's documents
             allowed_document_ids: Explicit allow-list of retrievable documents
+            truncate_history_to: Trim existing session history before appending
 
         Returns:
             ChatResponse with generated message and grounded citations.
@@ -118,6 +107,9 @@ class ChatService:
             await self.initialize()
 
         session_id = session_id or str(uuid.uuid4())
+
+        if truncate_history_to is not None:
+            await self.memory.truncate_session(session_id, truncate_history_to)
 
         await self.memory.add_user_message(session_id, message)
         history = await self.memory.get_context_messages(session_id)
@@ -238,25 +230,6 @@ class ChatService:
             response if response else "I couldn't generate a response. Please try again."
         )
 
-    async def stream_chat(
-        self, message: str, session_id: Optional[str] = None, use_rag: bool = True
-    ) -> AsyncGenerator[str, None]:
-        """
-        Stream a chat response.
-
-        Yields chunks of the response as they're generated.
-        """
-        # For now, generate full response and simulate streaming
-        response = await self.chat(
-            message=message, session_id=session_id, use_rag=use_rag
-        )
-
-        # Simulate streaming by yielding words
-        words = response.message.split()
-        for i, word in enumerate(words):
-            yield word + (" " if i < len(words) - 1 else "")
-            await asyncio.sleep(0.02)  # Small delay for streaming effect
-
     async def get_session_history(self, session_id: str) -> List[Dict[str, Any]]:
         """Get conversation history for a session."""
         return await self.memory.get_conversation_history(session_id)
@@ -264,22 +237,6 @@ class ChatService:
     async def clear_session(self, session_id: str) -> bool:
         """Clear conversation history for a session."""
         return await self.memory.clear_session(session_id)
-
-    async def index_document(
-        self,
-        document_id: str,
-        content: str,
-        metadata: Optional[Dict[str, Any]] = None,
-        owner_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Index a document for RAG retrieval."""
-        result = await self.retrieval.index_document(
-            document_id=document_id,
-            content=content,
-            metadata=metadata,
-            owner_id=owner_id,
-        )
-        return result.to_dict()
 
     async def search_documents(
         self,

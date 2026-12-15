@@ -5,7 +5,8 @@ Local LLM service using Ollama for document intelligence
 # Remove standard logging to enforce structured logging
 # import logging
 import json
-from typing import Any, Dict
+import re
+from typing import Any, Dict, Optional
 
 import httpx
 
@@ -24,6 +25,18 @@ class LocalLLMService:
         self.settings = get_settings()
         self.client = None
         self.is_initialized = False
+        self._runtime_degraded = False
+        self._degraded_reason: Optional[str] = None
+
+    @property
+    def is_available(self) -> bool:
+        """True when initialized and not degraded by a recent runtime error."""
+        return self.is_initialized and not self._runtime_degraded
+
+    @property
+    def degraded_reason(self) -> Optional[str]:
+        """Safe explanation of why the LLM is unavailable or degraded."""
+        return self._degraded_reason
 
     @with_correlation_id
     async def initialize(self):
@@ -41,6 +54,8 @@ class LocalLLMService:
                 await self._check_model_availability()
 
             self.is_initialized = True
+            self._runtime_degraded = False
+            self._degraded_reason = None
             logger.info(
                 "✅ Local LLM service initialized", model=self.settings.ollama_model
             )
@@ -56,6 +71,8 @@ class LocalLLMService:
                 "⚠️ Application will continue in DEGRADED mode (No AI features)"
             )
             self.is_initialized = False
+            self._runtime_degraded = False
+            self._degraded_reason = None
             # as per requirement: Do NOT raise exception to allow app to start
 
     async def _check_model_availability(self):
@@ -106,10 +123,11 @@ class LocalLLMService:
             logger.warning("LLM service not initialized, returning basic processing")
             return {
                 "enhanced_text": extracted_text,
-                "summary": "Document processing completed without AI enhancement",
+                "summary": "",
                 "key_points": [],
                 "entities": [],
-                "confidence": 0.5,
+                "confidence": None,
+                "enrichment": "unavailable",
             }
 
         try:
@@ -130,13 +148,18 @@ class LocalLLMService:
             return enhanced_data
 
         except Exception as e:
-            logger.error(f"Error enhancing document data: {e}")
+            logger.error(
+                "Error enhancing document data",
+                error_type=type(e).__name__,
+                error=str(e),
+            )
             return {
                 "enhanced_text": extracted_text,
-                "summary": f"Document processed with error: {e!s}",
+                "summary": "",
                 "key_points": [],
                 "entities": [],
-                "confidence": 0.3,
+                "confidence": None,
+                "enrichment": "unavailable",
             }
 
     def _create_document_analysis_prompt(
@@ -148,7 +171,7 @@ class LocalLLMService:
 You are an expert document analyst. Analyze the following document and provide structured insights.
 
 Document Text:
-{text[:4000]}  # Limit text to avoid token limits
+{text[:4000]}
 
 Document Metadata:
 - Filename: {metadata.get("filename", "Unknown")}
@@ -177,7 +200,12 @@ Respond ONLY with valid JSON, no additional text.
         return prompt
 
     async def _generate_response(self, prompt: str) -> str:
-        """Generate response from local LLM with retry logic and telemetry."""
+        """Generate response from local LLM with runtime degradation tracking."""
+        if self.client is None:
+            self._runtime_degraded = True
+            self._degraded_reason = "LLM client is not initialized"
+            raise RuntimeError(self._degraded_reason)
+
         try:
             payload = {
                 "model": self.settings.ollama_model,
@@ -193,19 +221,36 @@ Respond ONLY with valid JSON, no additional text.
             response = await self.client.post("/api/generate", json=payload)
 
             if response.status_code == 200:
+                self._runtime_degraded = False
+                self._degraded_reason = None
                 result = response.json()
                 return result.get("response", "")
-            else:
-                logger.error(
-                    "LLM generation failed",
-                    status_code=response.status_code,
-                    response_text=response.text,
-                )
-                raise Exception(
-                    f"LLM generation failed: {response.status_code} - {response.text}"
-                )
 
-        except Exception:
+            self._runtime_degraded = True
+            self._degraded_reason = f"Ollama returned HTTP {response.status_code}"
+            logger.error(
+                "LLM generation failed",
+                status_code=response.status_code,
+                response_text=response.text,
+            )
+            raise Exception(
+                f"LLM generation failed: {response.status_code} - {response.text}"
+            )
+
+        except httpx.TimeoutException:
+            self._runtime_degraded = True
+            self._degraded_reason = "Ollama request timed out"
+            logger.error("Error generating LLM response", exc_info=True)
+            raise
+        except httpx.HTTPError as exc:
+            self._runtime_degraded = True
+            self._degraded_reason = f"Ollama transport error ({type(exc).__name__})"
+            logger.error("Error generating LLM response", exc_info=True)
+            raise
+        except Exception as exc:
+            self._runtime_degraded = True
+            if not self._degraded_reason:
+                self._degraded_reason = f"Ollama error ({type(exc).__name__})"
             logger.error("Error generating LLM response", exc_info=True)
             raise
 
@@ -214,44 +259,55 @@ Respond ONLY with valid JSON, no additional text.
     ) -> Dict[str, Any]:
         """Parse and validate AI response"""
         try:
-            # Try to parse as JSON
-            parsed_response = json.loads(ai_response.strip())
+            cleaned = ai_response.strip()
+            if cleaned.startswith("```"):
+                cleaned = re.sub(r"^```(?:json)?\s*\n?", "", cleaned)
+                cleaned = re.sub(r"\n?```\s*$", "", cleaned).strip()
+
+            parsed_response = json.loads(cleaned)
+            if not isinstance(parsed_response, dict):
+                raise json.JSONDecodeError("Expected JSON object", cleaned, 0)
+
+            raw_confidence = parsed_response.get("confidence")
+            confidence = (
+                float(raw_confidence)
+                if isinstance(raw_confidence, (int, float))
+                else None
+            )
 
             # Validate required fields and add defaults
             enhanced_data = {
                 "enhanced_text": original_text,
-                "summary": parsed_response.get(
-                    "summary", "Document processed successfully"
-                ),
+                "summary": parsed_response.get("summary", ""),
                 "key_points": parsed_response.get("key_points", []),
                 "document_type": parsed_response.get("document_type", "Unknown"),
                 "entities": parsed_response.get("entities", []),
                 "sentiment": parsed_response.get("sentiment", "neutral"),
                 "urgency": parsed_response.get("urgency", "medium"),
                 "action_items": parsed_response.get("action_items", []),
-                "confidence": float(parsed_response.get("confidence", 0.7)),
+                "confidence": confidence,
                 "word_count": len(original_text.split()),
                 "processing_notes": "Enhanced with local LLM analysis",
+                "enrichment": "completed",
             }
 
             return enhanced_data
 
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, TypeError, ValueError):
             logger.warning("Failed to parse AI response as JSON, using fallback")
             return {
                 "enhanced_text": original_text,
-                "summary": ai_response[:200] + "..."
-                if len(ai_response) > 200
-                else ai_response,
+                "summary": "",
                 "key_points": [],
                 "document_type": "Unknown",
                 "entities": [],
                 "sentiment": "neutral",
                 "urgency": "medium",
                 "action_items": [],
-                "confidence": 0.6,
+                "confidence": None,
                 "word_count": len(original_text.split()),
-                "processing_notes": "Basic processing - AI response could not be parsed",
+                "processing_notes": "Partial processing - AI response could not be parsed",
+                "enrichment": "partial",
             }
 
     async def generate_chat_response(self, prompt: str) -> str:
@@ -282,26 +338,6 @@ Respond ONLY with valid JSON, no additional text.
                 "The language model failed while generating a response.",
                 original_error=e,
             ) from e
-
-    async def summarize_text(self, text: str, max_length: int = 200) -> str:
-        """Generate a summary of the given text"""
-        if not self.is_initialized:
-            return text[:max_length] + "..." if len(text) > max_length else text
-
-        try:
-            prompt = f"""
-Summarize the following text in {max_length} characters or less. Focus on the most important information:
-
-{text[:2000]}
-
-Summary:
-"""
-            response = await self._generate_response(prompt)
-            return response.strip()[:max_length]
-
-        except Exception as e:
-            logger.error(f"Error generating summary: {e}")
-            return text[:max_length] + "..." if len(text) > max_length else text
 
     async def close(self):
         """Close the HTTP client"""

@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 
 from backend.api.dependencies import get_document_processor, get_websocket_manager
 from backend.api.security import CurrentUser, get_current_user
+from backend.common.ocr import ocr_is_available
 from backend.models.responses import (
     DocumentChange,
     DocumentComparisonResponse,
@@ -62,8 +63,6 @@ router = APIRouter()
 async def upload_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="Document file to process"),
-    extract_tables: bool = Form(default=True),
-    extract_images: bool = Form(default=False),
     enhance_with_ai: bool = Form(default=True),
     user: CurrentUser = Depends(get_current_user),
     processor: DocumentProcessorService = Depends(get_document_processor),
@@ -75,8 +74,6 @@ async def upload_document(
     subscribe over the websocket for progress.
     """
     options: Dict[str, Any] = {
-        "extract_tables": extract_tables,
-        "extract_images": extract_images,
         "enhance_with_ai": enhance_with_ai,
     }
 
@@ -208,11 +205,16 @@ async def compare(
                 detail=f"Document not found: {document_id}",
             )
         if not (document.extracted_text or "").strip():
+            status_value = (
+                document.status.value
+                if hasattr(document.status, "value")
+                else str(document.status)
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
                     f"Document {document_id} has no extracted text to compare. "
-                    f"Its status is '{document.status}'."
+                    f"Its status is '{status_value}'."
                 ),
             )
         documents[side] = document
@@ -367,6 +369,7 @@ async def supported_formats() -> Dict[str, Any]:
         "extensions": sorted(ALLOWED_EXTENSIONS),
         "max_file_size_bytes": settings.max_file_size,
         "max_file_size_mb": settings.max_file_size // (1024 * 1024),
+        "ocr_available": ocr_is_available(),
     }
 
 

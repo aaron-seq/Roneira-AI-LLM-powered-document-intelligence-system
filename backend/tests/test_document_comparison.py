@@ -188,3 +188,82 @@ class TestComparisonEndpoint:
             "/api/documents/compare", params={"left": "a", "right": "b"}
         )
         assert response.status_code == 401
+
+
+class TestComparisonFixesM2:
+    """#80: single-newline page boundaries, accurate side pages, pre-slice totals, 409 status."""
+
+    def test_single_newline_before_page_marker_never_merges_pages(self):
+        content = (
+            "--- Page 1 ---\nFirst page sentence.\n"
+            "--- Page 2 ---\nSecond page sentence.\n"
+            "[Page 3]\nThird page sentence.\n"
+        )
+        paragraphs = split_paragraphs(content)
+        assert [(p.page, p.text) for p in paragraphs] == [
+            (1, "First page sentence."),
+            (2, "Second page sentence."),
+            (3, "Third page sentence."),
+        ]
+
+    def test_added_and_removed_changes_only_set_their_own_side_page(self):
+        left = "--- Page 1 ---\nClause A.\n\nClause C.\n"
+        right = "--- Page 1 ---\nClause A.\n\nClause B added.\n\nClause C.\n"
+        added_diff = compare_documents(left, right)
+        added = [c for c in added_diff["changes"] if c["kind"] == "added"]
+        assert len(added) == 1
+        assert added[0]["left_page"] is None
+        assert added[0]["right_page"] == 1
+
+        removed_diff = compare_documents(right, left)
+        removed = [c for c in removed_diff["changes"] if c["kind"] == "removed"]
+        assert len(removed) == 1
+        assert removed[0]["left_page"] == 1
+        assert removed[0]["right_page"] is None
+
+    def test_counts_reflect_all_changes_before_max_changes_truncation(self):
+        from backend.services.document_comparison import MAX_CHANGES
+
+        n = MAX_CHANGES + 15
+        left = "\n\n".join(f"Shared anchor {i}." for i in range(n))
+        right = "\n\n".join(
+            f"Shared anchor {i}.\n\nInserted clause {i}." for i in range(n)
+        )
+        result = compare_documents(left, right)
+        assert result["truncated"] is True
+        assert len(result["changes"]) == MAX_CHANGES
+        assert result["added"] == n
+
+    def test_compare_409_detail_uses_enum_value(self, client, app):
+        token = app.state.container.auth_service.create_access_token(
+            {"sub": "cmp_409_user", "username": "cmp_409", "roles": ["user"]}
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        left = _upload(client, headers, "ready.txt", CONTRACT_V1)
+
+        # Create an empty-text queued document directly in repo on TestClient's loop
+        repo = app.state.container.document_repository
+        empty_id = "queued-empty-doc-m2"
+
+        async def _seed():
+            await repo.create(
+                document_id=empty_id,
+                owner_id="cmp_409_user",
+                filename="pending.txt",
+                size_bytes=10,
+                checksum="000",
+            )
+
+        client.portal.call(_seed)
+        resp = client.get(
+            "/api/documents/compare",
+            headers=headers,
+            params={"left": left, "right": empty_id},
+        )
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert "'queued'" in detail
+        assert "DocumentStatus." not in detail
+
+        client.delete(f"/api/documents/{left}", headers=headers)
+        client.portal.call(repo.delete, empty_id, "cmp_409_user")

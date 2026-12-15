@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy import delete, func, select
@@ -221,8 +221,11 @@ class DocumentRepository:
     async def replace_chunks(
         self, document_id: str, owner_id: str, chunks: Iterable[Dict[str, Any]]
     ) -> int:
-        """Replace a document's chunk rows; re-indexing must not duplicate."""
+        """Replace a document's chunk rows; aborts safely if document was deleted."""
         async with self._db.get_session() as session:
+            parent = await session.get(Document, document_id)
+            if parent is None:
+                return 0
             await session.execute(
                 delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
             )
@@ -243,6 +246,64 @@ class DocumentRepository:
                 )
                 count += 1
             return count
+
+    async def sync_chunks(
+        self,
+        document_id: str,
+        owner_id: str,
+        chunks: Iterable[Dict[str, Any]],
+        *,
+        chunk_count: int,
+        embeddings_are_real: bool,
+        extracted_text: Optional[str] = None,
+        doc_metadata: Optional[Dict[str, Any]] = None,
+        ai_analysis: Optional[Dict[str, Any]] = None,
+        mark_completed: bool = False,
+    ) -> Optional[Document]:
+        """Atomically replace chunk rows and update document counts/completion."""
+        async with self._db.get_session() as session:
+            document = await session.get(Document, document_id)
+            if document is None:
+                return None
+
+            await session.execute(
+                delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+            for chunk in chunks:
+                session.add(
+                    DocumentChunk(
+                        id=chunk["chunk_id"],
+                        document_id=document_id,
+                        owner_id=owner_id,
+                        chunk_index=chunk["chunk_index"],
+                        content=chunk["content"],
+                        page_number=chunk.get("page_number"),
+                        start_char=chunk.get("start_char", 0),
+                        end_char=chunk.get("end_char", 0),
+                        token_estimate=chunk.get("token_estimate", 0),
+                    )
+                )
+
+            document.chunk_count = chunk_count
+            document.embeddings_are_real = embeddings_are_real
+            if mark_completed:
+                document.status = DocumentStatus.COMPLETED
+                document.progress = 100
+                document.message = "Processing complete"
+                document.error = None
+                if extracted_text is not None:
+                    document.extracted_text = extracted_text
+                if doc_metadata is not None:
+                    document.doc_metadata = doc_metadata
+                    document.page_count = doc_metadata.get("pages")
+                    document.word_count = doc_metadata.get("word_count")
+                if ai_analysis is not None:
+                    document.ai_analysis = ai_analysis
+                document.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+
+            await session.flush()
+            await session.refresh(document)
+            return document
 
     # ---------------------------------------------------------------- delete
     async def delete(self, document_id: str, owner_id: Optional[str] = None) -> bool:

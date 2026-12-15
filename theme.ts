@@ -1,4 +1,5 @@
 import { createTheme, alpha } from '@mui/material/styles';
+import { palette } from './src/styles/palette';
 
 // ==============================================================================
 // Roneira — "archive"
@@ -26,24 +27,6 @@ import { createTheme, alpha } from '@mui/material/styles';
 // network dependency that fails exactly when someone is working on a plane.
 // Character comes from scale, weight and tracking instead.
 // ==============================================================================
-
-const palette = {
-  // Printer's ink: near-black with a warm cast, not blue-grey.
-  ink: '#0F100E',
-  inkRaised: '#171815',
-  inkSunken: '#0A0B09',
-  // Warm off-white. Long reading sessions; paper, not screen-blue.
-  vellum: '#E9E5DA',
-  graphite: '#95907F',
-  rule: '#2A2B26',
-  // Reserved: provenance, citations, verified grounding.
-  ochre: '#D0A215',
-  ochreDim: '#8A6D0E',
-  // Annotation red — degraded modes, destructive actions.
-  oxide: '#C25E3F',
-  moss: '#7A9A5B',
-  slate: '#5E7A8A',
-};
 
 const SANS = [
   'system-ui',
@@ -102,11 +85,11 @@ export const theme = createTheme({
   palette: {
     mode: 'dark',
     primary: { main: palette.ochre, dark: palette.ochreDim, contrastText: palette.ink },
-    secondary: { main: palette.slate, contrastText: palette.vellum },
-    success: { main: palette.moss },
-    warning: { main: palette.oxide },
-    error: { main: palette.oxide },
-    info: { main: palette.slate },
+    secondary: { main: palette.slate, contrastText: palette.ink },
+    success: { main: palette.moss, contrastText: palette.ink },
+    warning: { main: palette.amber, contrastText: palette.ink },
+    error: { main: palette.oxide, contrastText: palette.ink },
+    info: { main: palette.slate, contrastText: palette.ink },
     background: { default: palette.ink, paper: palette.inkRaised },
     text: { primary: palette.vellum, secondary: palette.graphite },
     divider: palette.rule,
@@ -246,7 +229,8 @@ export const theme = createTheme({
     MuiAlert: {
       styleOverrides: {
         root: { border: `1px solid ${palette.rule}`, borderRadius: 5 },
-        standardWarning: { backgroundColor: alpha(palette.oxide, 0.12) },
+        standardWarning: { backgroundColor: alpha(palette.amber, 0.12) },
+        standardError: { backgroundColor: alpha(palette.oxide, 0.12) },
         standardSuccess: { backgroundColor: alpha(palette.moss, 0.12) },
         standardInfo: { backgroundColor: alpha(palette.slate, 0.12) },
       },

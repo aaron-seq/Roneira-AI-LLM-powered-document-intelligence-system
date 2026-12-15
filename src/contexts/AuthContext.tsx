@@ -15,7 +15,9 @@ import React, {
     useState,
 } from 'react';
 
-import { apiClient } from '../api/client';
+import { apiClient, UNAUTHORIZED_EVENT } from '../api/client';
+import { extractErrorMessage } from '../utils/errors';
+import { clearAllChatSessions } from '../pages/AIChat/chatHelpers';
 
 export interface User {
     user_id: string;
@@ -37,6 +39,10 @@ interface AuthContextValue {
 const TOKEN_STORAGE_KEY = 'token';
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+function safeSessionStorage(): Storage | undefined {
+    return typeof window !== 'undefined' ? window.sessionStorage : undefined;
+}
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const [user, setUser] = useState<User | null>(null);
@@ -78,6 +84,24 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         };
     }, []);
 
+    /**
+     * React cleanly when any non-login API call receives HTTP 401 (expired or
+     * revoked JWT) by clearing user state so ProtectedRoute redirects to /login.
+     */
+    useEffect(() => {
+        const handleUnauthorized = () => {
+            localStorage.removeItem(TOKEN_STORAGE_KEY);
+            clearAllChatSessions(safeSessionStorage());
+            setUser(null);
+            setError('Your session has expired. Please sign in again.');
+        };
+
+        window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+        return () => {
+            window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+        };
+    }, []);
+
     const login = useCallback(async (username: string, password: string) => {
         setError(null);
 
@@ -100,8 +124,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 is_anonymous: false,
             });
         } catch (err) {
-            const message =
-                err instanceof Error ? err.message : 'Sign in failed. Please try again.';
+            const message = extractErrorMessage(err, 'Sign in failed. Please try again.');
             setError(message);
             throw err;
         }
@@ -109,6 +132,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     const logout = useCallback(() => {
         localStorage.removeItem(TOKEN_STORAGE_KEY);
+        clearAllChatSessions(safeSessionStorage());
         setUser(null);
         setError(null);
     }, []);

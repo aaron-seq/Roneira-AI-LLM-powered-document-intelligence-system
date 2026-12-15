@@ -9,15 +9,18 @@ cited in an answer. A failure has to look like a failure.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
-from datetime import datetime
-from typing import Any, Dict, Tuple
+import zipfile
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiofiles
 
 from backend.common.ocr import (
+    MAX_OCR_PAGES,
     MIN_CHARS_FOR_TEXT_LAYER,
     ocr_availability,
     ocr_image_file,
@@ -36,13 +39,19 @@ except ImportError:  # pragma: no cover - optional dependency
 
 logger = logging.getLogger(__name__)
 
+MAX_DOCX_ENTRIES = 10_000
+MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+
 #: The page separator this module writes between pages. Retrieval maps chunk
 #: offsets back to these to turn a hit into a citation a reader can check
 #: ("page 7 of the contract"). It is a positioning device, never content, so
 #: anything shown to a user or sent to a model must strip it first — see
 #: ``strip_page_markers``. Defined here, next to the only code that emits it,
 #: because three modules had drifted their own copies of this pattern.
-PAGE_MARKER = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)
+PAGE_MARKER = re.compile(
+    r"^[ \t]*(?:---[ \t]*Page[ \t]+(\d+)[ \t]*---|\[[ \t]*Page[ \t]+(\d+)[ \t]*\])[ \t]*$",
+    re.MULTILINE,
+)
 
 
 def format_page_marker(number: int) -> str:
@@ -53,6 +62,37 @@ def format_page_marker(number: int) -> str:
 def strip_page_markers(text: str) -> str:
     """Remove page separators from text shown to users or sent to a model."""
     return re.sub(r"\n{2,}", "\n\n", PAGE_MARKER.sub("", text)).strip()
+
+
+def iter_pages(content: str) -> List[Tuple[Optional[int], str]]:
+    """Split ``content`` by ``PAGE_MARKER`` into ``(page_number, body)`` pairs.
+
+    Returns ``[(None, content)]`` when no page markers are present (or empty list
+    when ``content`` is blank). Empty marker-only pages are skipped.
+    """
+    if not content or not content.strip():
+        return []
+
+    matches = list(PAGE_MARKER.finditer(content))
+    if not matches:
+        return [(None, content)]
+
+    pages: List[Tuple[Optional[int], str]] = []
+    preamble = content[: matches[0].start()].strip("\r\n")
+    if preamble.strip():
+        pages.append((None, preamble))
+
+    for index, match in enumerate(matches):
+        page_number = int(match.group(1) or match.group(2))
+        body_start = match.end()
+        body_end = (
+            matches[index + 1].start() if index + 1 < len(matches) else len(content)
+        )
+        body = content[body_start:body_end].strip("\r\n")
+        if body.strip():
+            pages.append((page_number, body))
+
+    return pages
 
 
 #: Extensions handled by a text extractor.
@@ -83,12 +123,13 @@ async def extract_text_from_file(file_path: str) -> Tuple[str, Dict[str, Any]]:
             corrupt, or it contains no extractable text.
     """
     file_extension = os.path.splitext(file_path)[1].lower()
+    file_size = await asyncio.to_thread(os.path.getsize, file_path)
 
     metadata: Dict[str, Any] = {
         "filename": os.path.basename(file_path),
         "file_type": file_extension,
-        "file_size": os.path.getsize(file_path),
-        "extracted_at": datetime.utcnow().isoformat() + "Z",
+        "file_size": file_size,
+        "extracted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
 
     if file_extension == ".pdf":
@@ -107,6 +148,12 @@ async def extract_text_from_file(file_path: str) -> Tuple[str, Dict[str, Any]]:
     metadata.update(extra)
 
     if not text.strip():
+        unavailable_reason = metadata.get("ocr_unavailable_reason")
+        if unavailable_reason:
+            raise TextExtractionError(
+                "No text could be read from this scanned PDF because OCR is "
+                f"unavailable: {unavailable_reason}"
+            )
         raise TextExtractionError(
             "No text could be read from this document. It may be a scan "
             "without a text layer, password-protected, or empty."
@@ -130,27 +177,17 @@ async def _extract_from_text(file_path: str) -> Tuple[str, Dict[str, Any]]:
     return text, {"pages": 1, "word_count": len(text.split())}
 
 
-async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
-    """Extract text from a PDF, page by page.
-
-    Page markers are emitted so retrieval can map a chunk back to a page
-    number and cite it.
-    """
-    if pdfplumber is None:
-        raise TextExtractionError(
-            "No PDF library is installed on the server. "
-            "Install pdfplumber to enable PDF support."
-        )
-
-    metadata: Dict[str, Any] = {"pages": 0, "word_count": 0}
-    # Page number -> text, so pages without a text layer can be identified and
-    # re-read with OCR before the document is assembled.
+def _extract_pdf_sync(
+    file_path: str,
+) -> Tuple[Dict[int, str], int, List[int]]:
+    """Synchronously extract raw page text using pdfplumber."""
     pages: Dict[int, str] = {}
-    failed_pages = []
+    failed_pages: List[int] = []
+    page_count = 0
 
     try:
         with pdfplumber.open(file_path) as pdf:
-            metadata["pages"] = len(pdf.pages)
+            page_count = len(pdf.pages)
             for page_number, page in enumerate(pdf.pages, start=1):
                 try:
                     pages[page_number] = page.extract_text() or ""
@@ -163,7 +200,6 @@ async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
                         exc,
                     )
                     failed_pages.append(page_number)
-
     except TextExtractionError:
         raise
     except Exception as exc:
@@ -171,6 +207,26 @@ async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
             f"This PDF could not be opened: {exc}. It may be corrupt or "
             "password-protected."
         ) from exc
+
+    return pages, page_count, failed_pages
+
+
+async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
+    """Extract text from a PDF, page by page.
+
+    Page markers are emitted so retrieval can map a chunk back to a page
+    number and cite it.
+    """
+    if pdfplumber is None:
+        raise TextExtractionError(
+            "No PDF library is installed on the server. "
+            "Install pdfplumber to enable PDF support."
+        )
+
+    pages, page_count, failed_pages = await asyncio.to_thread(
+        _extract_pdf_sync, file_path
+    )
+    metadata: Dict[str, Any] = {"pages": page_count, "word_count": 0}
 
     # A page whose text layer is empty or near-empty is a scan. Read it with
     # OCR rather than letting it contribute nothing, which previously made a
@@ -191,6 +247,8 @@ async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
                 # machine-read rather than extracted, and can weigh them.
                 metadata["ocr_pages"] = sorted(recovered)
                 metadata["ocr_engine"] = reason
+            if len(scanned) > MAX_OCR_PAGES:
+                metadata["ocr_skipped_pages"] = scanned[MAX_OCR_PAGES:]
         else:
             metadata["ocr_unavailable_reason"] = reason
             metadata["pages_without_text_layer"] = scanned
@@ -242,13 +300,36 @@ async def _extract_from_image(file_path: str) -> Tuple[str, Dict[str, Any]]:
     }
 
 
-async def _extract_from_docx(file_path: str) -> Tuple[str, Dict[str, Any]]:
-    """Extract paragraphs and table cells from a Word document."""
-    if DocxDocument is None:
+def _validate_docx_archive(file_path: str) -> None:
+    """Validate DOCX ZIP container limits before handing to python-docx."""
+    try:
+        with zipfile.ZipFile(file_path, "r") as archive:
+            entries = archive.infolist()
+            if len(entries) > MAX_DOCX_ENTRIES:
+                raise TextExtractionError(
+                    f"Word document contains too many archive entries ({len(entries)})."
+                )
+            total_uncompressed = sum(info.file_size for info in entries)
+            if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                raise TextExtractionError(
+                    "Word document exceeds the maximum uncompressed size limit."
+                )
+    except TextExtractionError:
+        raise
+    except zipfile.BadZipFile as exc:
         raise TextExtractionError(
-            "python-docx is not installed on the server, so Word documents "
-            "cannot be read."
-        )
+            f"This Word document could not be opened: {exc}. Note that the "
+            "legacy .doc format is not supported — save it as .docx."
+        ) from exc
+    except OSError as exc:
+        raise TextExtractionError(
+            f"This Word document could not be opened: {exc}."
+        ) from exc
+
+
+def _extract_docx_sync(file_path: str) -> Tuple[str, Dict[str, Any]]:
+    """Synchronously validate and extract paragraphs and table cells from DOCX."""
+    _validate_docx_archive(file_path)
 
     try:
         document = DocxDocument(file_path)
@@ -277,6 +358,17 @@ async def _extract_from_docx(file_path: str) -> Tuple[str, Dict[str, Any]]:
         "tables": table_count,
         "word_count": len(text.split()),
     }
+
+
+async def _extract_from_docx(file_path: str) -> Tuple[str, Dict[str, Any]]:
+    """Extract paragraphs and table cells from a Word document."""
+    if DocxDocument is None:
+        raise TextExtractionError(
+            "python-docx is not installed on the server, so Word documents "
+            "cannot be read."
+        )
+
+    return await asyncio.to_thread(_extract_docx_sync, file_path)
 
 
 #: pdfplumber emits (cid:NNN) for glyphs it cannot map to a character —

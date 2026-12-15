@@ -7,11 +7,19 @@ with fallback to in-memory storage for development.
 
 import asyncio
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
+
+import numpy as np
+from numpy.linalg import norm
 
 logger = logging.getLogger(__name__)
+
+# Disable ChromaDB telemetry before importing chromadb so PostHog is never
+# initialised, even on import.
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 
 # Try to import ChromaDB, provide fallback
 try:
@@ -22,13 +30,19 @@ try:
 except ImportError:
     CHROMADB_AVAILABLE = False
     chromadb = None
+    ChromaSettings = None
     logger.warning(
         "ChromaDB not installed. Using in-memory vector store. "
         "Install with: pip install chromadb"
     )
 
-import numpy as np
-from numpy.linalg import norm
+
+@dataclass
+class RetrievalScope:
+    """Tenant and document allow-list pushed down into vector store search."""
+
+    owner_id: Optional[str] = None
+    document_ids: Optional[Sequence[str]] = None
 
 
 @dataclass
@@ -83,16 +97,36 @@ class InMemoryVectorStore:
         query_embedding: List[float],
         top_k: int = 5,
         filter_dict: Optional[Dict[str, Any]] = None,
+        scope: Optional[RetrievalScope] = None,
     ) -> List[SearchResult]:
         """Search for similar documents."""
-        if not self.documents:
+        if not self.documents or top_k <= 0:
             return []
+
+        allowed_ids: Optional[set[str]] = None
+        if scope is not None and scope.document_ids is not None:
+            allowed_ids = set(scope.document_ids)
+            if not allowed_ids:
+                return []
 
         query_vec = np.array(query_embedding)
         scores = []
 
         for chunk_id, embedding in self.embeddings.items():
             doc = self.documents[chunk_id]
+
+            if allowed_ids is not None and doc.document_id not in allowed_ids:
+                continue
+
+            if scope is not None and scope.owner_id is not None:
+                chunk_owner = doc.metadata.get("owner_id")
+                # Legacy ownerless chunks are permitted only when matched by an
+                # explicit document_ids allow-list.
+                if chunk_owner is None:
+                    if allowed_ids is None:
+                        continue
+                elif chunk_owner != scope.owner_id:
+                    continue
 
             # Apply filter if provided
             if filter_dict:
@@ -161,10 +195,14 @@ class VectorStoreService:
         collection_name: str = "documents",
         persist_directory: Optional[str] = None,
         embedding_dimension: int = 384,
+        embedding_model: Optional[str] = None,
+        embedding_backend: Optional[str] = None,
     ):
         self.collection_name = collection_name
         self.persist_directory = persist_directory
         self.embedding_dimension = embedding_dimension
+        self.embedding_model = embedding_model
+        self.embedding_backend = embedding_backend
         self.is_initialized = False
 
         self._client = None
@@ -185,23 +223,67 @@ class VectorStoreService:
     async def _initialize_chromadb(self) -> None:
         """Initialize ChromaDB client and collection."""
         try:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
+            client_settings = (
+                ChromaSettings(anonymized_telemetry=False)
+                if ChromaSettings is not None
+                else None
+            )
 
             if self.persist_directory:
                 Path(self.persist_directory).mkdir(parents=True, exist_ok=True)
                 self._client = await loop.run_in_executor(
-                    None, lambda: chromadb.PersistentClient(path=self.persist_directory)
+                    None,
+                    lambda: chromadb.PersistentClient(
+                        path=self.persist_directory,
+                        settings=client_settings,
+                    ),
                 )
             else:
-                self._client = await loop.run_in_executor(None, chromadb.Client)
+                self._client = await loop.run_in_executor(
+                    None, lambda: chromadb.Client(settings=client_settings)
+                )
+
+            collection_metadata: Dict[str, Any] = {
+                "hnsw:space": "cosine",
+                "embedding_dimension": self.embedding_dimension,
+            }
+            if self.embedding_model:
+                collection_metadata["embedding_model"] = self.embedding_model
+            if self.embedding_backend:
+                collection_metadata["embedding_backend"] = self.embedding_backend
 
             # Get or create collection
             self._collection = await loop.run_in_executor(
                 None,
                 lambda: self._client.get_or_create_collection(
-                    name=self.collection_name, metadata={"hnsw:space": "cosine"}
+                    name=self.collection_name, metadata=collection_metadata
                 ),
             )
+
+            existing_meta = getattr(self._collection, "metadata", None) or {}
+            existing_dim = existing_meta.get("embedding_dimension")
+            existing_model = existing_meta.get("embedding_model")
+            if existing_dim is not None and int(existing_dim) != self.embedding_dimension:
+                logger.warning(
+                    "ChromaDB collection '%s' embedding_dimension mismatch: "
+                    "existing=%s, configured=%s. Re-index documents if incompatible.",
+                    self.collection_name,
+                    existing_dim,
+                    self.embedding_dimension,
+                )
+            if (
+                existing_model
+                and self.embedding_model
+                and existing_model != self.embedding_model
+            ):
+                logger.warning(
+                    "ChromaDB collection '%s' embedding_model mismatch: "
+                    "existing=%s, configured=%s. Re-index documents if incompatible.",
+                    self.collection_name,
+                    existing_model,
+                    self.embedding_model,
+                )
 
             logger.info(
                 f"VectorStoreService initialized with ChromaDB "
@@ -213,6 +295,33 @@ class VectorStoreService:
             logger.info("Falling back to in-memory store")
             self._use_chromadb = False
             self._memory_store = InMemoryVectorStore()
+
+    def _get_batch_size(self) -> int:
+        """Return a safe Chroma batch size bounded by 500 and the client limit."""
+        max_batch = 500
+        if self._client is not None:
+            get_max = getattr(self._client, "get_max_batch_size", None)
+            if callable(get_max):
+                try:
+                    client_max = int(get_max())
+                    if client_max > 0:
+                        max_batch = min(500, client_max)
+                except Exception:
+                    max_batch = 500
+        return max_batch
+
+    def _stamp_provenance(self, doc: VectorDocument) -> Dict[str, Any]:
+        """Ensure chunk metadata records embedding provenance and document_id."""
+        meta = {**doc.metadata, "document_id": doc.document_id}
+        meta.setdefault(
+            "embedding_dimension",
+            len(doc.embedding) if doc.embedding else self.embedding_dimension,
+        )
+        if self.embedding_model:
+            meta.setdefault("embedding_model", self.embedding_model)
+        if self.embedding_backend:
+            meta.setdefault("embedding_backend", self.embedding_backend)
+        return meta
 
     async def add_documents(self, documents: List[VectorDocument]) -> int:
         """
@@ -233,29 +342,42 @@ class VectorStoreService:
         if self._use_chromadb and self._collection:
             return await self._add_to_chromadb(documents)
         else:
-            self._memory_store.add_documents(documents)
+            stamped = [
+                VectorDocument(
+                    chunk_id=doc.chunk_id,
+                    document_id=doc.document_id,
+                    content=doc.content,
+                    embedding=doc.embedding,
+                    metadata=self._stamp_provenance(doc),
+                )
+                for doc in documents
+            ]
+            self._memory_store.add_documents(stamped)
             return len(documents)
 
     async def _add_to_chromadb(self, documents: List[VectorDocument]) -> int:
-        """Add documents to ChromaDB."""
-        loop = asyncio.get_event_loop()
+        """Add documents to ChromaDB in bounded batches."""
+        loop = asyncio.get_running_loop()
+        batch_size = self._get_batch_size()
 
-        ids = [doc.chunk_id for doc in documents]
-        embeddings = [doc.embedding for doc in documents]
-        documents_text = [doc.content for doc in documents]
-        metadatas = [
-            {**doc.metadata, "document_id": doc.document_id} for doc in documents
-        ]
+        for start in range(0, len(documents), batch_size):
+            batch = documents[start : start + batch_size]
+            ids = [doc.chunk_id for doc in batch]
+            embeddings = [doc.embedding for doc in batch]
+            documents_text = [doc.content for doc in batch]
+            metadatas = [self._stamp_provenance(doc) for doc in batch]
 
-        await loop.run_in_executor(
-            None,
-            lambda: self._collection.add(
-                ids=ids,
-                embeddings=embeddings,
-                documents=documents_text,
-                metadatas=metadatas,
-            ),
-        )
+            await loop.run_in_executor(
+                None,
+                lambda ids=ids, embeddings=embeddings, documents_text=documents_text, metadatas=metadatas: (
+                    self._collection.add(
+                        ids=ids,
+                        embeddings=embeddings,
+                        documents=documents_text,
+                        metadatas=metadatas,
+                    )
+                ),
+            )
 
         return len(documents)
 
@@ -264,6 +386,7 @@ class VectorStoreService:
         query_embedding: List[float],
         top_k: int = 5,
         filter_dict: Optional[Dict[str, Any]] = None,
+        scope: Optional[RetrievalScope] = None,
     ) -> List[SearchResult]:
         """
         Search for similar documents.
@@ -272,6 +395,7 @@ class VectorStoreService:
             query_embedding: Query embedding vector
             top_k: Number of results to return
             filter_dict: Optional metadata filter
+            scope: Optional tenant/document scope pushed down into the store
 
         Returns:
             List of SearchResult objects
@@ -279,27 +403,76 @@ class VectorStoreService:
         if not self.is_initialized:
             await self.initialize()
 
+        if top_k <= 0:
+            return []
+
+        if (
+            scope is not None
+            and scope.document_ids is not None
+            and len(scope.document_ids) == 0
+        ):
+            return []
+
         if self._use_chromadb and self._collection:
-            return await self._search_chromadb(query_embedding, top_k, filter_dict)
+            return await self._search_chromadb(query_embedding, top_k, filter_dict, scope)
         else:
-            return self._memory_store.search(query_embedding, top_k, filter_dict)
+            return self._memory_store.search(query_embedding, top_k, filter_dict, scope)
+
+    @staticmethod
+    def _build_chromadb_where(
+        filter_dict: Optional[Dict[str, Any]],
+        scope: Optional[RetrievalScope],
+    ) -> Optional[Dict[str, Any]]:
+        """Build a normalized ChromaDB ``where`` filter."""
+        clauses: List[Dict[str, Any]] = []
+
+        if filter_dict:
+            for key, value in filter_dict.items():
+                if isinstance(value, dict):
+                    clauses.append({key: value})
+                else:
+                    clauses.append({key: {"$eq": value}})
+
+        if scope is not None:
+            if scope.document_ids is not None:
+                unique_ids = list(dict.fromkeys(scope.document_ids))
+                if len(unique_ids) == 1:
+                    clauses.append({"document_id": {"$eq": unique_ids[0]}})
+                elif 1 < len(unique_ids) <= 500:
+                    clauses.append({"document_id": {"$in": unique_ids}})
+                elif len(unique_ids) > 500 and scope.owner_id is not None:
+                    clauses.append({"owner_id": {"$eq": scope.owner_id}})
+            elif scope.owner_id is not None:
+                clauses.append({"owner_id": {"$eq": scope.owner_id}})
+
+        if not clauses:
+            return None
+        if len(clauses) == 1:
+            return clauses[0]
+        return {"$and": clauses}
 
     async def _search_chromadb(
         self,
         query_embedding: List[float],
         top_k: int,
         filter_dict: Optional[Dict[str, Any]],
+        scope: Optional[RetrievalScope] = None,
     ) -> List[SearchResult]:
         """Search in ChromaDB."""
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
-        where_clause = filter_dict if filter_dict else None
+        count = await loop.run_in_executor(None, lambda: self._collection.count())
+        if count == 0:
+            return []
+
+        n_results = min(top_k, max(1, count))
+        where_clause = self._build_chromadb_where(filter_dict, scope)
 
         results = await loop.run_in_executor(
             None,
             lambda: self._collection.query(
                 query_embeddings=[query_embedding],
-                n_results=top_k,
+                n_results=n_results,
                 where=where_clause,
                 include=["documents", "metadatas", "distances"],
             ),
@@ -312,7 +485,9 @@ class VectorStoreService:
                 distance = results["distances"][0][i] if results["distances"] else 0
                 score = 1 - distance  # Cosine distance to similarity
 
-                metadata = results["metadatas"][0][i] if results["metadatas"] else {}
+                metadata = (
+                    dict(results["metadatas"][0][i]) if results["metadatas"] else {}
+                )
                 document_id = metadata.pop("document_id", "unknown")
 
                 search_results.append(
@@ -343,18 +518,25 @@ class VectorStoreService:
             return 0
 
         if self._use_chromadb and self._collection:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
 
             # Get existing chunks for this document
             existing = await loop.run_in_executor(
                 None, lambda: self._collection.get(where={"document_id": document_id})
             )
 
-            if existing["ids"]:
-                await loop.run_in_executor(
-                    None, lambda: self._collection.delete(ids=existing["ids"])
-                )
-                return len(existing["ids"])
+            ids_to_delete = existing.get("ids") or []
+            if ids_to_delete:
+                batch_size = self._get_batch_size()
+                for start in range(0, len(ids_to_delete), batch_size):
+                    batch_ids = ids_to_delete[start : start + batch_size]
+                    await loop.run_in_executor(
+                        None,
+                        lambda batch_ids=batch_ids: self._collection.delete(
+                            ids=batch_ids
+                        ),
+                    )
+                return len(ids_to_delete)
             return 0
         else:
             return self._memory_store.delete_by_document_id(document_id)
