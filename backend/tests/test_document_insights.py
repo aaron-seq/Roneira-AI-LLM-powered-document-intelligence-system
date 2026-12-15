@@ -83,6 +83,17 @@ class TestPIIDetection:
         assert report["found"] == 0
         assert report["by_type"] == {}
 
+    def test_passport_requires_label_and_uppercase(self):
+        """#82: lowercase ids like id123456 or po123456 must never trigger PASSPORT."""
+        clean = detect_pii("Order po123456 and ticket id123456 reference item AB123456.")
+        assert "PASSPORT" not in clean["by_type"]
+
+        labelled_lower = detect_pii("Passport: ab123456")
+        assert "PASSPORT" not in labelled_lower["by_type"]
+
+        labelled = detect_pii("Passport No. AB123456")
+        assert labelled["by_type"].get("PASSPORT") == 1
+
 
 #: Five sentences, so a two-sentence summary has something to choose from.
 PROSE = (

@@ -107,11 +107,6 @@ class PIIDetector:
 class ContentFilter:
     """Filter for harmful or inappropriate content."""
 
-    # Basic profanity list (would be more comprehensive in production)
-    PROFANITY_PATTERNS = [
-        # Add patterns as needed
-    ]
-
     # Injection attack patterns
     INJECTION_PATTERNS = [
         re.compile(r"ignore\s+(previous|all|above)\s+instructions?", re.I),
@@ -128,13 +123,6 @@ class ContentFilter:
         for pattern in self.INJECTION_PATTERNS:
             if pattern.search(text):
                 return True, f"Potential injection detected: {pattern.pattern}"
-        return False, ""
-
-    def check_profanity(self, text: str) -> Tuple[bool, str]:
-        """Check for profanity."""
-        for pattern in self.PROFANITY_PATTERNS:
-            if re.search(pattern, text, re.I):
-                return True, "Profanity detected"
         return False, ""
 
     def check_spam(self, text: str) -> Tuple[bool, str]:

@@ -1,15 +1,15 @@
 """
-Enhanced PII Detection and Redaction Service.
+Enhanced PII Detection Service.
 
-Provides comprehensive detection and redaction of personally
-identifiable information (PII) across multiple categories.
+Provides pattern-based detection of personally identifiable information (PII)
+across multiple categories.
 """
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -33,17 +33,6 @@ class PIIType(str, Enum):
     CUSTOM = "CUSTOM"  # Custom patterns
 
 
-class RedactionMethod(str, Enum):
-    """Methods for redacting PII."""
-
-    MASK = "mask"  # Replace with [REDACTED]
-    HASH = "hash"  # Replace with hash
-    PARTIAL = "partial"  # Partially mask (show last 4)
-    CATEGORY = "category"  # Replace with category label
-    ENCRYPT = "encrypt"  # Encrypt the value
-    REMOVE = "remove"  # Remove entirely
-
-
 @dataclass
 class PIIMatch:
     """A detected PII match.
@@ -54,7 +43,6 @@ class PIIMatch:
         start_pos: Start position in text.
         end_pos: End position in text.
         confidence: Detection confidence (0-1).
-        redacted_text: Redacted version of the text.
     """
 
     pii_type: PIIType
@@ -62,7 +50,6 @@ class PIIMatch:
     start_pos: int
     end_pos: int
     confidence: float = 1.0
-    redacted_text: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
@@ -71,29 +58,7 @@ class PIIMatch:
             "original": self.original_text,
             "position": {"start": self.start_pos, "end": self.end_pos},
             "confidence": self.confidence,
-            "redacted": self.redacted_text,
         }
-
-
-@dataclass
-class RedactionConfig:
-    """Configuration for PII redaction.
-
-    Attributes:
-        method: Default redaction method.
-        per_type_methods: Override methods per PII type.
-        mask_char: Character to use for masking.
-        show_last_n: Characters to show for partial masking.
-        enabled_types: PII types to detect (None = all).
-        custom_patterns: Custom regex patterns to detect.
-    """
-
-    method: RedactionMethod = RedactionMethod.MASK
-    per_type_methods: Dict[PIIType, RedactionMethod] = field(default_factory=dict)
-    mask_char: str = "*"
-    show_last_n: int = 4
-    enabled_types: Optional[Set[PIIType]] = None
-    custom_patterns: Dict[str, str] = field(default_factory=dict)
 
 
 class PIIDetector:
@@ -132,7 +97,10 @@ class PIIDetector:
                 (r"\b(?:born|birthday)[:\s]+\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b", 0.90),
             ],
             PIIType.PASSPORT: [
-                (r"\b[A-Z]{1,2}\d{6,9}\b", 0.75),  # Various formats
+                (
+                    r"\bpassport(?:\s+(?:no\.?|num\.?|number|#))?[:\s#-]*(?-i:[A-Z]{1,2}\d{6,9})\b",
+                    0.85,
+                ),
             ],
             PIIType.DRIVERS_LICENSE: [
                 (r"\b(?:DL|driver\'?s?\s*license)[:\s#]*[A-Z0-9-]{5,15}\b", 0.85),
@@ -276,88 +244,18 @@ class PIIDetector:
         return result
 
 
-class PIIRedactor:
-    """Redact detected PII from text."""
-
-    def __init__(self, config: Optional[RedactionConfig] = None):
-        """Initialize redactor.
-
-        Args:
-            config: Redaction configuration.
-        """
-        self.config = config or RedactionConfig()
-
-    def redact(self, text: str, matches: List[PIIMatch]) -> Tuple[str, List[PIIMatch]]:
-        """Redact PII from text.
-
-        Args:
-            text: Original text.
-            matches: Detected PII matches.
-
-        Returns:
-            Tuple of (redacted text, updated matches with redacted text).
-        """
-        if not matches:
-            return text, []
-
-        # Sort matches by position (reverse order for replacement)
-        sorted_matches = sorted(matches, key=lambda m: m.start_pos, reverse=True)
-
-        result = text
-        for match in sorted_matches:
-            redacted = self._create_redaction(match)
-            match.redacted_text = redacted
-            result = result[: match.start_pos] + redacted + result[match.end_pos :]
-
-        return result, matches
-
-    def _create_redaction(self, match: PIIMatch) -> str:
-        """Create redacted version of PII."""
-        method = self.config.per_type_methods.get(match.pii_type, self.config.method)
-
-        if method == RedactionMethod.MASK:
-            return f"[{match.pii_type.value}]"
-
-        elif method == RedactionMethod.PARTIAL:
-            text = match.original_text
-            n = self.config.show_last_n
-            if len(text) > n:
-                masked = self.config.mask_char * (len(text) - n)
-                return masked + text[-n:]
-            return self.config.mask_char * len(text)
-
-        elif method == RedactionMethod.HASH:
-            import hashlib
-
-            h = hashlib.sha256(match.original_text.encode()).hexdigest()[:8]
-            return f"[{match.pii_type.value}:{h}]"
-
-        elif method == RedactionMethod.CATEGORY:
-            return f"<{match.pii_type.value}>"
-
-        elif method == RedactionMethod.REMOVE:
-            return ""
-
-        else:  # Default to mask
-            return f"[{match.pii_type.value}]"
-
-
 class PIIDetectionService:
-    """Main PII detection and redaction service.
+    """Main PII detection and reporting service."""
 
-    Provides comprehensive PII detection with configurable
-    redaction methods and reporting.
-    """
-
-    def __init__(self, config: Optional[RedactionConfig] = None):
-        """Initialize PII service.
-
-        Args:
-            config: Redaction configuration.
-        """
+    def __init__(
+        self,
+        enabled_types: Optional[Set[PIIType]] = None,
+        custom_patterns: Optional[Dict[str, str]] = None,
+    ):
+        """Initialize PII service."""
         self.detector = PIIDetector()
-        self.redactor = PIIRedactor(config)
-        self.config = config or RedactionConfig()
+        self.enabled_types = enabled_types
+        self.custom_patterns = custom_patterns or {}
 
     def detect(
         self, text: str, enabled_types: Optional[Set[PIIType]] = None
@@ -372,23 +270,8 @@ class PIIDetectionService:
             List of PII matches.
         """
         return self.detector.detect(
-            text, enabled_types or self.config.enabled_types, self.config.custom_patterns
+            text, enabled_types or self.enabled_types, self.custom_patterns
         )
-
-    def redact(
-        self, text: str, enabled_types: Optional[Set[PIIType]] = None
-    ) -> Tuple[str, List[PIIMatch]]:
-        """Detect and redact PII from text.
-
-        Args:
-            text: Text to process.
-            enabled_types: PII types to detect.
-
-        Returns:
-            Tuple of (redacted text, matches found).
-        """
-        matches = self.detect(text, enabled_types)
-        return self.redactor.redact(text, matches)
 
     def generate_report(self, matches: List[PIIMatch]) -> Dict[str, Any]:
         """Generate PII detection report.
@@ -419,38 +302,3 @@ class PIIDetectionService:
             "low_confidence_matches": low_confidence,
             "matches": [m.to_dict() for m in matches],
         }
-
-    def batch_process(self, documents: List[Dict[str, str]]) -> List[Dict[str, Any]]:
-        """Process multiple documents.
-
-        Args:
-            documents: List of {"id": ..., "text": ...} dicts.
-
-        Returns:
-            List of results per document.
-        """
-        results = []
-
-        for doc in documents:
-            redacted, matches = self.redact(doc["text"])
-            results.append(
-                {
-                    "document_id": doc["id"],
-                    "redacted_text": redacted,
-                    "report": self.generate_report(matches),
-                }
-            )
-
-        return results
-
-
-# Global instance
-_pii_service: Optional[PIIDetectionService] = None
-
-
-def get_pii_service(config: Optional[RedactionConfig] = None) -> PIIDetectionService:
-    """Get the global PII detection service."""
-    global _pii_service
-    if _pii_service is None:
-        _pii_service = PIIDetectionService(config)
-    return _pii_service

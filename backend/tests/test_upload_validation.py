@@ -243,3 +243,27 @@ class TestUploadEndpointRejections:
         body = response.json()
         assert ".pdf" in body["extensions"]
         assert body["max_file_size_mb"] > 0
+        assert isinstance(body["ocr_available"], bool)
+
+    def test_accepts_latin1_and_cp1252_text_while_rejecting_control_bytes(
+        self, client, app
+    ):
+        from backend.services.file_validation import _looks_like_text
+
+        assert _looks_like_text(b"Caf\xe9 receipt total 12.00") is True
+        assert _looks_like_text(b"Price \x80100 \x93ok\x94") is True
+        assert _looks_like_text(b"Contains\x00nul") is False
+        assert _looks_like_text(b"Control\x01\x02bytes") is False
+        assert _looks_like_text(b"Invalid\x81control") is False
+
+        token = app.state.container.auth_service.create_access_token(
+            {"sub": "latin1_user", "username": "latin1", "roles": ["user"]}
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        response = client.post(
+            "/api/documents/upload",
+            headers=headers,
+            files={"file": ("legacy.txt", b"Caf\xe9 receipt total 12.00", "text/plain")},
+        )
+        assert response.status_code == 202, response.text
+        client.delete(f"/api/documents/{response.json()['document_id']}", headers=headers)

@@ -7,7 +7,7 @@ and document indexing API endpoints.
 
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # ============ Chat Models ============
 
@@ -35,7 +35,11 @@ class ChatRequest(BaseModel):
     use_rag: bool = Field(True, description="Whether to use RAG for context")
     rag_top_k: int = Field(5, description="Number of chunks to retrieve", ge=1, le=20)
     document_id: Optional[str] = Field(None, description="Filter to specific document")
-    stream: bool = Field(False, description="Stream response")
+    truncate_history_to: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Trim session history to this many messages before sending",
+    )
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -156,10 +160,29 @@ class IndexDocumentRequest(BaseModel):
         default=None,
         description="Ignored; the document is identified by the URL path.",
     )
-    content: str = Field(..., description="Document content to index", min_length=1)
+    content: Optional[str] = Field(
+        default=None,
+        description="Document content to index; falls back to stored extracted text",
+    )
     metadata: Optional[Dict[str, Any]] = Field(None, description="Optional metadata")
     chunk_size: int = Field(1000, description="Chunk size for splitting", ge=100, le=5000)
     chunk_overlap: int = Field(200, description="Overlap between chunks", ge=0, le=1000)
+
+    @field_validator("content")
+    @classmethod
+    def _reject_blank_content(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not value.strip():
+            raise ValueError("content must not be empty when provided")
+        return value
+
+    @model_validator(mode="after")
+    def _check_chunk_overlap(self) -> "IndexDocumentRequest":
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError(
+                f"chunk_overlap ({self.chunk_overlap}) must be smaller than "
+                f"chunk_size ({self.chunk_size})"
+            )
+        return self
 
     model_config = ConfigDict(
         json_schema_extra={

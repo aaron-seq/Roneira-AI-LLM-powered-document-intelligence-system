@@ -9,7 +9,7 @@ import logging
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -261,6 +261,18 @@ class MemoryService:
             session.clear()
             return True
         return False
+
+    async def truncate_session(self, session_id: str, keep_count: int) -> bool:
+        """Trim a session down to its first ``keep_count`` messages."""
+        if keep_count < 0:
+            raise ValueError("keep_count must be non-negative")
+        session = self.store.get(session_id)
+        if not session:
+            return False
+        if keep_count < len(session.messages):
+            session.messages = session.messages[:keep_count]
+            session.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        return True
 
     async def delete_session(self, session_id: str) -> bool:
         """Delete a session entirely."""

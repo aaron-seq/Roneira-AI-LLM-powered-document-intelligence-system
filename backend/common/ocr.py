@@ -65,24 +65,9 @@ _RENDER_SCALE = 300 / 72
 MAX_OCR_PAGES = 50
 
 
-@lru_cache(maxsize=1)
-def ocr_availability() -> Tuple[bool, str]:
-    """Return ``(available, reason)`` for OCR.
-
-    Cached: probing the binary spawns a subprocess, and the answer cannot
-    change without a restart. The reason is written to be shown to a user.
-    """
-    settings = get_settings()
-
-    if not settings.enable_ocr:
-        return False, "OCR is disabled (ENABLE_OCR=false)."
-    if pytesseract is None:
-        return False, "pytesseract is not installed on the server."
-    if Image is None:
-        return False, "Pillow is not installed on the server."
-
-    # An explicit path wins; otherwise rely on PATH.
-    configured = (settings.tesseract_path or "").strip()
+@lru_cache(maxsize=8)
+def _probe_tesseract(configured: str) -> Tuple[bool, str]:
+    """Probe the tesseract binary for ``configured`` path (or PATH when empty)."""
     if configured:
         if not os.path.isfile(configured):
             return False, f"TESSERACT_PATH points at nothing: {configured}"
@@ -99,6 +84,27 @@ def ocr_availability() -> Tuple[bool, str]:
         )
 
     return True, f"tesseract {version}"
+
+
+def ocr_availability() -> Tuple[bool, str]:
+    """Return ``(available, reason)`` for OCR.
+
+    Checks live settings and Python dependencies before probing the tesseract
+    binary (cached per ``tesseract_path``). The reason is written for users.
+    """
+    settings = get_settings()
+
+    if not settings.enable_ocr:
+        return False, "OCR is disabled (ENABLE_OCR=false)."
+    if pytesseract is None:
+        return False, "pytesseract is not installed on the server."
+    if Image is None:
+        return False, "Pillow is not installed on the server."
+    if pypdfium2 is None:
+        return False, "pypdfium2 is not installed on the server."
+
+    configured = (settings.tesseract_path or "").strip()
+    return _probe_tesseract(configured)
 
 
 def ocr_is_available() -> bool:
@@ -121,7 +127,15 @@ def _ocr_pdf_pages_sync(file_path: str, page_numbers: List[int]) -> Dict[int, st
     results: Dict[int, str] = {}
     pdf = pypdfium2.PdfDocument(file_path)
     try:
+        total_pages = len(pdf)
         for page_number in page_numbers:
+            if page_number < 1 or page_number > total_pages:
+                logger.warning(
+                    "Skipping out-of-range PDF page %s (total pages: %s)",
+                    page_number,
+                    total_pages,
+                )
+                continue
             page = pdf[page_number - 1]
             try:
                 bitmap = page.render(scale=_RENDER_SCALE, grayscale=True)

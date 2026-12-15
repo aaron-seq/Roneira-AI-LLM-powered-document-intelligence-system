@@ -327,3 +327,183 @@ class TestSourceRetention:
             f"/api/documents/{document_id}/source", headers=auth_headers
         )
         assert "attachment" in download.headers["content-disposition"]
+
+
+def _mint_headers(app, user_id: str) -> dict:
+    token = app.state.container.auth_service.create_access_token(
+        {"sub": user_id, "username": user_id, "roles": ["user"]}
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+class TestMidFlightDeletion:
+    """#65 / GAP-BE-007: deleting a document mid-processing leaves no orphans."""
+
+    @pytest.mark.asyncio
+    async def test_delete_mid_flight_aborts_processing_and_leaves_no_vectors_or_chunks(
+        self, app, tmp_path, monkeypatch
+    ):
+        import asyncio
+        import os
+
+        processor = app.state.container.document_processor
+        owner_id = "midflight_owner_m2"
+        doc_id = "doc-midflight-m2"
+        file_path = str(tmp_path / f"{doc_id}.txt")
+        with open(file_path, "wb") as handle:
+            handle.write(b"Transient document deleted while indexing.")
+
+        await processor.repository.create(
+            document_id=doc_id,
+            owner_id=owner_id,
+            filename="transient.txt",
+            size_bytes=42,
+            checksum="abc123",
+            content_type="text/plain",
+            file_extension=".txt",
+            storage_path=file_path,
+        )
+
+        # Ensure _deleted_ids and _in_flight attributes exist and abort cleanly
+        entered_extract = asyncio.Event()
+        release_extract = asyncio.Event()
+
+        async def slow_extract(_path: str):
+            entered_extract.set()
+            await release_extract.wait()
+            return "Transient document deleted while indexing.", {
+                "pages": 1,
+                "word_count": 5,
+            }
+
+        monkeypatch.setattr(
+            "backend.services.document_processor.extract_text_from_file",
+            slow_extract,
+        )
+
+        task = asyncio.create_task(
+            processor.process_document(
+                document_id=doc_id,
+                owner_id=owner_id,
+                file_path=file_path,
+                options={"enhance_with_ai": False},
+                filename="transient.txt",
+            )
+        )
+        await entered_extract.wait()
+        assert doc_id in processor._in_flight
+
+        deleted = await processor.delete_document(doc_id, owner_id=owner_id)
+        assert deleted is True
+        assert doc_id in processor._deleted_ids
+
+        release_extract.set()
+        await task
+
+        assert doc_id not in processor._in_flight
+        assert doc_id not in processor._deleted_ids
+        assert await processor.repository.get(doc_id) is None
+        assert await processor.repository.get_chunks(doc_id) == []
+        assert not os.path.exists(file_path)
+
+    @pytest.mark.asyncio
+    async def test_replace_chunks_aborts_when_parent_document_is_missing(self, app):
+        repo = app.state.container.document_repository
+        inserted = await repo.replace_chunks(
+            "missing-doc-m2",
+            "owner-m2",
+            [
+                {
+                    "chunk_id": "missing-doc-m2_chunk_0",
+                    "chunk_index": 0,
+                    "content": "orphan chunk",
+                    "page_number": 1,
+                    "start_char": 0,
+                    "end_char": 12,
+                    "token_estimate": 3,
+                }
+            ],
+        )
+        assert inserted == 0
+        assert await repo.get_chunks("missing-doc-m2") == []
+
+
+class TestReindexing:
+    """#78: POST /api/documents/{id}/index honors options, falls back, and syncs SQL/Chroma."""
+
+    def test_rejects_overlap_greater_or_equal_chunk_size(self, client, app):
+        headers = _mint_headers(app, "reindex_val_user")
+        response = client.post(
+            "/api/documents/any-id/index",
+            headers=headers,
+            json={"content": "hello", "chunk_size": 200, "chunk_overlap": 200},
+        )
+        assert response.status_code == 422
+
+    def test_reindex_omitted_content_uses_extracted_text_and_syncs_chunks(
+        self, client, app
+    ):
+        headers = _mint_headers(app, "reindex_sync_user")
+        body = (
+            b"Alpha sentence one about quantum indexing. " * 8
+            + b"Beta sentence two about synchronization."
+        )
+        upload = _upload(client, headers, "reindex.txt", body)
+        assert upload.status_code == 202
+        doc_id = upload.json()["document_id"]
+        initial = _wait_for_terminal(client, headers, doc_id)
+        assert initial["status"] == "completed"
+
+        response = client.post(
+            f"/api/documents/{doc_id}/index",
+            headers=headers,
+            json={
+                "chunk_size": 120,
+                "chunk_overlap": 10,
+                "metadata": {"tags": ["alpha", "beta"], "nested": {"tier": 1}},
+            },
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["success"] is True
+        assert data["chunks_indexed"] > initial["chunk_count"]
+
+        status_after = client.get(
+            f"/api/documents/{doc_id}/status", headers=headers
+        ).json()
+        assert status_after["chunk_count"] == data["chunks_indexed"]
+
+        client.delete(f"/api/documents/{doc_id}", headers=headers)
+
+    @pytest.mark.asyncio
+    async def test_embed_failure_does_not_wipe_existing_vectors(self, app, monkeypatch):
+        retrieval = app.state.container.retrieval_service
+        doc_id = "atomic-reindex-doc"
+        first = await retrieval.index_document(
+            document_id=doc_id,
+            content="Original preserved vector content for atomic reindex check.",
+            owner_id="atomic_owner",
+        )
+        assert first.success
+
+        async def fail_embed(_texts):
+            raise RuntimeError("transient embedding failure")
+
+        monkeypatch.setattr(retrieval.embedding_service, "embed_texts", fail_embed)
+        failed = await retrieval.index_document(
+            document_id=doc_id,
+            content="Replacement text that fails embedding.",
+            owner_id="atomic_owner",
+        )
+        assert failed.success is False
+
+        monkeypatch.undo()
+        found = await retrieval.retrieve(
+            query="Original preserved vector content",
+            top_k=5,
+            min_score=0.0,
+            owner_id="atomic_owner",
+            document_ids=[doc_id],
+        )
+        assert len(found.results) >= 1
+        await retrieval.delete_document(doc_id)

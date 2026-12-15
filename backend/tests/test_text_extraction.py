@@ -342,3 +342,148 @@ class TestFailedDocumentsAreNotSearchable:
         )
         returned = {r["document_id"] for r in search.json()["results"]}
         assert document_id not in returned
+
+
+class TestAsyncExtractionAndGuards:
+    """#76: async extraction offloading, docx ZIP guards, OCR bounds & dynamic checks."""
+
+    @pytest.mark.asyncio
+    async def test_extract_pdf_and_docx_offload_to_thread(
+        self, tmp_path, minimal_pdf_bytes, monkeypatch
+    ):
+        import asyncio
+
+        import backend.common.helpers as helpers
+
+        thread_calls = []
+        real_to_thread = asyncio.to_thread
+
+        async def spy_to_thread(func, *args, **kwargs):
+            thread_calls.append(func.__name__)
+            return await real_to_thread(func, *args, **kwargs)
+
+        monkeypatch.setattr(helpers.asyncio, "to_thread", spy_to_thread)
+
+        pdf_path = tmp_path / "threaded.pdf"
+        pdf_path.write_bytes(minimal_pdf_bytes)
+        text, _ = await extract_text_from_file(str(pdf_path))
+        assert "Zephyr" in text
+        assert "_extract_pdf_sync" in thread_calls
+
+    @pytest.mark.asyncio
+    async def test_docx_rejects_bad_zip_with_text_extraction_error(self, tmp_path):
+        bad_docx = tmp_path / "corrupt.docx"
+        bad_docx.write_bytes(b"not a zip archive at all")
+
+        with pytest.raises(TextExtractionError, match="could not be opened"):
+            await extract_text_from_file(str(bad_docx))
+
+    @pytest.mark.asyncio
+    async def test_docx_rejects_zip_bomb_entry_count(self, tmp_path, monkeypatch):
+        import zipfile
+        from types import SimpleNamespace
+
+        docx_path = tmp_path / "many.docx"
+        with zipfile.ZipFile(docx_path, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+
+        monkeypatch.setattr(
+            zipfile.ZipFile,
+            "infolist",
+            lambda _self: [SimpleNamespace(file_size=10) for _ in range(10_001)],
+        )
+
+        with pytest.raises(TextExtractionError, match="entries"):
+            await extract_text_from_file(str(docx_path))
+
+    @pytest.mark.asyncio
+    async def test_docx_rejects_zip_bomb_uncompressed_size(self, tmp_path, monkeypatch):
+        import zipfile
+        from types import SimpleNamespace
+
+        docx_path = tmp_path / "huge.docx"
+        with zipfile.ZipFile(docx_path, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+
+        monkeypatch.setattr(
+            zipfile.ZipFile,
+            "infolist",
+            lambda _self: [SimpleNamespace(file_size=101 * 1024 * 1024)],
+        )
+
+        with pytest.raises(TextExtractionError, match="uncompressed"):
+            await extract_text_from_file(str(docx_path))
+
+    def test_ocr_availability_reflects_settings_and_pypdfium2(self, monkeypatch):
+        import backend.common.ocr as ocr_mod
+        from backend.core.config import get_settings
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "enable_ocr", False)
+        ok, reason = ocr_mod.ocr_availability()
+        assert ok is False
+        assert "ENABLE_OCR=false" in reason
+
+        monkeypatch.setattr(settings, "enable_ocr", True)
+        monkeypatch.setattr(ocr_mod, "pypdfium2", None)
+        ok2, reason2 = ocr_mod.ocr_availability()
+        assert ok2 is False
+        assert "pypdfium2" in reason2
+
+    @pytest.mark.asyncio
+    async def test_scanned_pdf_without_ocr_cites_unavailable_reason(
+        self, tmp_path, monkeypatch
+    ):
+        import backend.common.helpers as helpers
+
+        pdf_path = tmp_path / "scan_only.pdf"
+        # Minimal valid single-page PDF with empty contents
+        pdf_bytes = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n"
+            b"xref\n0 4\n0000000000 65535 f \n"
+            b"0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n"
+            b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n"
+        )
+        pdf_path.write_bytes(pdf_bytes)
+
+        monkeypatch.setattr(
+            helpers,
+            "ocr_availability",
+            lambda: (False, "OCR is disabled (ENABLE_OCR=false)."),
+        )
+
+        with pytest.raises(TextExtractionError, match="ENABLE_OCR=false"):
+            await extract_text_from_file(str(pdf_path))
+
+    @pytest.mark.asyncio
+    async def test_ocr_skipped_pages_propagated_when_over_limit(
+        self, tmp_path, monkeypatch
+    ):
+        import backend.common.helpers as helpers
+        from backend.common.ocr import MAX_OCR_PAGES
+
+        total = MAX_OCR_PAGES + 3
+        monkeypatch.setattr(
+            helpers,
+            "_extract_pdf_sync",
+            lambda _path: (dict.fromkeys(range(1, total + 1), ""), total, []),
+        )
+        monkeypatch.setattr(helpers, "ocr_availability", lambda: (True, "tesseract 5.0"))
+
+        async def fake_ocr(_path, page_numbers):
+            return {p: f"Recovered text on page {p}" for p in page_numbers}
+
+        monkeypatch.setattr(helpers, "ocr_pdf_pages", fake_ocr)
+
+        fake_pdf = tmp_path / "many_scans.pdf"
+        fake_pdf.write_bytes(b"%PDF-1.4\n")
+        _text, metadata = await helpers.extract_text_from_file(str(fake_pdf))
+
+        assert metadata["ocr_skipped_pages"] == [
+            MAX_OCR_PAGES + 1,
+            MAX_OCR_PAGES + 2,
+            MAX_OCR_PAGES + 3,
+        ]

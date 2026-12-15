@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import unicodedata
 from dataclasses import dataclass
 from typing import Dict, Optional, Set, Tuple
 
@@ -151,20 +152,49 @@ def detect_content_type(head: bytes, extension: str) -> str:
     return "application/octet-stream"
 
 
+_ALLOWED_TEXT_CONTROLS = frozenset({"\t", "\n", "\r"})
+
+
+def _has_control_bytes(text: str) -> bool:
+    """True when decoded text contains NUL or non-whitespace control chars."""
+    return any(
+        unicodedata.category(ch) == "Cc" and ch not in _ALLOWED_TEXT_CONTROLS
+        for ch in text
+    )
+
+
 def _looks_like_text(head: bytes) -> bool:
-    """True when the bytes decode as UTF-8 and hold no NUL characters."""
+    """True when bytes are valid UTF-8 or printable Latin-1/Windows-1252 text."""
     if b"\x00" in head:
         return False
+
     try:
-        head.decode("utf-8")
-        return True
-    except UnicodeDecodeError:
-        # A chunk boundary can split a multi-byte codepoint; tolerate the tail.
+        decoded = head.decode("utf-8")
+        return not _has_control_bytes(decoded)
+    except UnicodeDecodeError as exc:
+        # A 4096-byte head cap can split a multi-byte UTF-8 sequence at the tail.
+        if len(head) >= 4096 and exc.start >= len(head) - 3:
+            tail = head[exc.start :]
+            if (
+                tail
+                and 0xC2 <= tail[0] <= 0xF4
+                and all(0x80 <= b <= 0xBF for b in tail[1:])
+            ):
+                try:
+                    decoded = head[: exc.start].decode("utf-8")
+                    return not _has_control_bytes(decoded)
+                except UnicodeDecodeError:
+                    pass
+
+    for encoding in ("cp1252", "latin-1"):
         try:
-            head[:-4].decode("utf-8")
-            return True
+            decoded = head.decode(encoding)
         except UnicodeDecodeError:
-            return False
+            continue
+        if not _has_control_bytes(decoded):
+            return True
+
+    return False
 
 
 def verify_content_matches_extension(detected: str, extension: str) -> None:

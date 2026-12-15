@@ -1,0 +1,677 @@
+"""Milestone 2 verification tests for RAG pipeline, services, routers, and #87 cleanup."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+
+def _mint_headers(app, user_id: str) -> dict:
+    token = app.state.container.auth_service.create_access_token(
+        {"sub": user_id, "username": user_id, "roles": ["user"]}
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+class TestSessionTruncationM2:
+    """#63: MemoryService.truncate_session and ChatRequest.truncate_history_to."""
+
+    @pytest.mark.asyncio
+    async def test_memory_truncate_session_keeps_prefix(self):
+        from backend.services.memory_service import MemoryService
+
+        memory = MemoryService()
+        assert await memory.truncate_session("missing", 1) is False
+
+        await memory.add_user_message("s1", "u0")
+        await memory.add_assistant_message("s1", "a0")
+        await memory.add_user_message("s1", "u1")
+        await memory.add_assistant_message("s1", "a1")
+
+        assert await memory.truncate_session("s1", 2) is True
+        history = await memory.get_conversation_history("s1")
+        assert [(m["role"], m["content"]) for m in history] == [
+            ("user", "u0"),
+            ("assistant", "a0"),
+        ]
+
+        with pytest.raises(ValueError):
+            await memory.truncate_session("s1", -1)
+
+    def test_chat_endpoint_applies_truncate_history_to(self, client, app):
+        headers = _mint_headers(app, "truncate_chat_user")
+        session_id = "truncate-session-m2"
+
+        r1 = client.post(
+            "/api/chat",
+            headers=headers,
+            json={
+                "message": "First question",
+                "session_id": session_id,
+                "use_rag": False,
+            },
+        )
+        assert r1.status_code == 200
+        r2 = client.post(
+            "/api/chat",
+            headers=headers,
+            json={
+                "message": "Second question",
+                "session_id": session_id,
+                "use_rag": False,
+            },
+        )
+        assert r2.status_code == 200
+
+        # Truncate back to first turn (2 messages: user + assistant) before sending new turn
+        r3 = client.post(
+            "/api/chat",
+            headers=headers,
+            json={
+                "message": "Edited second question",
+                "session_id": session_id,
+                "use_rag": False,
+                "truncate_history_to": 2,
+            },
+        )
+        assert r3.status_code == 200
+
+        history = client.get(f"/api/memory/{session_id}", headers=headers).json()
+        contents = [m["content"] for m in history["messages"]]
+        assert contents[0] == "First question"
+        assert "Second question" not in contents
+        assert "Edited second question" in contents
+        client.delete(f"/api/memory/{session_id}", headers=headers)
+
+
+class TestRetrievalScopingAndTelemetryM2:
+    """#64 (GAP-BE-008) & #73: push-down RetrievalScope and Chroma telemetry opt-out."""
+
+    @pytest.mark.asyncio
+    async def test_chromadb_telemetry_disabled_and_client_settings_set(
+        self, tmp_path, monkeypatch
+    ):
+        import backend.services.vector_store_service as vs
+
+        assert os.environ.get("ANONYMIZED_TELEMETRY") == "False"
+
+        captured = []
+
+        class DummyClient:
+            def __init__(self, *args, **kwargs):
+                captured.append(kwargs.get("settings"))
+
+            def get_or_create_collection(self, **_kwargs):
+                return SimpleNamespace(metadata={})
+
+        monkeypatch.setattr(vs.chromadb, "Client", DummyClient)
+        monkeypatch.setattr(vs.chromadb, "PersistentClient", DummyClient)
+
+        s_mem = vs.VectorStoreService(collection_name="t_mem")
+        await s_mem.initialize()
+        s_disk = vs.VectorStoreService(
+            collection_name="t_disk", persist_directory=str(tmp_path / "chroma_dir")
+        )
+        await s_disk.initialize()
+
+        assert len(captured) == 2
+        assert all(
+            setting is not None and setting.anonymized_telemetry is False
+            for setting in captured
+        )
+
+    @pytest.mark.asyncio
+    async def test_empty_document_ids_short_circuits_without_searching(
+        self, tmp_path, monkeypatch
+    ):
+        from backend.services.retrieval_service import RetrievalService
+
+        service = RetrievalService(
+            collection_name="short_circuit_m2",
+            persist_directory=str(tmp_path / "vec"),
+            require_real_embeddings=False,
+        )
+        await service.initialize()
+
+        monkeypatch.setattr(
+            service.embedding_service,
+            "embed_text",
+            AsyncMock(side_effect=AssertionError("embed_text must not be called")),
+        )
+        monkeypatch.setattr(
+            service.vector_store,
+            "search",
+            AsyncMock(
+                side_effect=AssertionError("vector_store.search must not be called")
+            ),
+        )
+
+        ctx = await service.retrieve("anything", document_ids=[])
+        assert ctx.total_chunks == 0
+        assert ctx.results == []
+        await service.cleanup()
+
+    @pytest.mark.asyncio
+    async def test_chromadb_scope_prevents_tenant_starvation(self, tmp_path):
+        from backend.services.retrieval_service import RetrievalService
+
+        service = RetrievalService(
+            collection_name="starvation_chroma_m2",
+            persist_directory=str(tmp_path / "vec_starve"),
+            require_real_embeddings=False,
+        )
+        await service.initialize()
+
+        # Tenant B indexes 30 high-matching documents
+        for i in range(30):
+            await service.index_document(
+                document_id=f"b-doc-{i}",
+                content="zephyr quarterly revenue alpha beta gamma",
+                owner_id="tenant_b",
+            )
+
+        # Tenant A indexes 1 matching document
+        await service.index_document(
+            document_id="a-doc-0",
+            content="zephyr milestone contract terms",
+            owner_id="tenant_a",
+        )
+
+        ctx = await service.retrieve(
+            query="zephyr quarterly revenue",
+            top_k=3,
+            min_score=0.0,
+            owner_id="tenant_a",
+            document_ids=["a-doc-0"],
+        )
+        assert [r.document_id for r in ctx.results] == ["a-doc-0"]
+        await service.cleanup()
+
+    @pytest.mark.asyncio
+    async def test_in_memory_and_chroma_legacy_ownerless_rules(self, tmp_path):
+        from backend.services.vector_store_service import (
+            InMemoryVectorStore,
+            RetrievalScope,
+            VectorDocument,
+            VectorStoreService,
+        )
+
+        # InMemoryVectorStore: ownerless chunk allowed ONLY when document_ids matches
+        mem = InMemoryVectorStore()
+        mem.add_documents(
+            [
+                VectorDocument("c_legacy", "doc_legacy", "alpha", [1.0, 0.0], {}),
+                VectorDocument(
+                    "c_other", "doc_other", "alpha", [1.0, 0.0], {"owner_id": "bob"}
+                ),
+                VectorDocument(
+                    "c_alice", "doc_alice", "alpha", [1.0, 0.0], {"owner_id": "alice"}
+                ),
+            ]
+        )
+
+        by_owner_only = mem.search(
+            [1.0, 0.0], top_k=10, scope=RetrievalScope(owner_id="alice")
+        )
+        assert [r.chunk_id for r in by_owner_only] == ["c_alice"]
+
+        with_doc_ids = mem.search(
+            [1.0, 0.0],
+            top_k=10,
+            scope=RetrievalScope(
+                owner_id="alice", document_ids=["doc_legacy", "doc_alice"]
+            ),
+        )
+        assert {r.chunk_id for r in with_doc_ids} == {"c_legacy", "c_alice"}
+
+        # ChromaDB VectorStoreService: empty doc list returns [], >500 doc_ids falls back to owner_id
+        vs = VectorStoreService(
+            collection_name="legacy_chroma_m2",
+            persist_directory=str(tmp_path / "vec_legacy"),
+            embedding_dimension=2,
+        )
+        await vs.initialize()
+        await vs.add_documents(
+            [
+                VectorDocument("c_leg", "doc_leg", "legacy", [1.0, 0.0], {}),
+                VectorDocument(
+                    "c_al", "doc_al", "owned", [1.0, 0.0], {"owner_id": "alice"}
+                ),
+            ]
+        )
+        assert (
+            await vs.search([1.0, 0.0], top_k=5, scope=RetrievalScope(document_ids=[]))
+            == []
+        )
+        hits_leg = await vs.search(
+            [1.0, 0.0],
+            top_k=5,
+            scope=RetrievalScope(owner_id="alice", document_ids=["doc_leg"]),
+        )
+        assert [h.document_id for h in hits_leg] == ["doc_leg"]
+
+        many_ids = [f"doc_{i}" for i in range(550)]
+        hits_many = await vs.search(
+            [1.0, 0.0],
+            top_k=5,
+            scope=RetrievalScope(owner_id="alice", document_ids=many_ids),
+        )
+        assert [h.document_id for h in hits_many] == ["doc_al"]
+        await vs.cleanup()
+
+
+class TestTextSplitterAndPaginationM2:
+    """#74: recursive splitter order/overlap/offsets and page-scoped indexing."""
+
+    def test_recursive_splitter_preserves_order_and_tracks_true_offsets(self):
+        from backend.services.text_splitter_service import (
+            RecursiveCharacterTextSplitter,
+            TextSplitterService,
+        )
+
+        text = (
+            "Short intro paragraph.\n\n"
+            + ("Oversized middle sentence with many words. " * 4).strip()
+            + "\n\nShort closing paragraph."
+        )
+        splitter = RecursiveCharacterTextSplitter(chunk_size=70, chunk_overlap=10)
+        chunks = splitter.split_text(text)
+
+        assert chunks[0].content.startswith("Short intro paragraph.")
+        assert chunks[-1].content.endswith("Short closing paragraph.")
+        for chunk in chunks:
+            assert text[chunk.start_char : chunk.end_char] == chunk.content
+
+        # Explicit chunk_overlap=0 must not fall back to default_chunk_overlap
+        svc = TextSplitterService(default_chunk_size=50, default_chunk_overlap=20)
+        no_overlap = svc.split_document(
+            "Alpha beta gamma delta. Epsilon zeta eta theta. Iota kappa.",
+            chunk_size=30,
+            chunk_overlap=0,
+        )
+        from itertools import pairwise
+
+        assert len(no_overlap) >= 2
+        for prev, curr in pairwise(no_overlap):
+            assert curr.start_char >= prev.end_char
+
+        # keep_separator=False should not join words without separator when merging
+        no_sep = RecursiveCharacterTextSplitter(
+            chunk_size=100, chunk_overlap=0, keep_separator=False
+        )
+        merged = no_sep.split_text("First line\n\nSecond line")
+        assert merged[0].content == "First line\n\nSecond line"
+
+    def test_iter_pages_supports_both_marker_formats(self):
+        from backend.common.helpers import iter_pages, strip_page_markers
+
+        sample = "--- Page 1 ---\nAlpha.\n[Page 2]\nBeta.\n--- Page 3 ---\n   \n[Page 4]\nGamma."
+        assert iter_pages(sample) == [(1, "Alpha."), (2, "Beta."), (4, "Gamma.")]
+        cleaned = strip_page_markers(sample)
+        assert "--- Page" not in cleaned
+        assert "[Page" not in cleaned
+        assert "Alpha." in cleaned and "Gamma." in cleaned
+
+    @pytest.mark.asyncio
+    async def test_index_document_is_page_scoped_and_skips_marker_only_pages(
+        self, tmp_path
+    ):
+        from backend.services.retrieval_service import RetrievalService
+
+        service = RetrievalService(
+            collection_name="page_scoped_m2",
+            persist_directory=str(tmp_path / "vec_pages"),
+            require_real_embeddings=False,
+        )
+        await service.initialize()
+
+        content = (
+            "--- Page 1 ---\nFirst page details.\n"
+            "--- Page 2 ---\n   \n"
+            "[Page 3]\nThird page details."
+        )
+        result = await service.index_document(
+            document_id="doc-pages", content=content, owner_id="u1"
+        )
+        assert result.success
+        assert result.chunks_indexed == 2
+        assert [c["chunk_index"] for c in result.chunk_records] == [0, 1]
+        assert [c["page_number"] for c in result.chunk_records] == [1, 3]
+        for rec in result.chunk_records:
+            assert "--- Page" not in rec["content"]
+            assert "[Page" not in rec["content"]
+        await service.cleanup()
+
+
+class TestWebSocketDatetimeSerializationM2:
+    """#75: terminal status dicts containing datetimes serialize as UTC ISO-8601."""
+
+    @pytest.mark.asyncio
+    async def test_send_message_serializes_naive_and_aware_datetimes(self):
+        from backend.services.websocket_manager import WebSocketManager
+
+        manager = WebSocketManager()
+        sent_payloads = []
+
+        class FakeWS:
+            async def accept(self):
+                return None
+
+            async def send_text(self, text: str):
+                sent_payloads.append(json.loads(text))
+
+        ws = FakeWS()
+        await manager.connect(ws, "client-dt")
+        await manager.subscribe_to_document("client-dt", "doc-dt")
+
+        naive_dt = datetime(2026, 6, 1, 12, 30, 0)
+        aware_dt = datetime(2026, 6, 1, 14, 30, 0, tzinfo=timezone.utc)
+        await manager.broadcast_status(
+            "doc-dt",
+            "completed",
+            data={
+                "document_id": "doc-dt",
+                "status": "completed",
+                "created_at": naive_dt,
+                "completed_at": aware_dt,
+            },
+        )
+
+        assert len(sent_payloads) == 2
+        # Connect timestamp is timezone-aware UTC
+        assert datetime.fromisoformat(sent_payloads[0]["timestamp"]).tzinfo is not None
+        status_msg = sent_payloads[1]
+        assert status_msg["status"] == "completed"
+        assert status_msg["data"]["created_at"] == "2026-06-01T12:30:00+00:00"
+        assert status_msg["data"]["completed_at"] == "2026-06-01T14:30:00+00:00"
+
+
+class TestLocalLLMHealthAndFallbackM2:
+    """#77 & #61: runtime LLM degradation/recovery, prompt/parse cleanup, extractive fallback."""
+
+    @pytest.mark.asyncio
+    async def test_runtime_failure_degrades_and_recovers_health(self, client, app):
+        llm = app.state.container.llm_service
+        orig_init = llm.is_initialized
+        orig_client = llm.client
+        orig_degraded = llm._runtime_degraded
+        orig_reason = llm._degraded_reason
+
+        try:
+            llm.is_initialized = True
+            llm._runtime_degraded = False
+            llm._degraded_reason = None
+
+            class FailingClient:
+                async def post(self, *_args, **_kwargs):
+                    raise httpx.ReadTimeout("timed out")
+
+            llm.client = FailingClient()
+            # Trigger runtime degradation via enhance_document_data
+            bad_res = await llm.enhance_document_data("Some document text.", {})
+            assert bad_res["enrichment"] == "unavailable"
+            assert bad_res["confidence"] is None
+            assert "timed out" not in bad_res["summary"].lower()
+            assert llm.is_available is False
+
+            health_deg = client.get("/api/health").json()
+            assert health_deg["components"]["llm"]["status"] == "degraded"
+            assert health_deg["status"] == "degraded"
+
+            # Now simulate recovery on a subsequent call
+            class HealthyClient:
+                async def post(self, *_args, **_kwargs):
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "response": '```json\n{"summary": "Clean summary", "confidence": 0.9}\n```'
+                        },
+                    )
+
+            llm.client = HealthyClient()
+            good_res = await llm.enhance_document_data("Some document text.", {})
+            assert good_res["enrichment"] == "completed"
+            assert good_res["summary"] == "Clean summary"
+            assert good_res["confidence"] == 0.9
+            assert llm.is_available is True
+
+            health_ok = client.get("/api/health").json()
+            assert health_ok["components"]["llm"]["status"] == "ok"
+            assert llm.settings.ollama_model in health_ok["components"]["llm"]["detail"]
+        finally:
+            llm.is_initialized = orig_init
+            llm.client = orig_client
+            llm._runtime_degraded = orig_degraded
+            llm._degraded_reason = orig_reason
+
+    @pytest.mark.asyncio
+    async def test_prompt_cleanup_partial_parse_and_processor_extractive_fallback(self):
+        from backend.services.document_processor import DocumentProcessorService
+        from backend.services.local_llm_service import LocalLLMService
+
+        llm = LocalLLMService()
+        prompt = llm._create_document_analysis_prompt("Body text", {"filename": "a.txt"})
+        assert "# Limit text" not in prompt
+
+        partial = await llm._parse_ai_response("not valid json at all", "Hello world.")
+        assert partial["enrichment"] == "partial"
+        assert partial["confidence"] is None
+        assert partial["summary"] == ""
+
+        # DocumentProcessorService._enrich uses extractive summary when enrichment != completed
+        llm.is_initialized = True
+        llm.enhance_document_data = AsyncMock(
+            return_value={"summary": "", "enrichment": "unavailable", "confidence": None}
+        )
+        processor = DocumentProcessorService(
+            repository=SimpleNamespace(),
+            retrieval_service=SimpleNamespace(),
+            llm_service=llm,
+        )
+        enriched = await processor._enrich(
+            "ACME revenue rose 10 percent.",
+            {"filename": "r.txt"},
+            {"enhance_with_ai": True},
+        )
+        assert enriched["summary_source"] in ("extractive", "verbatim")
+        assert "ACME revenue" in enriched["summary"]
+
+
+class TestChromaProvenanceAndBatchingM2:
+    """#79: metadata provenance, mismatch warning without wipe, and <=500 batching."""
+
+    @pytest.mark.asyncio
+    async def test_provenance_metadata_and_mismatch_warning_without_wipe(
+        self, tmp_path, caplog
+    ):
+        from backend.services.retrieval_service import RetrievalService
+        from backend.services.vector_store_service import VectorStoreService
+
+        vec_dir = str(tmp_path / "vec_prov")
+        retrieval = RetrievalService(
+            collection_name="prov_col",
+            persist_directory=vec_dir,
+            embedding_model="all-MiniLM-L6-v2",
+            require_real_embeddings=False,
+        )
+        await retrieval.initialize()
+        await retrieval.index_document(
+            document_id="doc-prov",
+            content="Provenance check text.",
+            owner_id="u1",
+        )
+        col_meta = retrieval.vector_store._collection.metadata
+        assert col_meta["embedding_model"] == "all-MiniLM-L6-v2"
+        assert col_meta["embedding_dimension"] == 384
+        assert col_meta["embedding_backend"] == retrieval.embedding_service.backend
+        stored = retrieval.vector_store._collection.get(
+            where={"document_id": "doc-prov"}, include=["metadatas"]
+        )
+        chunk_meta = stored["metadatas"][0]
+        assert chunk_meta["embedding_model"] == "all-MiniLM-L6-v2"
+        assert chunk_meta["embedding_dimension"] == 384
+        assert chunk_meta["embedding_backend"] == retrieval.embedding_service.backend
+        await retrieval.cleanup()
+
+        # Reopen with different dimension/model -> logs warning and keeps chunks
+        reopened = VectorStoreService(
+            collection_name="prov_col",
+            persist_directory=vec_dir,
+            embedding_dimension=768,
+            embedding_model="all-mpnet-base-v2",
+        )
+        with caplog.at_level(logging.WARNING):
+            await reopened.initialize()
+        assert any("mismatch" in rec.message.lower() for rec in caplog.records)
+        assert reopened._collection.count() == 1
+        await reopened.cleanup()
+
+    @pytest.mark.asyncio
+    async def test_chromadb_add_and_delete_batch_at_max_500(self, tmp_path):
+        from backend.services.vector_store_service import (
+            VectorDocument,
+            VectorStoreService,
+        )
+
+        vs = VectorStoreService(
+            collection_name="batch_col",
+            persist_directory=str(tmp_path / "vec_batch"),
+            embedding_dimension=3,
+        )
+        await vs.initialize()
+
+        add_sizes = []
+        orig_add = vs._collection.add
+
+        def spy_add(*args, **kwargs):
+            add_sizes.append(len(kwargs["ids"]))
+            return orig_add(*args, **kwargs)
+
+        vs._collection.add = spy_add
+
+        docs = [
+            VectorDocument(
+                chunk_id=f"doc_b_chunk_{i}",
+                document_id="doc_b",
+                content=f"chunk {i}",
+                embedding=[1.0, 0.0, 0.0],
+                metadata={"chunk_index": i},
+            )
+            for i in range(1100)
+        ]
+        added = await vs.add_documents(docs)
+        assert added == 1100
+        assert add_sizes == [500, 500, 100]
+
+        del_sizes = []
+        orig_del = vs._collection.delete
+
+        def spy_del(*args, **kwargs):
+            del_sizes.append(len(kwargs["ids"]))
+            return orig_del(*args, **kwargs)
+
+        vs._collection.delete = spy_del
+        deleted = await vs.delete_document("doc_b")
+        assert deleted == 1100
+        assert del_sizes == [500, 500, 100]
+        await vs.cleanup()
+
+
+class TestGuardrailNoQueryCorruptionM2:
+    """#82: container GuardrailService disables auto_mask_pii so queries stay intact."""
+
+    def test_chat_does_not_mask_email_in_user_query(self, client, app):
+        assert app.state.container.guardrail_service.auto_mask_pii is False
+
+        headers = _mint_headers(app, "guardrail_query_user")
+        payload = b"Primary engineering contact is alice.engineer@example.org for Zephyr."
+        up = client.post(
+            "/api/documents/upload",
+            headers=headers,
+            files={"file": ("contacts.txt", payload, "text/plain")},
+        )
+        assert up.status_code == 202
+        doc_id = up.json()["document_id"]
+
+        import time
+
+        for _ in range(100):
+            st = client.get(f"/api/documents/{doc_id}/status", headers=headers).json()
+            if st["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.05)
+
+        chat_resp = client.post(
+            "/api/chat",
+            headers=headers,
+            json={
+                "message": "Who uses alice.engineer@example.org?",
+                "use_rag": True,
+                "session_id": "guardrail-sess-m2",
+            },
+        )
+        assert chat_resp.status_code == 200
+        # Ensure unmasked email remained in memory/history
+        hist = client.get("/api/memory/guardrail-sess-m2", headers=headers).json()
+        assert "alice.engineer@example.org" in hist["messages"][0]["content"]
+
+        client.delete(f"/api/documents/{doc_id}", headers=headers)
+        client.delete("/api/memory/guardrail-sess-m2", headers=headers)
+
+
+class TestDeadCodeCleanupM2:
+    """#87: verified unused symbols removed while active services remain intact."""
+
+    def test_dead_symbols_removed_and_active_symbols_preserved(self, client):
+        from backend.models import chat_models
+        from backend.observability import structured_logging
+        from backend.services import (
+            chat_service,
+            entity_extraction_service,
+            guardrail_service,
+            local_llm_service,
+            pii_detection_service,
+            retrieval_service,
+            summarization_service,
+        )
+
+        # Removed dead symbols
+        assert not hasattr(chat_service.ChatService, "stream_chat")
+        assert not hasattr(chat_service.ChatService, "index_document")
+        assert "stream" not in chat_models.ChatRequest.model_fields
+        assert not hasattr(local_llm_service.LocalLLMService, "summarize_text")
+        assert not hasattr(retrieval_service.RetrievalService, "retrieve_for_document")
+        assert not hasattr(structured_logging, "setup_structured_logging")
+        assert not hasattr(structured_logging, "RequestContextMiddleware")
+        assert not hasattr(guardrail_service.ContentFilter, "check_profanity")
+        assert not hasattr(pii_detection_service, "PIIRedactor")
+        assert not hasattr(entity_extraction_service, "EntityExtractionService")
+        assert not hasattr(entity_extraction_service, "NEREntityExtractor")
+        assert not hasattr(entity_extraction_service, "RelationshipExtractor")
+        assert not hasattr(summarization_service, "AbstractiveSummarizer")
+        assert not hasattr(summarization_service, "DocumentSummarizer")
+
+        # Kept active symbols (used by document_insights & tests)
+        assert hasattr(pii_detection_service, "PIIDetectionService")
+        assert hasattr(pii_detection_service, "PIIDetector")
+        assert hasattr(entity_extraction_service, "PatternEntityExtractor")
+        assert hasattr(summarization_service, "ExtractiveSummarizer")
+        assert hasattr(summarization_service, "ExtractiveSummary")
+        assert hasattr(guardrail_service, "PIIDetector")
+
+        # OpenAPI /api/documents/upload must not expose dead extract_tables / extract_images
+        schema = client.get("/api/openapi.json").json()
+        upload_op = schema["paths"]["/api/documents/upload"]["post"]
+        body_schema_ref = upload_op["requestBody"]["content"]["multipart/form-data"][
+            "schema"
+        ]["$ref"].split("/")[-1]
+        upload_props = schema["components"]["schemas"][body_schema_ref]["properties"]
+        assert "extract_tables" not in upload_props
+        assert "extract_images" not in upload_props

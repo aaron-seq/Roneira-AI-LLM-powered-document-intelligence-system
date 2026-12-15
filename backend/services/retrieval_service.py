@@ -6,13 +6,14 @@ vector search, and result ranking for RAG applications.
 """
 
 import asyncio
+import json
 import logging
 import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from backend.common.helpers import PAGE_MARKER, strip_page_markers
+from backend.common.helpers import PAGE_MARKER, iter_pages, strip_page_markers
 from backend.core.config import get_settings
 from backend.services.embedding_service import (
     EmbeddingModelUnavailable,
@@ -21,6 +22,7 @@ from backend.services.embedding_service import (
 from backend.services.reranking import Reranker
 from backend.services.text_splitter_service import TextSplitterService
 from backend.services.vector_store_service import (
+    RetrievalScope,
     SearchResult,
     VectorDocument,
     VectorStoreService,
@@ -132,6 +134,8 @@ class RetrievalService:
             collection_name=collection_name or settings.vector_collection_name,
             persist_directory=self.persist_directory,
             embedding_dimension=self.embedding_service.dimension,
+            embedding_model=self.embedding_service.model_name,
+            embedding_backend=self.embedding_service.backend,
         )
 
         self.is_initialized = False
@@ -256,6 +260,9 @@ class RetrievalService:
             return
 
         self._models_loaded = True
+        self.vector_store.embedding_dimension = self.embedding_service.dimension
+        self.vector_store.embedding_model = self.embedding_service.model_name
+        self.vector_store.embedding_backend = self.embedding_service.backend
 
         if not self.embedding_service.is_real:
             logger.warning(
@@ -297,13 +304,14 @@ class RetrievalService:
         metadata: Optional[Dict[str, Any]] = None,
         splitting_strategy: str = "recursive",
         owner_id: Optional[str] = None,
+        chunk_size: Optional[int] = None,
+        chunk_overlap: Optional[int] = None,
     ) -> IndexingResult:
         """
         Index a document for retrieval.
 
-        Splits the document into chunks, generates embeddings, and stores them
-        in the vector database. Re-indexing the same ``document_id`` replaces
-        the previous chunks rather than adding duplicates.
+        Splits the document page by page into chunks, generates embeddings
+        before mutating the vector store, and replaces previous entries.
 
         Args:
             document_id: Unique document identifier
@@ -312,6 +320,8 @@ class RetrievalService:
             splitting_strategy: Text splitting strategy
             owner_id: Owner stamped on each chunk so retrieval can be scoped
                 to the requesting user.
+            chunk_size: Optional chunk size override
+            chunk_overlap: Optional chunk overlap override
 
         Returns:
             IndexingResult with indexing status and citation records.
@@ -319,11 +329,40 @@ class RetrievalService:
         await self.ensure_ready()
 
         try:
-            chunks = self.text_splitter.split_document(
-                text=content, strategy=splitting_strategy, metadata=metadata or {}
-            )
+            base_metadata = _flatten_metadata(metadata)
+            pages = iter_pages(content)
+            pending_chunks: List[Dict[str, Any]] = []
+            search_cursor = 0
 
-            if not chunks:
+            for page_number, page_text in pages:
+                page_offset = content.find(page_text, search_cursor)
+                if page_offset == -1:
+                    page_offset = search_cursor
+                else:
+                    search_cursor = page_offset + len(page_text)
+
+                page_chunks = self.text_splitter.split_document(
+                    text=page_text,
+                    strategy=splitting_strategy,
+                    chunk_size=chunk_size,
+                    chunk_overlap=chunk_overlap,
+                    metadata=base_metadata,
+                )
+                for chunk in page_chunks:
+                    cleaned = strip_page_markers(chunk.content).strip()
+                    if not cleaned:
+                        continue
+                    pending_chunks.append(
+                        {
+                            "content": cleaned,
+                            "page_number": page_number,
+                            "start_char": page_offset + chunk.start_char,
+                            "end_char": page_offset + chunk.end_char,
+                            "metadata": _flatten_metadata(chunk.metadata),
+                        }
+                    )
+
+            if not pending_chunks:
                 return IndexingResult(
                     document_id=document_id,
                     chunks_indexed=0,
@@ -331,29 +370,28 @@ class RetrievalService:
                     embeddings_are_real=self.embeddings_are_real,
                 )
 
-            # Replace any previous index entries for this document so a
-            # re-upload or re-index does not leave stale chunks behind.
-            await self.vector_store.delete_document(document_id)
-
-            chunk_texts = [c.content for c in chunks]
+            # Generate embeddings BEFORE mutating the vector store so a
+            # failure here never leaves the document absent from search.
+            chunk_texts = [item["content"] for item in pending_chunks]
             embeddings = await self.embedding_service.embed_texts(chunk_texts)
-
-            page_offsets = _page_offsets(content)
 
             vector_docs: List[VectorDocument] = []
             chunk_records: List[Dict[str, Any]] = []
 
-            for i, (chunk, embedding_result) in enumerate(
-                zip(chunks, embeddings, strict=True)
+            for i, (item, embedding_result) in enumerate(
+                zip(pending_chunks, embeddings, strict=True)
             ):
                 chunk_id = f"{document_id}_chunk_{i}"
-                page_number = _page_for_offset(page_offsets, chunk.start_char)
+                page_number = item["page_number"]
 
-                chunk_metadata = {
-                    **chunk.metadata,
+                chunk_metadata: Dict[str, Any] = {
+                    **item["metadata"],
                     "chunk_index": i,
-                    "start_char": chunk.start_char,
-                    "end_char": chunk.end_char,
+                    "start_char": item["start_char"],
+                    "end_char": item["end_char"],
+                    "embedding_model": embedding_result.model_name,
+                    "embedding_backend": self.embedding_service.backend,
+                    "embedding_dimension": len(embedding_result.embedding),
                 }
                 if page_number is not None:
                     chunk_metadata["page_number"] = page_number
@@ -364,10 +402,7 @@ class RetrievalService:
                     VectorDocument(
                         chunk_id=chunk_id,
                         document_id=document_id,
-                        # The page marker is captured in metadata above; keeping
-                        # it in the body would put "--- Page 3 ---" into every
-                        # citation preview and into the model's context.
-                        content=strip_page_markers(chunk.content),
+                        content=item["content"],
                         embedding=embedding_result.embedding,
                         metadata=chunk_metadata,
                     )
@@ -376,15 +411,18 @@ class RetrievalService:
                     {
                         "chunk_id": chunk_id,
                         "chunk_index": i,
-                        "content": strip_page_markers(chunk.content),
+                        "content": item["content"],
                         "page_number": page_number,
-                        "start_char": chunk.start_char,
-                        "end_char": chunk.end_char,
+                        "start_char": item["start_char"],
+                        "end_char": item["end_char"],
                         # Rough but stable estimate; ~4 characters per token.
-                        "token_estimate": max(1, len(chunk.content) // 4),
+                        "token_estimate": max(1, len(item["content"]) // 4),
                     }
                 )
 
+            # Replace any previous index entries for this document so a
+            # re-upload or re-index does not leave stale chunks behind.
+            await self.vector_store.delete_document(document_id)
             await self.vector_store.add_documents(vector_docs)
 
             logger.info(
@@ -440,19 +478,35 @@ class RetrievalService:
         """
         await self.ensure_ready()
 
+        if document_ids is not None and len(document_ids) == 0:
+            self._record_retrieval_metrics([])
+            return RetrievalContext(
+                query=query,
+                results=[],
+                combined_context="",
+                total_chunks=0,
+                avg_score=0.0,
+            )
+
         threshold = self.min_score if min_score is None else min_score
 
         query_embedding = await self.embedding_service.embed_text(query)
 
-        # Always over-fetch. Post-filtering by score and ownership would
-        # otherwise return fewer than top_k, and hybrid ranking needs a pool of
-        # candidates to reorder rather than the final list.
+        # Always over-fetch. Post-filtering by score and hybrid ranking need a
+        # pool of candidates to reorder rather than only the final list.
         fetch_k = max(top_k * CANDIDATE_MULTIPLIER, top_k)
+
+        scope = (
+            RetrievalScope(owner_id=owner_id, document_ids=document_ids)
+            if (owner_id is not None or document_ids is not None)
+            else None
+        )
 
         results = await self.vector_store.search(
             query_embedding=query_embedding.embedding,
             top_k=fetch_k,
             filter_dict=filter_dict,
+            scope=scope,
         )
 
         allowed = set(document_ids) if document_ids is not None else None
@@ -466,7 +520,10 @@ class RetrievalService:
                 chunk_owner = result.metadata.get("owner_id")
                 # Chunks indexed before ownership existed carry no owner; the
                 # document_ids allow-list is the authoritative check for those.
-                if chunk_owner is not None and chunk_owner != owner_id:
+                if chunk_owner is None:
+                    if allowed is None:
+                        continue
+                elif chunk_owner != owner_id:
                     continue
             candidates.append(result)
 
@@ -547,22 +604,6 @@ class RetrievalService:
             current_length += len(header) + len(chunk_text) + 2
 
         return "\n\n".join(context_parts)
-
-    async def retrieve_for_document(
-        self, query: str, document_id: str, top_k: int = 5
-    ) -> RetrievalContext:
-        """
-        Retrieve context from a specific document.
-
-        Args:
-            query: Search query
-            document_id: Document to search within
-            top_k: Number of chunks to retrieve
-
-        Returns:
-            RetrievalContext with results from specified document
-        """
-        return await self.retrieve(query=query, top_k=top_k, document_ids=[document_id])
 
     async def delete_document(self, document_id: str) -> bool:
         """
@@ -740,10 +781,40 @@ def _rank_hybrid(query: str, candidates: List[SearchResult]) -> List[SearchResul
     return [candidates[i] for i in order]
 
 
+def _flatten_metadata(
+    metadata: Optional[Dict[str, Any]], prefix: str = ""
+) -> Dict[str, Any]:
+    """Flatten nested dicts and non-scalar values into ChromaDB-safe scalars."""
+    if not metadata:
+        return {}
+
+    flat: Dict[str, Any] = {}
+    for raw_key, value in metadata.items():
+        key = f"{prefix}.{raw_key}" if prefix else str(raw_key)
+        if value is None:
+            continue
+        if isinstance(value, (str, int, float, bool)):
+            flat[key] = value
+        elif isinstance(value, dict):
+            nested = _flatten_metadata(value, prefix=key)
+            if nested:
+                flat.update(nested)
+        elif isinstance(value, (list, tuple, set)):
+            items = list(value)
+            if all(isinstance(item, (str, int, float, bool)) for item in items):
+                flat[key] = ", ".join(str(item) for item in items)
+            else:
+                flat[key] = json.dumps(items, default=str)
+        else:
+            flat[key] = str(value)
+    return flat
+
+
 def _page_offsets(content: str) -> List[tuple]:
     """Return ``(character_offset, page_number)`` pairs, in document order."""
     return [
-        (match.start(), int(match.group(1))) for match in PAGE_MARKER.finditer(content)
+        (match.start(), int(match.group(1) or match.group(2)))
+        for match in PAGE_MARKER.finditer(content)
     ]
 
 

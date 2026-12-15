@@ -19,8 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from backend.common.helpers import PAGE_MARKER
-from backend.services.retrieval_service import _page_for_offset, _page_offsets
+from backend.common.helpers import PAGE_MARKER, iter_pages
 
 #: Changes returned per comparison. A rewritten hundred-page contract would
 #: otherwise produce a response nobody can read and a payload nobody wants.
@@ -72,25 +71,18 @@ def _normalise(text: str) -> str:
 def split_paragraphs(content: str) -> List[Paragraph]:
     """Split extracted text into paragraphs, each tagged with its page.
 
-    ``content`` is the stored text, still carrying its ``--- Page N ---``
-    markers; those drive the page numbers and are not themselves compared.
+    ``content`` is the stored text, still carrying its ``--- Page N ---`` or
+    ``[Page N]`` markers; those drive the page numbers and are not themselves
+    compared.
     """
-    offsets = _page_offsets(content)
     paragraphs: List[Paragraph] = []
 
-    position = 0
-    for block in _PARAGRAPH_SPLIT.split(content):
-        start = content.find(block, position)
-        if start == -1:
-            start = position
-        position = start + len(block)
-
-        # Page markers are positioning devices, not content.
-        body = _normalise(PAGE_MARKER.sub("", block))
-        if len(body) < MIN_PARAGRAPH_CHARS:
-            continue
-
-        paragraphs.append(Paragraph(text=body, page=_page_for_offset(offsets, start)))
+    for page_number, page_text in iter_pages(content):
+        for block in _PARAGRAPH_SPLIT.split(page_text):
+            body = _normalise(PAGE_MARKER.sub("", block))
+            if len(body) < MIN_PARAGRAPH_CHARS:
+                continue
+            paragraphs.append(Paragraph(text=body, page=page_number))
 
     return paragraphs
 
@@ -122,10 +114,14 @@ def compare_documents(left_content: str, right_content: str) -> Dict[str, Any]:
                 kind=kind,
                 left=[p.text for p in left[i1:i2]],
                 right=[p.text for p in right[j1:j2]],
-                left_page=left[i1].page if i1 < len(left) else None,
-                right_page=right[j1].page if j1 < len(right) else None,
+                left_page=left[i1].page if i1 < i2 else None,
+                right_page=right[j1].page if j1 < j2 else None,
             )
         )
+
+    added_count = sum(1 for c in changes if c.kind == "added")
+    removed_count = sum(1 for c in changes if c.kind == "removed")
+    changed_count = sum(1 for c in changes if c.kind == "changed")
 
     truncated = len(changes) > MAX_CHANGES
     if truncated:
@@ -134,9 +130,9 @@ def compare_documents(left_content: str, right_content: str) -> Dict[str, Any]:
     total = len(left) + len(right)
     return {
         "changes": [change.to_dict() for change in changes],
-        "added": sum(1 for c in changes if c.kind == "added"),
-        "removed": sum(1 for c in changes if c.kind == "removed"),
-        "changed": sum(1 for c in changes if c.kind == "changed"),
+        "added": added_count,
+        "removed": removed_count,
+        "changed": changed_count,
         "unchanged_paragraphs": unchanged,
         "left_paragraphs": len(left),
         "right_paragraphs": len(right),

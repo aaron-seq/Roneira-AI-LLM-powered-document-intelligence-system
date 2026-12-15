@@ -7,7 +7,6 @@ context propagation, and performance timing.
 
 import json
 import logging
-import sys
 import time
 import uuid
 from contextvars import ContextVar
@@ -242,40 +241,6 @@ class TimedContext:
             )
 
 
-def setup_structured_logging(
-    service_name: str = "roneira", log_level: str = "INFO", json_output: bool = True
-) -> None:
-    """Configure structured logging for the application.
-
-    Args:
-        service_name: Name of the service.
-        log_level: Minimum log level.
-        json_output: Whether to use JSON format.
-    """
-    root_logger = logging.getLogger()
-    root_logger.setLevel(getattr(logging, log_level.upper()))
-
-    # Remove existing handlers
-    for handler in root_logger.handlers[:]:
-        root_logger.removeHandler(handler)
-
-    # Create handler
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setLevel(getattr(logging, log_level.upper()))
-
-    if json_output:
-        handler.setFormatter(StructuredFormatter(service_name))
-    else:
-        handler.setFormatter(
-            logging.Formatter(
-                "%(asctime)s - %(name)s - %(levelname)s - "
-                "[%(correlation_id)s] %(message)s"
-            )
-        )
-
-    root_logger.addHandler(handler)
-
-
 def get_correlation_id() -> str:
     """Get current correlation ID or generate new one.
 
@@ -353,31 +318,3 @@ def get_logger(name: str) -> ContextLogger:
         ContextLogger instance.
     """
     return ContextLogger(name)
-
-
-# FastAPI middleware for request context
-class RequestContextMiddleware:
-    """FastAPI middleware to set up request context."""
-
-    def __init__(self, app):
-        """Initialize middleware.
-
-        Args:
-            app: FastAPI application.
-        """
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        """Process request and set up context."""
-        if scope["type"] == "http":
-            # Extract or generate correlation ID
-            headers = dict(scope.get("headers", []))
-            correlation_id = headers.get(
-                b"x-correlation-id", headers.get(b"x-request-id", b"")
-            ).decode() or str(uuid.uuid4())
-
-            # Set context
-            correlation_id_var.set(correlation_id)
-            request_path_var.set(scope.get("path", ""))
-
-        await self.app(scope, receive, send)
