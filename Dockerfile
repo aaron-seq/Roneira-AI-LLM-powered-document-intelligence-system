@@ -50,7 +50,7 @@ COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 
 # Writable paths for uploads, the SQLite database and the vector store.
-RUN mkdir -p /app/uploads /app/processed /app/chroma_db /app/logs \
+RUN mkdir -p /app/data /app/uploads /app/processed /app/chroma_db /app/logs \
     && chown -R app:app /app /opt/venv
 
 # ------------------------------------------------------------- production
@@ -74,7 +74,7 @@ EXPOSE 8000
 # the start period covers process start rather than a ~170MB download. Gate
 # *traffic* on /api/health/ready, which does wait for the model.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -fsS http://localhost:8000/api/health/live || exit 1
+    CMD curl -fsS http://127.0.0.1:8000/api/health/live || exit 1
 
 # Uvicorn workers under Gunicorn: Gunicorn supervises and recycles processes,
 # uvicorn provides the ASGI event loop.
@@ -89,6 +89,6 @@ USER app
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -fsS http://localhost:8000/api/health/live || exit 1
+    CMD curl -fsS http://127.0.0.1:8000/api/health/live || exit 1
 
 CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

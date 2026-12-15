@@ -92,7 +92,8 @@ class Document(Base):
     chunks: Mapped[List["DocumentChunk"]] = relationship(
         back_populates="document",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
+        passive_deletes=True,
     )
 
     __table_args__ = (

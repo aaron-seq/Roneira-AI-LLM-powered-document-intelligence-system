@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, Optional
 from weakref import WeakKeyDictionary
 
+from sqlalchemy import event, text
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -42,6 +42,7 @@ _SCHEMA_RETRY_DELAY = 0.1
 #: were introduced. Databases built by the previous ``create_all`` bootstrap
 #: are stamped here rather than migrated, since their tables already exist.
 _BASELINE_REVISION = "0001_baseline"
+_BASELINE_TABLES = frozenset({"documents", "document_chunks", "chat_feedback"})
 
 #: Repository root, which is where alembic.ini and migrations/ live.
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -118,6 +119,20 @@ class DatabaseManager:
 
         try:
             self._engine = create_async_engine(url, **engine_kwargs)
+            if self._is_sqlite(url):
+                # SQLite disables foreign key enforcement per connection by
+                # default; ON DELETE CASCADE on document_chunks depends on it
+                # across runtime sessions, migrations, and health checks.
+                @event.listens_for(self._engine.sync_engine, "connect")
+                def _enable_sqlite_foreign_keys(
+                    dbapi_connection: Any, _connection_record: Any
+                ) -> None:
+                    cursor = dbapi_connection.cursor()
+                    try:
+                        cursor.execute("PRAGMA foreign_keys=ON")
+                    finally:
+                        cursor.close()
+
             self._session_factory = async_sessionmaker(
                 bind=self._engine,
                 class_=AsyncSession,
@@ -132,6 +147,11 @@ class DatabaseManager:
 
         except Exception:
             logger.exception("Database initialization failed")
+            if self._engine is not None:
+                await self._engine.dispose()
+                self._engine = None
+            self._session_factory = None
+            self._is_initialized = False
             raise
 
     async def _create_schema(self, url: str) -> None:
@@ -295,7 +315,7 @@ class DatabaseManager:
         context = MigrationContext.configure(sync_conn)
         if context.get_current_revision() is None:
             existing = set(sa_inspect(sync_conn).get_table_names())
-            expected = set(Base.metadata.tables)
+            expected = set(_BASELINE_TABLES)
             present = expected & existing
 
             if present == expected:

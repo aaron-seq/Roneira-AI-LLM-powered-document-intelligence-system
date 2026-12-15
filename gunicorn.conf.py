@@ -8,7 +8,6 @@ For more information on Gunicorn settings, see the official documentation:
 https://docs.gunicorn.org/en/stable/settings.html
 """
 
-import multiprocessing
 import os
 
 # --- Server Socket ---
@@ -17,21 +16,17 @@ import os
 bind = f"0.0.0.0:{os.getenv('PORT', '8000')}"
 
 # --- Worker Processes ---
-# (2 * cores) + 1 is the usual recommendation, and it is right for a server
-# database. It is wrong for this application's default configuration, where
-# SQLite and the on-disk ChromaDB store are both single-writer: several
-# workers means several processes writing the same files.
-#
-# The advice to "keep WORKERS=1 unless DATABASE_URL points at PostgreSQL" was
-# already written here, while the default did the opposite — a container run
-# with no configuration got nine workers on SQLite. The default now follows
-# the advice, and an explicit WORKERS still wins.
-_default_workers = (
-    1
-    if os.getenv('DATABASE_URL', 'sqlite').startswith('sqlite')
-    else multiprocessing.cpu_count() * 2 + 1
-)
-workers = int(os.getenv('WORKERS', _default_workers))
+# On-disk ChromaDB (PersistentClient) and in-process MemoryService / rate limits
+# are single-process only; multiple workers writing the same Chroma directory
+# corrupt the index and split conversation memory across processes. Keep
+# workers=1 unconditionally and fail fast if an operator sets WORKERS > 1.
+workers = int(os.getenv("WORKERS", "1"))
+if workers > 1:
+    raise RuntimeError(
+        f"WORKERS={workers} is not supported: this deployment uses on-disk "
+        "Chroma PersistentClient and in-process MemoryService, which are "
+        "single-process only. Set WORKERS=1."
+    )
 
 # The type of worker to use. 'uvicorn.workers.UvicornWorker' is ideal for
 # running ASGI applications like FastAPI.

@@ -495,3 +495,67 @@ class TestModelsAndMigrationsDoNotDrift:
             )
 
         assert _revision(database) is not None
+
+
+class TestBaselineAdoptionWithFutureModels:
+    def test_baseline_tables_constant_matches_initial_revision(self):
+        from backend.core.database import _BASELINE_TABLES
+
+        assert _BASELINE_TABLES == frozenset(
+            {"documents", "document_chunks", "chat_feedback"}
+        )
+
+    @pytest.mark.asyncio
+    async def test_pre_migrations_db_is_stamped_even_if_models_grow(
+        self, database, monkeypatch
+    ):
+        await _build_legacy_database(f"sqlite+aiosqlite:///{database}")
+        monkeypatch.setattr(
+            Base.metadata,
+            "tables",
+            {**Base.metadata.tables, "future_table": object()},
+        )
+
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+
+        assert _revision(database) == "0001_baseline"
+
+    @pytest.mark.asyncio
+    async def test_missing_tables_still_checks_full_model_metadata(
+        self, database, monkeypatch
+    ):
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+
+        monkeypatch.setattr(
+            Base.metadata,
+            "tables",
+            {**Base.metadata.tables, "future_table": object()},
+        )
+        monkeypatch.setenv("DB_AUTO_MIGRATE", "false")
+        reload_settings()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError, match="future_table"):
+            await manager.initialize()
+        assert manager._engine is None
+
+
+class TestFailedInitializationCleanup:
+    @pytest.mark.asyncio
+    async def test_failed_initialize_disposes_engine(self, database):
+        await _build_legacy_database(f"sqlite+aiosqlite:///{database}")
+        connection = sqlite3.connect(database)
+        connection.execute("DROP TABLE document_chunks")
+        connection.commit()
+        connection.close()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError, match="partially created schema"):
+            await manager.initialize()
+
+        assert manager._engine is None
+        assert manager.is_initialized is False

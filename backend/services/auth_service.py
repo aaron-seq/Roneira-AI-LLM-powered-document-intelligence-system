@@ -8,7 +8,6 @@ moment it starts. They are *not* a user management system: see
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -46,8 +45,8 @@ class AuthService:
         ``DEMO_USER_PASSWORD`` / ``ADMIN_USER_PASSWORD`` let a deployment change
         these without a code edit. They are still development accounts.
         """
-        demo_password = os.getenv("DEMO_USER_PASSWORD", "demo")
-        admin_password = os.getenv("ADMIN_USER_PASSWORD", "admin123")
+        demo_password = self.settings.demo_user_password
+        admin_password = self.settings.admin_user_password
 
         if self.settings.is_production:
             logger.warning(

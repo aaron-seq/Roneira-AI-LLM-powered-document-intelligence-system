@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import json
 from functools import lru_cache
-from typing import List, Literal
+from typing import Annotated, Any, List, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # The placeholder shipped in .env.example. Refused outside development.
 INSECURE_SECRET_KEYS = {
@@ -64,6 +65,10 @@ class Settings(BaseSettings):
     #: When false, every document/chat endpoint is reachable without a token.
     #: Useful for a local kick-the-tyres run; refused in production.
     require_authentication: bool = Field(default=True)
+
+    #: Passwords for the built-in development accounts (overridable via .env).
+    demo_user_password: str = Field(default="demo", repr=False)
+    admin_user_password: str = Field(default="admin123", repr=False)
 
     #: Requests per minute per client IP, applied to the whole API.
     rate_limit_per_minute: int = Field(default=60, ge=1)
@@ -134,7 +139,7 @@ class Settings(BaseSettings):
     require_real_embeddings: bool = Field(default=False)
 
     # --------------------------------------------------------------- cors
-    allowed_origins: List[str] = Field(
+    allowed_origins: Annotated[List[str], NoDecode] = Field(
         default=[
             "http://localhost:3000",
             "http://localhost:5173",
@@ -144,11 +149,16 @@ class Settings(BaseSettings):
     #: Host header allow-list. Permissive by default so local and containerised
     #: runs work without configuration; the production validator below refuses
     #: to start with "*", which forces a real list exactly where it matters.
-    allowed_hosts: List[str] = Field(default=["*"])
+    allowed_hosts: Annotated[List[str], NoDecode] = Field(default=["*"])
 
     # ------------------------------------------------------ observability
     metrics_enabled: bool = Field(default=True)
     log_level: str = Field(default="INFO")
+
+    # ------------------------------------------------------------- server
+    #: Number of Gunicorn worker processes. Multiple workers are refused until
+    #: the vector store and conversation memory move out of process.
+    workers: int = Field(default=1, ge=1)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -181,6 +191,63 @@ class Settings(BaseSettings):
             return [str(item).strip() for item in parsed if str(item).strip()]
 
         return [item.strip() for item in stripped.split(",") if item.strip()]
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalise_database_url(cls, value: Any) -> Any:
+        """Rewrite standard PostgreSQL URLs to the asyncpg dialect.
+
+        Managed PostgreSQL providers emit ``postgres://`` or ``postgresql://``
+        with ``sslmode=...`` query parameters. SQLAlchemy's async engine
+        requires ``postgresql+asyncpg://``, and asyncpg rejects ``sslmode`` in
+        favour of ``ssl``.
+        """
+        if not isinstance(value, str):
+            return value
+
+        stripped = value.strip()
+        parts = urlsplit(stripped)
+        scheme = parts.scheme.lower()
+        if scheme not in {"postgres", "postgresql", "postgresql+asyncpg"}:
+            return value
+
+        new_scheme = (
+            "postgresql+asyncpg" if scheme in {"postgres", "postgresql"} else scheme
+        )
+        query_params = parse_qsl(parts.query, keep_blank_values=True)
+        has_sslmode = any(key == "sslmode" for key, _ in query_params)
+
+        if new_scheme == parts.scheme and not has_sslmode:
+            return stripped
+
+        if has_sslmode:
+            has_ssl = any(key == "ssl" for key, _ in query_params)
+            rewritten_params = []
+            for key, param_val in query_params:
+                if key == "sslmode":
+                    if not has_ssl:
+                        rewritten_params.append(("ssl", param_val))
+                        has_ssl = True
+                else:
+                    rewritten_params.append((key, param_val))
+            new_query = urlencode(rewritten_params)
+        else:
+            new_query = parts.query
+
+        return urlunsplit(
+            (new_scheme, parts.netloc, parts.path, new_query, parts.fragment)
+        )
+
+    @field_validator("workers")
+    @classmethod
+    def _enforce_single_worker(cls, value: int) -> int:
+        if value > 1:
+            raise ValueError(
+                f"WORKERS={value} is not supported: the on-disk Chroma "
+                "PersistentClient and in-process MemoryService require a single "
+                "worker process (WORKERS=1)."
+            )
+        return value
 
     @field_validator("log_level")
     @classmethod
