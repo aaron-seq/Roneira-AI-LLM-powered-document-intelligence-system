@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
     Alert,
     Box,
     Button,
     Chip,
     CircularProgress,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogContentText,
+    DialogTitle,
     Divider,
     Grid,
     MenuItem,
@@ -18,6 +23,7 @@ import {
 } from '@mui/material';
 import {
     CompareArrows,
+    DeleteOutline,
     DeleteSweep,
     Description,
     DocumentScanner,
@@ -116,6 +122,7 @@ const SUMMARY_CAPTIONS: Record<string, string> = {
 
 const DocumentViewer = () => {
     const { documentId } = useParams();
+    const navigate = useNavigate();
     const [documentData, setDocumentData] = useState<DocumentDetail | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
@@ -127,6 +134,8 @@ const DocumentViewer = () => {
     const [compareWith, setCompareWith] = useState('');
     const [comparison, setComparison] = useState<DocumentComparisonResult | null>(null);
     const [isComparing, setIsComparing] = useState(false);
+    const [deleteOpen, setDeleteOpen] = useState(false);
+    const [isDeleting, setIsDeleting] = useState(false);
     const activeDocumentIdRef = useRef(documentId);
 
     const fetchDocument = useCallback(async () => {
@@ -161,6 +170,11 @@ const DocumentViewer = () => {
         setCompareWith('');
         setQuestion('');
         setChatHistory([]);
+        // Requests for the previous document no longer clear these themselves.
+        setIsAnswering(false);
+        setIsComparing(false);
+        setDeleteOpen(false);
+        setIsDeleting(false);
 
         fetchDocument();
 
@@ -186,18 +200,21 @@ const DocumentViewer = () => {
 
         return () => {
             cancelled = true;
+            activeDocumentIdRef.current = undefined;
         };
     }, [documentId, fetchDocument]);
 
     useEffect(() => {
         let cancelled = false;
         apiClient
-            .get<{ documents?: DocumentDetail[] }>('/documents?limit=100')
+            .get<{ documents?: DocumentDetail[] }>('/documents', {
+                params: { limit: 100, status_filter: 'completed' },
+            })
             .then((response) => {
                 if (cancelled) return;
                 setOtherDocuments(
                     (response.data?.documents ?? []).filter(
-                        (d) => d.document_id !== documentId && d.status === 'completed',
+                        (d) => d.document_id !== documentId,
                     ),
                 );
             })
@@ -247,26 +264,46 @@ const DocumentViewer = () => {
 
     const handleCompare = async () => {
         if (!compareWith) return;
+        const targetId = documentId;
         setIsComparing(true);
         try {
             const response = await apiClient.get<DocumentComparisonResult>('/documents/compare', {
-                params: { left: documentId, right: compareWith },
+                params: { left: targetId, right: compareWith },
             });
+            if (activeDocumentIdRef.current !== targetId) return;
             setComparison(response.data);
         } catch (error) {
+            if (activeDocumentIdRef.current !== targetId) return;
             toast.error(extractErrorMessage(error, 'Could not compare these documents.'));
         } finally {
-            setIsComparing(false);
+            if (activeDocumentIdRef.current === targetId) {
+                setIsComparing(false);
+            }
+        }
+    };
+
+    const handleConfirmDelete = async () => {
+        const targetId = documentId;
+        setIsDeleting(true);
+        try {
+            await apiClient.delete(`/documents/${targetId}`);
+            toast.success(`Deleted ${documentData?.filename || targetId}`);
+            if (activeDocumentIdRef.current === targetId) navigate('/dashboard');
+        } catch (error) {
+            toast.error(extractErrorMessage(error, 'Could not delete this document.'));
+            if (activeDocumentIdRef.current === targetId) setIsDeleting(false);
         }
     };
 
     const handleClearDocumentChat = async () => {
         if (!documentId) return;
+        const targetId = documentId;
         try {
-            await apiClient.delete(`/memory/doc-${documentId}`);
+            await apiClient.delete(`/memory/doc-${targetId}`);
         } catch {
             // Best-effort clear on server memory.
         }
+        if (activeDocumentIdRef.current !== targetId) return;
         setChatHistory([]);
         toast.success('Document conversation cleared.');
     };
@@ -428,6 +465,14 @@ const DocumentViewer = () => {
                     </Button>
                     <Button size="small" startIcon={<Description />} onClick={handleExport}>
                         Export
+                    </Button>
+                    <Button
+                        size="small"
+                        color="error"
+                        startIcon={<DeleteOutline />}
+                        onClick={() => setDeleteOpen(true)}
+                    >
+                        Delete
                     </Button>
                 </Stack>
 
@@ -814,6 +859,34 @@ const DocumentViewer = () => {
                     )}
                 </Paper>
             </Grid>
+
+            <Dialog
+                open={deleteOpen}
+                onClose={() => !isDeleting && setDeleteOpen(false)}
+                aria-labelledby="delete-document-dialog-title"
+                aria-describedby="delete-document-dialog-description"
+            >
+                <DialogTitle id="delete-document-dialog-title">Delete document</DialogTitle>
+                <DialogContent>
+                    <DialogContentText id="delete-document-dialog-description">
+                        Delete <strong>{documentData.filename || documentId}</strong>? This removes
+                        the stored file, extracted text, and search index entries permanently.
+                    </DialogContentText>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setDeleteOpen(false)} disabled={isDeleting}>
+                        Cancel
+                    </Button>
+                    <Button
+                        onClick={handleConfirmDelete}
+                        color="error"
+                        variant="contained"
+                        disabled={isDeleting}
+                    >
+                        {isDeleting ? 'Deleting...' : 'Delete'}
+                    </Button>
+                </DialogActions>
+            </Dialog>
         </Grid>
     );
 };
