@@ -80,6 +80,15 @@ class TestExtractionSucceeds:
         assert "receipt total" in text
 
     @pytest.mark.asyncio
+    async def test_windows_1252_punctuation_survives(self, tmp_path):
+        """latin-1 maps curly quotes and the euro sign to control characters."""
+        path = tmp_path / "word.txt"
+        path.write_bytes(b"\x93Net 30\x94 \x96 \x80100")
+
+        text, _ = await extract_text_from_file(str(path))
+        assert text == "\u201cNet 30\u201d \u2013 \u20ac100"
+
+    @pytest.mark.asyncio
     async def test_pdf_pages_are_marked_for_citation(self, tmp_path, minimal_pdf_bytes):
         path = tmp_path / "report.pdf"
         path.write_bytes(minimal_pdf_bytes)
@@ -475,6 +484,76 @@ class TestAsyncExtractionAndGuards:
 
         with pytest.raises(TextExtractionError, match="ENABLE_OCR=false"):
             await extract_text_from_file(str(pdf_path))
+
+    @pytest.mark.asyncio
+    async def test_a_markup_only_text_layer_counts_as_a_scan(
+        self, tmp_path, minimal_pdf_bytes, monkeypatch
+    ):
+        """#74: `<b></b>` is an empty page, not a document with zero chunks."""
+        import backend.common.helpers as helpers
+
+        pdf_path = tmp_path / "markup.pdf"
+        phrase = b"Zephyr platform migration report"
+        pdf_path.write_bytes(
+            minimal_pdf_bytes.replace(phrase, (b"<b></b>" * 4).ljust(len(phrase)))
+        )
+
+        monkeypatch.setattr(helpers, "ocr_availability", lambda: (False, "no OCR here"))
+        with pytest.raises(TextExtractionError, match="no OCR here"):
+            await extract_text_from_file(str(pdf_path))
+
+    @pytest.mark.asyncio
+    async def test_an_oversized_image_is_refused_by_name(self, tmp_path, monkeypatch):
+        """#76: the pixel cap rejects, rather than warning or blaming the content."""
+        import struct
+        import zlib
+
+        import backend.common.helpers as helpers
+        import backend.common.ocr as ocr_mod
+
+        monkeypatch.setattr(helpers, "ocr_availability", lambda: (True, "tesseract"))
+        monkeypatch.setattr(ocr_mod, "ocr_is_available", lambda: True)
+
+        # Header only: the declared size is what has to be refused.
+        width = 10_000
+        height = ocr_mod.MAX_IMAGE_PIXELS // width + 1
+        ihdr = b"IHDR" + struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+        path = tmp_path / "huge.png"
+        path.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + ihdr
+            + struct.pack(">I", zlib.crc32(ihdr))
+            + struct.pack(">I", 0)
+            + b"IDAT"
+            + struct.pack(">I", zlib.crc32(b"IDAT"))
+        )
+
+        with pytest.raises(TextExtractionError, match="too large"):
+            await extract_text_from_file(str(path))
+
+    @pytest.mark.asyncio
+    async def test_a_parser_error_does_not_expose_the_storage_path(self, tmp_path):
+        """#86: python-docx names the file it was given; the uploader sees this text."""
+        import zipfile
+
+        from docx import Document
+
+        word_path = tmp_path / "word.docx"
+        Document().save(str(word_path))
+        renamed = tmp_path / "renamed_workbook.docx"
+        with zipfile.ZipFile(word_path) as src, zipfile.ZipFile(renamed, "w") as dst:
+            for item in src.namelist():
+                body = src.read(item)
+                if item == "[Content_Types].xml":
+                    body = body.replace(
+                        b"wordprocessingml.document.main", b"spreadsheetml.sheet.main"
+                    )
+                dst.writestr(item, body)
+
+        with pytest.raises(TextExtractionError, match="could not be opened") as excinfo:
+            await extract_text_from_file(str(renamed))
+        assert "renamed_workbook" not in str(excinfo.value)
 
     @pytest.mark.asyncio
     async def test_ocr_skipped_pages_propagated_when_over_limit(
