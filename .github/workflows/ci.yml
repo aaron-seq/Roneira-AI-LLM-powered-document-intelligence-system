@@ -245,13 +245,24 @@ jobs:
       - name: Build
         run: npm run build
 
+      # nginx proxies /api on the page's own origin. A bundle with the dev API
+      # host baked in only works on the machine that built it.
+      - name: Bundle does not hardcode the dev API host
+        run: |
+          test -f dist/index.html
+          if grep -rF "localhost:8000" dist/; then
+            echo "dist/ must call /api, not localhost:8000"
+            exit 1
+          fi
+
+      # Last, so a new advisory does not hide the test and build results.
+      - name: Dependency audit (npm, production only)
+        run: npm audit --omit=dev --audit-level=high
+
   # --------------------------------------------------------------- security
   security:
     name: Security scan
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      security-events: write
     steps:
       - uses: actions/checkout@v4
 
