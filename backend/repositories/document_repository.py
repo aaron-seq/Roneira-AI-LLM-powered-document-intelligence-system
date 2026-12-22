@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, cast
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.orm import defer
 
 from backend.core.database import DatabaseManager
@@ -244,7 +244,7 @@ class DocumentRepository:
                     completed_at=datetime.utcnow(),
                 )
             )
-            return int(result.rowcount)
+            return cast(CursorResult, result).rowcount
 
     async def clear_storage_path(self, document_id: str) -> None:
         """Forget where a source file lived (after deleting it)."""

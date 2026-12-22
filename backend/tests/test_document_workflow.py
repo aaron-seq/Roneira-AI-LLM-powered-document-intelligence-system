@@ -436,6 +436,31 @@ class TestMidFlightDeletion:
         assert await processor.repository.get_chunks(doc_id) == []
         assert not os.path.exists(file_path)
 
+    def test_a_failed_vector_delete_is_reported_and_can_be_retried(
+        self, client, app, monkeypatch
+    ):
+        """Reporting success would leave vectors nobody can ask to remove."""
+        headers = _mint_headers(app, "vector_delete_user")
+        doc_id = _upload(client, headers, "keep.txt", b"Zephyr clause.").json()[
+            "document_id"
+        ]
+        _wait_for_terminal(client, headers, doc_id)
+
+        async def fail_delete(_document_id):
+            raise RuntimeError("database disk image is malformed")
+
+        store = app.state.container.retrieval_service.vector_store
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "delete_document", fail_delete)
+            failed = client.delete(f"/api/documents/{doc_id}", headers=headers)
+
+        assert failed.status_code == 500
+        assert "was not deleted" in failed.text
+        assert "malformed" not in failed.text
+        assert client.get(f"/api/documents/{doc_id}", headers=headers).status_code == 200
+        retried = client.delete(f"/api/documents/{doc_id}", headers=headers)
+        assert retried.status_code == 200
+
     @pytest.mark.asyncio
     async def test_delete_while_indexing_leaves_no_vectors(
         self, client, app, tmp_path, monkeypatch

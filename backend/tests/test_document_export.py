@@ -1,8 +1,7 @@
 """Exporting a document's analysis.
 
 An export is the most likely thing to be pasted into a ticket or attached to
-an email, which makes it the worst place to leak a card number. The rule the
-rest of the API follows holds here: counts, never values.
+an email, so it has to say plainly that it is not redacted.
 """
 
 from __future__ import annotations
@@ -56,8 +55,8 @@ class TestMarkdownExport:
         assert "Page(s) 2" in markdown
         assert "OCR" in markdown
 
-    def test_reports_pii_counts_but_never_values(self):
-        """An export is the worst possible place to carry a card number."""
+    def test_flags_personal_data_and_says_the_text_is_not_redacted(self):
+        """The export used to claim the values were left out. They were not."""
         document = {
             **DOCUMENT,
             "ai_insights": {
@@ -65,7 +64,7 @@ class TestMarkdownExport:
                 "pii": {"found": 1, "confident": 1, "by_type": {"SSN": 1}},
             },
             "result": {
-                "original_text": "Nothing sensitive here.",
+                "original_text": "SSN 123-45-6789",
                 "metadata": {},
             },
         }
@@ -73,7 +72,8 @@ class TestMarkdownExport:
         markdown = render_markdown(document)
 
         assert "1 x ssn" in markdown
-        assert "123-45-6789" not in markdown
+        assert "Nothing is redacted" in markdown
+        assert "123-45-6789" in markdown
 
     def test_a_keyword_only_index_is_disclosed(self):
         markdown = render_markdown({**DOCUMENT, "embeddings_are_real": False})

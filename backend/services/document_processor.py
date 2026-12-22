@@ -37,6 +37,7 @@ from backend.services.file_validation import (
 )
 from backend.services.local_llm_service import LocalLLMService
 from backend.services.retrieval_service import RetrievalService
+from backend.utils.exceptions import ProcessingError
 
 logger = get_logger(__name__)
 
@@ -645,7 +646,14 @@ class DocumentProcessorService:
         self._deleted_ids.add(document_id)
         try:
             storage_path = document.storage_path
-            await self.retrieval_service.delete_document(document_id)
+            if not await self.retrieval_service.delete_document(document_id):
+                # Keep the row, or nobody could ask for these vectors to be
+                # removed again. A task still processing it carries on.
+                self._deleted_ids.discard(document_id)
+                raise ProcessingError(
+                    "The search index could not be updated, so the document was "
+                    "not deleted. Please try again."
+                )
             deleted = await self.repository.delete(document_id, owner_id=owner_id)
 
             if deleted and storage_path:

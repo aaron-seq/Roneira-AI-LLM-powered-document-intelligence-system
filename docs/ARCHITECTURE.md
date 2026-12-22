@@ -427,7 +427,8 @@ Stated plainly so nobody discovers them the hard way:
 - **Chat answers are not streamed.** `POST /api/chat` returns the completed
   answer in one response.
 - **No background job queue.** Processing runs in a FastAPI background task, so
-  a restart mid-document leaves it stuck in `processing`.
+  a restart interrupts it. The next startup marks those documents `failed` and
+  they have to be uploaded again.
 
 ---
 

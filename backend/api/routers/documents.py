@@ -283,9 +283,8 @@ async def export_document(
 ) -> PlainTextResponse:
     """Return the summary, extracted details and text as a Markdown file.
 
-    Personal data is reported as counts only, never as values — the same rule
-    the rest of the API follows. An export is the most likely thing to be
-    pasted into a ticket, which is the worst place for a card number.
+    Possible personal data is listed as counts, but nothing is redacted: the
+    export includes the document's own text.
     """
     document = await processor.get_document(document_id, owner_id=user.user_id)
     if not document:

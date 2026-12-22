@@ -5,9 +5,8 @@ extracted details and the provenance, in a file that can be pasted into a
 ticket or attached to an email. Markdown because it reads as plain text when
 nothing renders it, and because every wiki and issue tracker accepts it.
 
-What is deliberately absent: the detected personal data. The export carries
-the counts, so a reader knows the document was flagged, and never the values —
-the same rule the API follows, for the same reason.
+Possible personal data is listed as counts so a reader knows the document was
+flagged. That is not redaction: the export also carries the document's own text.
 """
 
 from __future__ import annotations
@@ -38,8 +37,8 @@ def _lines_for_pii(pii: Dict[str, Any]) -> List[str]:
         f"{counts}.",
         "",
         "> Found by pattern matching, so treat this as a prompt to check rather",
-        "> than a verdict. The values themselves are deliberately not included",
-        "> in this export.",
+        "> than a verdict. Nothing is redacted: this file includes the",
+        "> document's own text.",
         "",
     ]
 
