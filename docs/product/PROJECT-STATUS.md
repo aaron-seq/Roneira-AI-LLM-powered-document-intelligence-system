@@ -10,11 +10,11 @@ Last updated 2026-12-23. Work and decisions live in [GitHub issues](https://gith
 
 ## Last full check
 
-Windows 11, Python 3.13, at `292a115`, on 2026-12-23.
+Windows 11, Python 3.13, at `61225dd`, on 2026-12-23.
 
 | Check | Result |
 |---|---|
-| Backend tests | 435 passed, 5 skipped (no Tesseract or cross-encoder here) |
+| Backend tests | 436 passed, 5 skipped (no Tesseract or cross-encoder here) |
 | Research tests | 130 passed |
 | Frontend tests, types, lint, build | 81 passed; types clean; 0 lint errors, 1 warning; build has no `localhost:8000` |
 | Ruff, mypy, Alembic upgrade and drift, `npm audit` (production) | Clean |

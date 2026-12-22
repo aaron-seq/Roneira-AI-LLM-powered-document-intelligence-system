@@ -162,6 +162,10 @@ question instead. Plurals and synonyms are not matched in this mode.
 `/api/search` uses the `min_score` in the request, 0 by default, so it returns the
 nearest passages even when nothing matches.
 
+Chroma's index is approximate. In a large library it can miss a chunk that is unlike
+the many around it ([#99](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/99)). When a search returns fewer results than
+asked for, the app compares every allowed chunk instead.
+
 ### Measured
 
 The following sample evaluation was reported in

@@ -3,7 +3,7 @@
 Roneira is a self-hosted app for asking questions of your own documents and checking the answers.
 This page says who it is for, what it must do, what it will not do, and how sure we are of each claim.
 
-- **Reviewed:** 2026-12-22, against commit `292a115` on `feat/v8-milestone1-2-stabilization`.
+- **Reviewed:** 2026-12-23, against commit `61225dd` on `feat/v8-milestone1-2-stabilization`.
 - **Drafted by:** an AI agent, from the code, the GitHub issues and public sources. A second AI agent checked the claims
   against their sources. No person has reviewed it, and the owner has not accepted it yet.
 - **Ids:** GitHub issues cite the `FR-`, `NFR-`, `PRIN-`, `NONG-`, `POS-` and `FEAT-` ids. They are defined here.
@@ -89,7 +89,7 @@ codebase that shows its sources and says when part of it is not working. Whether
 
 ## 5. Requirements
 
-Status comes from reading the code at `292a115`. "In code" means the behaviour is implemented and has an automated test,
+Status comes from reading the code at `61225dd`. "In code" means the behaviour is implemented and has an automated test,
 unless the row says otherwise. [Project status](PROJECT-STATUS.md) records the last test run. The work is not on `main` yet, so the issues are still open.
 
 | Id | Requirement | How it is checked | Status | Issues |
@@ -137,7 +137,8 @@ These are the GitHub milestones. There are no dates.
   clean-machine start. Still to build: models included in the Docker image ([#49]).
 - **Now: [M2](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/2),
   "Users can upload, inspect, search, chat, and delete documents accurately".** Review and merge. Still open: a possible file-name
-  filter in [#85] (question 4), [#75], and the text Chroma keeps after a delete ([#97]).
+  filter in [#85] (question 4), [#75], the text Chroma keeps after a delete ([#97]), and
+  chunks that a whole-library search can miss ([#99]).
 - **Next: [M3](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/3),
   "Operators and maintainers have accurate observability, clean research tools, and CI hygiene".** Dashboard panels that
   match recorded metrics ([#88]), research tool fixes ([#89], partly in open [PR #94]), quieter development logs ([#51]),
@@ -208,4 +209,5 @@ The project collects no usage data, so each measure is something a person can ru
 [#95]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/95
 [#96]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/96
 [#97]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/97
+[#99]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/99
 [PR #94]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/94
