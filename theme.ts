@@ -186,6 +186,9 @@ export const theme = createTheme({
           color: palette.ink,
           '&:hover': { backgroundColor: palette.ochre, filter: 'brightness(1.08)' },
         },
+        containedError: {
+          '&:hover': { backgroundColor: palette.oxide, filter: 'brightness(1.08)' },
+        },
         outlined: { borderColor: palette.rule },
       },
     },
@@ -197,6 +200,18 @@ export const theme = createTheme({
         // things the document said.
         labelSmall: { fontFamily: MONO, fontSize: '0.6875rem' },
         outlined: { borderColor: palette.rule },
+        // MUI darkens a clickable chip to ochreDim, where ink is only 3.9:1.
+        filledPrimary: {
+          '&.MuiChip-clickable:hover': {
+            backgroundColor: palette.ochre,
+            filter: 'brightness(1.08)',
+          },
+          '&.MuiChip-clickable.Mui-focusVisible': {
+            backgroundColor: palette.ochre,
+            outline: `2px solid ${palette.ochre}`,
+            outlineOffset: 2,
+          },
+        },
       },
     },
 

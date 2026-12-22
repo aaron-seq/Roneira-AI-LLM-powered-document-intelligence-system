@@ -4,7 +4,9 @@ import {
     buildChatRequestPayload,
     clearAllChatSessions,
     clearChatSession,
+    countStoredMessages,
     deriveModelDisplay,
+    findForgottenAnswerIds,
     getChatSessionKey,
     loadChatSession,
     prepareRegenerate,
@@ -135,4 +137,55 @@ test('#87 sessionStorage persistence isolates users, strips loading, and clears 
 
     clearAllChatSessions(storage);
     assert.equal(loadChatSession(storage, 'user-2'), null);
+});
+
+/** [question, answer, extra answer fields] tuples as the page would hold them. */
+function transcript(...turns) {
+    return [
+        { id: 'welcome', role: 'assistant', content: 'Welcome' },
+        ...turns.flatMap(([question, answer, extra], i) => [
+            { id: `u${i + 1}`, role: 'user', content: question },
+            { id: `a${i + 1}`, role: 'assistant', content: answer, ...extra },
+        ]),
+    ];
+}
+
+test('#63 failed turns do not inflate the history the server is told to keep', () => {
+    const messages = transcript(
+        ['Q1', 'A1'],
+        ['blocked', 'Input validation failed', { error: 'Input validation failed' }],
+        ['Q3', 'A3'],
+        ['Q4', '', { isLoading: true }],
+    );
+    assert.equal(countStoredMessages(messages), 4);
+    // The server holds [Q1, A1, Q3, A3]; regenerating A3 must drop the last two.
+    assert.equal(prepareRegenerate(messages, 'a3').truncateHistoryTo, 2);
+    assert.equal(prepareRegenerate(messages, 'a2').truncateHistoryTo, 2);
+});
+
+test('#87 answers the server lost in a restart are found and no longer counted', () => {
+    const messages = transcript(['Q1', 'A1'], ['Q2', 'A2'], ['bad', 'x', { error: 'x' }]);
+
+    assert.equal(findForgottenAnswerIds(messages, [
+        { role: 'user', content: 'Q1' },
+        { role: 'assistant', content: 'A1' },
+        { role: 'user', content: 'Q2' },
+        { role: 'assistant', content: 'A2' },
+    ]).size, 0);
+    assert.deepEqual([...findForgottenAnswerIds(messages, [])], ['a1', 'a2']);
+    assert.deepEqual(
+        [...findForgottenAnswerIds(messages, [
+            { role: 'user', content: 'Q2' },
+            { role: 'assistant', content: 'A2' },
+        ])],
+        ['a1'],
+    );
+
+    const marked = messages.map((m) => (m.id === 'a1' ? { ...m, forgotten: true } : m));
+    assert.equal(countStoredMessages(marked), 2);
+
+    // Asking again stores the answer afresh, so the mark must go.
+    const regenerated = prepareRegenerate(marked, 'a1');
+    assert.equal(regenerated.truncateHistoryTo, 0);
+    assert.equal(regenerated.nextMessages.at(-1).forgotten, undefined);
 });

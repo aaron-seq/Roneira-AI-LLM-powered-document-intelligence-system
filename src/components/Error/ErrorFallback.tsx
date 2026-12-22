@@ -9,7 +9,7 @@ import type { FallbackProps } from 'react-error-boundary';
  * two things the old version did not give them: a way to recover without
  * losing the tab, and something concrete to quote in a bug report.
  */
-const ErrorFallback = ({ error, resetErrorBoundary }: Partial<FallbackProps>) => (
+const ErrorFallback = ({ error }: Partial<FallbackProps>) => (
     <Container maxWidth="sm" sx={{ mt: 8 }}>
         <Alert severity="error" role="alert">
             <AlertTitle>Something went wrong</AlertTitle>
@@ -40,13 +40,14 @@ const ErrorFallback = ({ error, resetErrorBoundary }: Partial<FallbackProps>) =>
             )}
 
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                {resetErrorBoundary && (
-                    <Button variant="contained" onClick={resetErrorBoundary}>
-                        Try again
-                    </Button>
-                )}
-                <Button variant="outlined" onClick={() => window.location.reload()}>
-                    Reload the page
+                {/* Full page loads, not `resetErrorBoundary`: React.lazy caches a
+                    failed import, so re-rendering a page whose code did not
+                    download only fails again. */}
+                <Button variant="contained" onClick={() => window.location.reload()}>
+                    Try again
+                </Button>
+                <Button variant="outlined" href="/dashboard">
+                    Go to dashboard
                 </Button>
             </Box>
         </Alert>

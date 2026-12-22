@@ -5,6 +5,7 @@ import {
     extractErrorMessage,
     normalizeApiError,
     parseRetryAfter,
+    signInErrorMessage,
     UNAUTHORIZED_EVENT,
 } from '../../src/utils/errors.ts';
 
@@ -146,4 +147,25 @@ test('extractErrorMessage handles plain strings, Error instances, and nullish va
     assert.equal(extractErrorMessage(new Error('Boom')), 'Boom');
     assert.equal(extractErrorMessage('Custom error'), 'Custom error');
     assert.equal(extractErrorMessage(null, 'Fallback message'), 'Fallback message');
+});
+
+test('#86 an HTML error page from a proxy is replaced by a plain message', () => {
+    for (const data of ['<html><h1>502 Bad Gateway</h1></html>', '\n<!DOCTYPE html><p>x</p>']) {
+        const message = extractErrorMessage({
+            message: 'Request failed with status code 502',
+            response: { status: 502, data, headers: {} },
+        });
+        assert.equal(message, 'Server error occurred. Please try again.');
+    }
+});
+
+test('#83 sign-in blames the credentials only when the server answered 401', () => {
+    const credentials = 'Sign in failed. Check your username and password.';
+    assert.equal(signInErrorMessage(new ApiError('Incorrect username', 401)), credentials);
+    assert.equal(
+        signInErrorMessage(new ApiError('Rate limit exceeded. Retry in 15s.', 429)),
+        'Rate limit exceeded. Retry in 15s.',
+    );
+    assert.match(signInErrorMessage({ message: 'Network Error', request: {} }), /unable to reach/i);
+    assert.notEqual(signInErrorMessage(new ApiError('Service unavailable', 503)), credentials);
 });

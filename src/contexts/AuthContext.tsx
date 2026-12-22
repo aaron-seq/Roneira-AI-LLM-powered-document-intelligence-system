@@ -16,7 +16,7 @@ import React, {
 } from 'react';
 
 import { apiClient, UNAUTHORIZED_EVENT } from '../api/client';
-import { extractErrorMessage } from '../utils/errors';
+import { extractErrorMessage, isUnauthorized, signInErrorMessage } from '../utils/errors';
 import { clearAllChatSessions } from '../pages/AIChat/chatHelpers';
 
 export interface User {
@@ -32,6 +32,9 @@ interface AuthContextValue {
     /** True until any stored token has been checked against the API. */
     isLoading: boolean;
     error: string | null;
+    /** Why the stored token could not be checked. The token is kept. */
+    sessionError: string | null;
+    retrySession: () => void;
     login: (username: string, password: string) => Promise<void>;
     logout: () => void;
 }
@@ -48,15 +51,23 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const [user, setUser] = useState<User | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [sessionError, setSessionError] = useState<string | null>(null);
+    const [sessionCheck, setSessionCheck] = useState(0);
+
+    const retrySession = useCallback(() => setSessionCheck((n) => n + 1), []);
 
     /**
-     * Validate any stored token on mount.
+     * Validate any stored token on mount, and again on retry.
      *
      * A token in localStorage is not proof of a session: it may have expired
      * while the tab was closed, or been signed with a key the server has
      * since rotated. Asking `/auth/me` is the only way to know.
+     *
+     * Only a 401 means the token is bad, and the listener below handles it.
+     * An outage says nothing about the token, so it is kept for a retry.
      */
     useEffect(() => {
+        setSessionError(null);
         const token = localStorage.getItem(TOKEN_STORAGE_KEY);
         if (!token) {
             setIsLoading(false);
@@ -64,15 +75,17 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         }
 
         let cancelled = false;
+        setIsLoading(true);
         apiClient
-            .get<User>('/auth/me')
+            // The client's 120s default is for model calls; nobody should watch
+            // a spinner that long to learn the server is unreachable.
+            .get<User>('/auth/me', { timeout: 15000 })
             .then((response) => {
                 if (!cancelled) setUser(response.data);
             })
-            .catch(() => {
-                if (!cancelled) {
-                    localStorage.removeItem(TOKEN_STORAGE_KEY);
-                    setUser(null);
+            .catch((err) => {
+                if (!cancelled && !isUnauthorized(err)) {
+                    setSessionError(extractErrorMessage(err));
                 }
             })
             .finally(() => {
@@ -82,7 +95,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [sessionCheck]);
 
     /**
      * React cleanly when any non-login API call receives HTTP 401 (expired or
@@ -117,6 +130,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             });
 
             localStorage.setItem(TOKEN_STORAGE_KEY, response.data.access_token);
+            setSessionError(null);
             setUser({
                 user_id: response.data.user_id,
                 username: response.data.username ?? username,
@@ -124,8 +138,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 is_anonymous: false,
             });
         } catch (err) {
-            const message = extractErrorMessage(err, 'Sign in failed. Please try again.');
-            setError(message);
+            setError(signInErrorMessage(err));
             throw err;
         }
     }, []);
@@ -135,6 +148,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         clearAllChatSessions(safeSessionStorage());
         setUser(null);
         setError(null);
+        setSessionError(null);
     }, []);
 
     const value = useMemo<AuthContextValue>(
@@ -143,10 +157,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             isAuthenticated: user !== null,
             isLoading,
             error,
+            sessionError,
+            retrySession,
             login,
             logout,
         }),
-        [user, isLoading, error, login, logout],
+        [user, isLoading, error, sessionError, retrySession, login, logout],
     );
 
     return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -149,3 +149,26 @@ test('runBoundedUploadQueue stops launching remaining items when shouldContinue 
     assert.deepEqual(started, ['doc-1']);
     assert.equal(results.filter(Boolean).length, 1);
 });
+
+test('#86 runBoundedUploadQueue stops after a 401 and leaves the rest retryable', async () => {
+    const started = [];
+    const results = await runBoundedUploadQueue(
+        ['doc-1', 'doc-2', 'doc-3', 'doc-4'],
+        async (id) => {
+            started.push(id);
+            if (id === 'doc-1') {
+                throw new ApiError('Rate limit exceeded', 429, undefined, { retryAfterSeconds: 1 });
+            }
+            throw new ApiError('Token expired', 401);
+        },
+        { maxConcurrent: 2, sleep: () => new Promise((resolve) => setTimeout(resolve, 5)) },
+    );
+
+    assert.deepEqual(started, ['doc-1', 'doc-2']);
+    // doc-1 was waiting to retry: it must report as failed, not stay "uploading".
+    assert.equal(results[0].status, 'rejected');
+    assert.equal(results[1].error.statusCode, 401);
+    // Never started, so the page keeps them queued.
+    assert.equal(results[2], undefined);
+    assert.equal(results[3], undefined);
+});

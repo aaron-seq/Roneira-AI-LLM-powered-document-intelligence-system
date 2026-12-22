@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
 import {
     contrastRatio,
@@ -41,3 +42,28 @@ test('secondary contrastText (ink) on slate achieves >= 4.5:1', () => {
 test('warning (amber) and error (oxide) are distinct palette colors', () => {
     assert.notEqual(palette.amber.toLowerCase(), palette.oxide.toLowerCase());
 });
+
+// theme.ts is written for Vite's resolver; point Node at the same two files.
+const forNode = {
+    './src/styles/palette': './src/styles/palette.ts',
+    '@mui/material/styles': '@mui/material/node/styles/index.js',
+};
+registerHooks({
+    resolve: (specifier, context, next) => next(forNode[specifier] ?? specifier, context),
+});
+const { theme } = await import('../../theme.ts');
+
+// MUI's default hover is the darkened colour, where ink drops below 4.5:1.
+for (const [component, slot, selector] of [
+    ['MuiButton', 'containedPrimary', '&:hover'],
+    ['MuiButton', 'containedError', '&:hover'],
+    ['MuiChip', 'filledPrimary', '&.MuiChip-clickable:hover'],
+    ['MuiChip', 'filledPrimary', '&.MuiChip-clickable.Mui-focusVisible'],
+]) {
+    test(`${component} ${slot} keeps ink text >= 4.5:1 on ${selector}`, () => {
+        const style = theme.components[component].styleOverrides[slot]?.[selector];
+        assert.ok(style?.backgroundColor, 'no override, so MUI falls back to the dark shade');
+        const ratio = contrastRatio(palette.ink, style.backgroundColor);
+        assert.ok(ratio >= 4.5, `got ${ratio.toFixed(2)}:1 on ${style.backgroundColor}`);
+    });
+}

@@ -1,6 +1,6 @@
 import React, { ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { Box, CircularProgress } from '@mui/material';
+import { Alert, AlertTitle, Box, Button, CircularProgress, Container } from '@mui/material';
 
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -12,7 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
  * the API began enforcing authentication.
  */
 const ProtectedRoute = ({ children }: { children: ReactNode }) => {
-    const { isAuthenticated, isLoading } = useAuth();
+    const { isAuthenticated, isLoading, sessionError, retrySession, logout } = useAuth();
     const location = useLocation();
 
     // Redirecting before the stored token has been validated would bounce a
@@ -32,6 +32,27 @@ const ProtectedRoute = ({ children }: { children: ReactNode }) => {
             >
                 <CircularProgress />
             </Box>
+        );
+    }
+
+    // The server could not say whether the token is valid, so neither the page
+    // nor the login form would be honest here.
+    if (!isAuthenticated && sessionError) {
+        return (
+            <Container component="main" maxWidth="sm" sx={{ mt: 8 }}>
+                <Alert severity="error">
+                    <AlertTitle>Could not check your session</AlertTitle>
+                    {sessionError}
+                    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 2 }}>
+                        <Button variant="contained" onClick={retrySession}>
+                            Try again
+                        </Button>
+                        <Button variant="outlined" onClick={logout}>
+                            Sign out
+                        </Button>
+                    </Box>
+                </Alert>
+            </Container>
         );
     }
 
