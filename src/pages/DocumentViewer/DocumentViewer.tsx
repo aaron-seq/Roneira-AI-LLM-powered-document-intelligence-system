@@ -653,7 +653,9 @@ const DocumentViewer = () => {
                                                 label={
                                                     entry.grounded
                                                         ? 'Grounded in this document'
-                                                        : 'Not supported by this document'
+                                                        : entry.sources?.length
+                                                          ? 'No answer written'
+                                                          : 'Not supported by this document'
                                                 }
                                             />
                                         )}

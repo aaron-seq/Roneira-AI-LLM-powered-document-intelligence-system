@@ -272,7 +272,8 @@ const Dashboard = () => {
             }
 
             setHealth(healthRes.status === 'fulfilled' ? healthRes.value.data : null);
-            setMetrics(metricsRes.status === 'fulfilled' ? metricsRes.value.data : null);
+            // A failed refresh keeps the last counts: zero would be a wrong answer.
+            if (metricsRes.status === 'fulfilled') setMetrics(metricsRes.value.data);
         } catch (error) {
             if (seq !== fetchSeqRef.current) return;
             setLoadError(extractErrorMessage(error, 'Failed to refresh dashboard data.'));

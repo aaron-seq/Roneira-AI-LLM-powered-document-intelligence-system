@@ -609,7 +609,9 @@ const AIChat = () => {
                                                         label={
                                                             message.grounded
                                                                 ? 'Grounded in your documents'
-                                                                : 'Not supported by your documents'
+                                                                : message.references?.length
+                                                                  ? 'No answer written'
+                                                                  : 'Not supported by your documents'
                                                         }
                                                     />
                                                     {message.embeddingsAreReal === false && (
@@ -761,7 +763,10 @@ const AIChat = () => {
                                                                     </Tooltip>
                                                                     <IconButton
                                                                         size="small"
-                                                                        aria-label="Toggle source excerpt"
+                                                                        aria-label="Source excerpt"
+                                                                        aria-expanded={expandedRefs.includes(
+                                                                            ref.chunk_id,
+                                                                        )}
                                                                         onClick={() =>
                                                                             toggleRefExpand(
                                                                                 ref.chunk_id,

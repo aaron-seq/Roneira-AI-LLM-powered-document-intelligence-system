@@ -68,6 +68,9 @@ const Layout = () => {
                         <ListItemButton
                             onClick={() => go(item.path)}
                             selected={location.pathname.startsWith(item.path)}
+                            aria-current={
+                                location.pathname.startsWith(item.path) ? 'page' : undefined
+                            }
                         >
                             <ListItemIcon sx={{ minWidth: 34 }}>{item.icon}</ListItemIcon>
                             <ListItemText
