@@ -504,19 +504,24 @@ class VectorStoreService:
         self, query: List[float], n_results: int, where: Optional[Dict[str, Any]]
     ) -> Dict[str, Any]:
         """Answer like ``collection.query``, by scoring every matching chunk."""
-        fields = ["documents", "metadatas", "embeddings"]
-        found = self._collection.get(where=where, include=fields)
+        # Vectors only: Chroma fails on the metadata of 32,767 chunks or more.
+        found = self._collection.get(where=where, include=["embeddings"])
         if not found["ids"]:
             return {"ids": [[]]}
         vectors = np.asarray(found["embeddings"])
         scores = vectors @ np.asarray(query)
         scores /= norm(vectors, axis=1) * norm(query) + 1e-10
-        best = np.argsort(-scores)[:n_results]
+        best = {
+            found["ids"][i]: 1 - float(scores[i]) for i in np.argsort(-scores)[:n_results]
+        }
+        rows = self._collection.get(ids=list(best), include=["documents", "metadatas"])
+        # Chroma returns rows in its own order, without any deleted meanwhile.
+        order = sorted(range(len(rows["ids"])), key=lambda i: best[rows["ids"][i]])
         return {
-            "ids": [[found["ids"][i] for i in best]],
-            "distances": [[1 - float(scores[i]) for i in best]],
-            "documents": [[found["documents"][i] for i in best]],
-            "metadatas": [[found["metadatas"][i] for i in best]],
+            "ids": [[rows["ids"][i] for i in order]],
+            "distances": [[best[rows["ids"][i]] for i in order]],
+            "documents": [[rows["documents"][i] for i in order]],
+            "metadatas": [[rows["metadatas"][i] for i in order]],
         }
 
     async def _query_chromadb_batch(
@@ -542,9 +547,12 @@ class VectorStoreService:
             # around it. A short page means a small scope or such a miss.
             # ponytail: a full page can hide a miss too; that needs exact search
             # throughout, about 0.5 s for 5,000 chunks.
-            results = await loop.run_in_executor(
-                None, self._compare_all, query_embedding, n_results, where_clause
-            )
+            try:
+                results = await loop.run_in_executor(
+                    None, self._compare_all, query_embedding, n_results, where_clause
+                )
+            except Exception as exc:
+                logger.warning("Kept a short result page: %s", exc)
 
         search_results: List[SearchResult] = []
         if results["ids"] and results["ids"][0]:

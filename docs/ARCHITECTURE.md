@@ -163,8 +163,9 @@ question instead. Plurals and synonyms are not matched in this mode.
 nearest passages even when nothing matches.
 
 Chroma's index is approximate. In a large library it can miss a chunk that is unlike
-the many around it ([#99](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/99)). When a search returns fewer results than
-asked for, the app compares every allowed chunk instead.
+the many around it ([#99](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/99)). When the index returns fewer
+candidates than asked for (4 for each result wanted), the app compares every allowed
+chunk instead. A full page can still hide a miss.
 
 ### Measured
 

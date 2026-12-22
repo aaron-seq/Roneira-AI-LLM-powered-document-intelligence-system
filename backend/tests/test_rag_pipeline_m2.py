@@ -225,7 +225,8 @@ class TestRetrievalScopingAndTelemetryM2:
         await service.cleanup()
 
     @pytest.mark.asyncio
-    async def test_a_chunk_the_index_cannot_reach_is_still_found(self, tmp_path):
+    @pytest.mark.parametrize("reached", [[], ["far"]])
+    async def test_a_chunk_the_index_cannot_reach_is_still_found(self, tmp_path, reached):
         """Chroma's index skips some chunks when many near-copies surround them."""
         from backend.services.vector_store_service import (
             RetrievalScope,
@@ -257,21 +258,32 @@ class TestRetrievalScopingAndTelemetryM2:
         expected = await store.search([1.0, 0.0, 0.0], top_k=3, scope=mine)
 
         real = store._collection
+        page = {
+            "ids": [reached],
+            "distances": [[1.0 for _ in reached]],
+            "metadatas": [[{"owner_id": "me", "document_id": "mine"} for _ in reached]],
+            "documents": [reached],
+        }
         store._collection = SimpleNamespace(
-            count=real.count,
-            get=real.get,
-            query=lambda **_: {
-                key: [[]] for key in ("ids", "distances", "metadatas", "documents")
-            },
+            count=real.count, get=real.get, query=lambda **_: page
         )
         found = await store.search([1.0, 0.0, 0.0], top_k=3, scope=mine)
-        nobody = RetrievalScope(owner_id="me", document_ids=["missing"])
 
         assert [r.chunk_id for r in found] == ["near", "far"]
         assert [r.score for r in found] == pytest.approx(
             [r.score for r in expected], abs=1e-4
         )
         assert found[0].metadata == expected[0].metadata
+
+        def too_many(**_):
+            raise RuntimeError("too many SQL variables")
+
+        store._collection.get = too_many
+        kept = await store.search([1.0, 0.0, 0.0], top_k=3, scope=mine)
+        assert [r.chunk_id for r in kept] == reached
+
+        store._collection = real
+        nobody = RetrievalScope(owner_id="me", document_ids=["missing"])
         assert await store.search([1.0, 0.0, 0.0], top_k=3, scope=nobody) == []
 
     @pytest.mark.asyncio
