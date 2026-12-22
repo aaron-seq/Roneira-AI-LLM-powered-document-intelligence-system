@@ -244,14 +244,15 @@ class VectorStoreService:
                     None, lambda: chromadb.Client(settings=client_settings)
                 )
 
+            # No embedding_backend here: the model load that decides it may not
+            # have finished yet. Each chunk records its own; see
+            # warn_on_backend_mismatch.
             collection_metadata: Dict[str, Any] = {
                 "hnsw:space": "cosine",
                 "embedding_dimension": self.embedding_dimension,
             }
             if self.embedding_model:
                 collection_metadata["embedding_model"] = self.embedding_model
-            if self.embedding_backend:
-                collection_metadata["embedding_backend"] = self.embedding_backend
 
             # Get or create collection
             self._collection = await loop.run_in_executor(
@@ -295,6 +296,39 @@ class VectorStoreService:
             logger.info("Falling back to in-memory store")
             self._use_chromadb = False
             self._memory_store = InMemoryVectorStore()
+
+    async def warn_on_backend_mismatch(self) -> None:
+        """Warn when stored vectors came from a different embedding backend.
+
+        Call once the active backend is known. Chunks written before backends
+        were recorded cannot be judged, so they are not reported.
+        """
+        if not (self._use_chromadb and self._collection):
+            return
+
+        others = {"sentence-transformers", "lexical-fallback"} - {self.embedding_backend}
+        try:
+            loop = asyncio.get_running_loop()
+            foreign = await loop.run_in_executor(
+                None,
+                lambda: self._collection.get(
+                    where={"embedding_backend": {"$in": sorted(others)}},
+                    limit=1,
+                    include=[],
+                ),
+            )
+        except Exception as exc:
+            logger.warning("Could not check stored embedding backends: %s", exc)
+            return
+
+        if foreign["ids"]:
+            logger.warning(
+                "ChromaDB collection '%s' embedding_backend mismatch: it holds "
+                "vectors that were not created by the active backend (%s), and "
+                "scores between the two are meaningless. Re-index those documents.",
+                self.collection_name,
+                self.embedding_backend,
+            )
 
     def _get_batch_size(self) -> int:
         """Return a safe Chroma batch size bounded by 500 and the client limit."""

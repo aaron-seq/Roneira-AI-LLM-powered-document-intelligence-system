@@ -167,13 +167,16 @@ class TestRetrievalScopingAndTelemetryM2:
         )
         await service.initialize()
 
-        # Tenant B indexes 30 high-matching documents
-        for i in range(30):
-            await service.index_document(
-                document_id=f"b-doc-{i}",
-                content="zephyr quarterly revenue alpha beta gamma",
-                owner_id="tenant_b",
-            )
+        # Tenant B holds over 100 better-matching chunks, more than any fixed
+        # over-fetch would step past.
+        foreign = await service.index_document(
+            document_id="b-doc",
+            content="\n\n".join(["zephyr quarterly revenue alpha beta gamma"] * 101),
+            owner_id="tenant_b",
+            chunk_size=45,
+            chunk_overlap=0,
+        )
+        assert foreign.chunks_indexed > 100
 
         # Tenant A indexes 1 matching document
         await service.index_document(
@@ -476,7 +479,10 @@ class TestChromaProvenanceAndBatchingM2:
         col_meta = retrieval.vector_store._collection.metadata
         assert col_meta["embedding_model"] == "all-MiniLM-L6-v2"
         assert col_meta["embedding_dimension"] == 384
-        assert col_meta["embedding_backend"] == retrieval.embedding_service.backend
+        # The collection is created before the backend is known; chunks record it.
+        assert "embedding_backend" not in col_meta
+        client_settings = retrieval.vector_store._client.get_settings()
+        assert client_settings.anonymized_telemetry is False
         stored = retrieval.vector_store._collection.get(
             where={"document_id": "doc-prov"}, include=["metadatas"]
         )
@@ -498,6 +504,56 @@ class TestChromaProvenanceAndBatchingM2:
         assert any("mismatch" in rec.message.lower() for rec in caplog.records)
         assert reopened._collection.count() == 1
         await reopened.cleanup()
+
+    @pytest.mark.asyncio
+    async def test_backend_switch_across_restarts_warns_only_over_foreign_vectors(
+        self, tmp_path, caplog
+    ):
+        import numpy as np
+
+        from backend.services.retrieval_service import RetrievalService
+
+        async def boot(real):
+            """Deferred startup: the store opens before the backend is known."""
+            service = RetrievalService(
+                collection_name="backend_switch",
+                persist_directory=str(tmp_path / "vec_switch"),
+                require_real_embeddings=False,
+            )
+            embedder = service.embedding_service
+
+            async def load():
+                if real:
+                    embedder.model = SimpleNamespace(
+                        encode=lambda texts, **_: np.ones((len(texts), 384))
+                    )
+                embedder.is_initialized = True
+
+            embedder._load = load
+            caplog.clear()
+            with caplog.at_level(logging.WARNING):
+                await service.initialize_deferred()
+                await service.ensure_ready()
+            warned = any("embedding_backend mismatch" in m for m in caplog.messages)
+            return service, warned
+
+        service, warned = await boot(real=False)
+        assert not warned
+        await service.cleanup()
+
+        service, warned = await boot(real=True)
+        assert not warned, "the collection is still empty"
+        indexed = await service.index_document("doc-switch", "Zephyr terms.")
+        assert indexed.success
+        await service.cleanup()
+
+        service, warned = await boot(real=True)
+        assert not warned, "same backend as the stored vectors"
+        await service.cleanup()
+
+        service, warned = await boot(real=False)
+        assert warned
+        await service.cleanup()
 
     @pytest.mark.asyncio
     async def test_chromadb_add_and_delete_batch_at_max_500(self, tmp_path):
@@ -728,6 +784,7 @@ class TestReviewRemediationsM2:
         assert stats["document_count"] == 0
         doc = await repo.get("doc-sync-fail", owner_id="u-sync")
         assert doc.status.value == "failed"
+        assert doc.error and "Simulated" not in doc.error
         await retrieval.cleanup()
         await db.close()
 

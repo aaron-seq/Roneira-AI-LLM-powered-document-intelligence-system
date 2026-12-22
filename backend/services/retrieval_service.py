@@ -263,6 +263,7 @@ class RetrievalService:
         self.vector_store.embedding_dimension = self.embedding_service.dimension
         self.vector_store.embedding_model = self.embedding_service.model_name
         self.vector_store.embedding_backend = self.embedding_service.backend
+        await self.vector_store.warn_on_backend_mismatch()
 
         if not self.embedding_service.is_real:
             logger.warning(
