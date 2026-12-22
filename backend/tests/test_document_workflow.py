@@ -643,6 +643,136 @@ class TestMidFlightDeletion:
         )
 
     @pytest.mark.asyncio
+    async def test_a_second_failed_delete_does_not_hide_the_first(
+        self, client, app, tmp_path, monkeypatch
+    ):
+        """The first removed the vectors, so the document must not look complete."""
+        import asyncio
+
+        processor = app.state.container.document_processor
+        repository, retrieval = processor.repository, processor.retrieval_service
+        doc_id = "doc-two-failed-deletes"
+        source = tmp_path / f"{doc_id}.txt"
+        source.write_text("Clause that two deletes fail to remove.")
+        await repository.create(
+            document_id=doc_id,
+            owner_id="two_deletes_owner",
+            filename="clause.txt",
+            size_bytes=39,
+            checksum="abc123",
+            storage_path=str(source),
+        )
+        trying, processed = asyncio.Event(), asyncio.Event()
+        save, second = repository.sync_chunks, []
+
+        async def locked(*_args, **_kwargs):
+            raise RuntimeError("database is locked")
+
+        async def fail_after_processing(_document_id):
+            trying.set()
+            await processed.wait()
+            return False
+
+        async def save_between_deletes(*args, **kwargs):
+            result = await save(*args, **kwargs)
+            with pytest.raises(RuntimeError, match="database is locked"):
+                await processor.delete_document(doc_id, "two_deletes_owner")
+            monkeypatch.setattr(retrieval, "delete_document", fail_after_processing)
+            second.append(
+                asyncio.create_task(
+                    processor.delete_document(doc_id, "two_deletes_owner")
+                )
+            )
+            await trying.wait()
+            return result
+
+        monkeypatch.setattr(repository, "delete", locked)
+        monkeypatch.setattr(repository, "sync_chunks", save_between_deletes)
+        await processor.process_document(
+            document_id=doc_id,
+            owner_id="two_deletes_owner",
+            file_path=str(source),
+            options={"enhance_with_ai": False},
+            filename="clause.txt",
+        )
+        processed.set()
+        with pytest.raises(Exception, match="was not deleted"):
+            await second[0]
+
+        document = await repository.get(doc_id)
+        assert document.status.value == "failed"
+        assert "delete it again" in document.error
+        assert doc_id not in processor._failed_deletes
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_during_a_delete_leaves_no_vectors(
+        self, client, app, monkeypatch
+    ):
+        import asyncio
+
+        processor = app.state.container.document_processor
+        repository = processor.repository
+        doc_id = "doc-reindex-during-delete"
+        await repository.create(
+            document_id=doc_id,
+            owner_id="reindex_owner",
+            filename="clause.txt",
+            size_bytes=40,
+            checksum="abc123",
+            storage_path=None,
+        )
+        await processor.reindex_document(doc_id, "reindex_owner", content="Old clause.")
+        delete_row, reindexing = repository.delete, []
+
+        async def reindex_first(*args, **kwargs):
+            """The vectors are gone and the row is not: the worst moment."""
+            task = asyncio.create_task(
+                processor.reindex_document(doc_id, "reindex_owner", content="New clause.")
+            )
+            reindexing.append(task)
+            await asyncio.wait({task}, timeout=1)
+            return await delete_row(*args, **kwargs)
+
+        monkeypatch.setattr(repository, "delete", reindex_first)
+        assert await processor.delete_document(doc_id, "reindex_owner") is True
+        assert await reindexing[0] is None
+
+        stored = processor.retrieval_service.vector_store._collection.get(
+            where={"document_id": doc_id}
+        )
+        assert stored["ids"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["mark_failed", "clear_storage_path"])
+    async def test_a_document_deleted_mid_update_is_not_an_error(
+        self, app, monkeypatch, change
+    ):
+        """These run in a background task, where nothing would catch it."""
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        repository = app.state.container.document_repository
+        await repository.create(
+            document_id=f"doc-gone-{change}",
+            owner_id="gone_owner",
+            filename="gone.txt",
+            size_bytes=4,
+            checksum="abc123",
+            storage_path="gone.txt",
+        )
+        read = AsyncSession.get
+
+        async def read_then_lose(session, *args, **kwargs):
+            row = await read(session, *args, **kwargs)
+            monkeypatch.setattr(AsyncSession, "get", read)
+            await repository.delete(f"doc-gone-{change}")
+            return row
+
+        monkeypatch.setattr(AsyncSession, "get", read_then_lose)
+        await getattr(repository, change)(
+            f"doc-gone-{change}", *(["reason"] if change == "mark_failed" else [])
+        )
+
+    @pytest.mark.asyncio
     async def test_sync_chunks_aborts_when_parent_document_is_missing(self, app):
         repo = app.state.container.document_repository
         synced = await repo.sync_chunks(

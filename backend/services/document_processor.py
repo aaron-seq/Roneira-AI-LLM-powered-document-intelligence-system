@@ -19,9 +19,11 @@ load-bearing for the product:
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import time
 import uuid
+import weakref
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.common.helpers import TextExtractionError, extract_text_from_file
@@ -44,6 +46,18 @@ logger = get_logger(__name__)
 DELETE_UNFINISHED = "Deleting this document did not finish. Please delete it again."
 
 
+def _one_at_a_time(method):
+    """Never delete and re-index the same document at the same time."""
+
+    @functools.wraps(method)
+    async def run(self, document_id, *args, **kwargs):
+        lock = self._locks.setdefault(document_id, asyncio.Lock())
+        async with lock:
+            return await method(self, document_id, *args, **kwargs)
+
+    return run
+
+
 class DocumentProcessorService:
     """Owns the document lifecycle from upload to indexed and queryable."""
 
@@ -61,6 +75,10 @@ class DocumentProcessorService:
         self._in_flight: set[str] = set()
         self._deleted_ids: set[str] = set()
         self._failed_deletes: set[str] = set()
+        # Weak, so a lock goes away with its last user.
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     # ------------------------------------------------------------- lifecycle
     @with_correlation_id
@@ -390,6 +408,7 @@ class DocumentProcessorService:
         result.update(insights)
         return result
 
+    @_one_at_a_time
     async def reindex_document(
         self,
         document_id: str,
@@ -658,6 +677,7 @@ class DocumentProcessorService:
         )
         return [d.to_status_dict() for d in documents], total
 
+    @_one_at_a_time
     async def delete_document(self, document_id: str, owner_id: str) -> bool:
         """Delete a document, its chunks, its vectors and its source file."""
         document = await self.repository.get(document_id, owner_id=owner_id)
@@ -665,7 +685,6 @@ class DocumentProcessorService:
             return False
 
         self._deleted_ids.add(document_id)
-        self._failed_deletes.discard(document_id)
         vectors_deleted = False
         try:
             storage_path = document.storage_path

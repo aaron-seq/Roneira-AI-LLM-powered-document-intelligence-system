@@ -183,20 +183,23 @@ class DocumentRepository:
             await session.refresh(document)
             return document
 
-    async def mark_failed(self, document_id: str, error: str) -> Optional[Document]:
-        """Record a processing failure with its reason."""
+    async def mark_failed(self, document_id: str, error: str) -> None:
+        """Record a processing failure with its reason.
+
+        One statement, so a delete can't land between a read and the write.
+        """
         async with self._db.get_session() as session:
-            document = await session.get(Document, document_id)
-            if document is None:
-                return None
-            document.status = DocumentStatus.FAILED
-            document.message = "Processing failed"
-            # Errors can carry stack-trace-sized payloads; keep them bounded.
-            document.error = error[:4000]
-            document.completed_at = datetime.utcnow()
-            await session.flush()
-            await session.refresh(document)
-            return document
+            await session.execute(
+                update(Document)
+                .where(Document.id == document_id)
+                .values(
+                    status=DocumentStatus.FAILED,
+                    message="Processing failed",
+                    # Errors can carry stack-trace-sized payloads; keep them bounded.
+                    error=error[:4000],
+                    completed_at=datetime.utcnow(),
+                )
+            )
 
     async def fail_interrupted(self) -> List[Tuple[str, Optional[str]]]:
         """Fail documents a previous run left unfinished. Call only at startup.
@@ -231,9 +234,11 @@ class DocumentRepository:
     async def clear_storage_path(self, document_id: str) -> None:
         """Forget where a source file lived (after deleting it)."""
         async with self._db.get_session() as session:
-            document = await session.get(Document, document_id)
-            if document is not None:
-                document.storage_path = None
+            await session.execute(
+                update(Document)
+                .where(Document.id == document_id)
+                .values(storage_path=None)
+            )
 
     @staticmethod
     async def _replace_chunks_in_session(

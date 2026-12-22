@@ -144,12 +144,14 @@ Be clear-eyed about these:
   this is not a network-isolation guarantee.
 - **Deletion:** `DELETE /api/documents/{id}` removes the database row, the
   chunk rows, the vectors, and the stored file. It is not a soft delete.
-  **The text can still be read from disk for a while:** Chroma keeps recent
-  writes in `chroma_db/chroma.sqlite3` until about 1,000 more follow, and
-  `chroma vacuum` does not remove them sooner
+  **The text can still be read from disk afterwards:** Chroma keeps recent
+  writes in `chroma_db/chroma.sqlite3` until about 1,000 more follow. Even then,
+  fragments stay in unused space until you stop the server and run
+  `chroma vacuum --path ./chroma_db`
   ([#97](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/97)).
-  To erase it at once, stop the server, delete `chroma_db`, start again, and
-  re-index each remaining document with `POST /api/documents/{id}/index`.
+  To erase it at once, stop the server, delete `chroma_db` and start again.
+  Then each owner must re-index their remaining documents:
+  `POST /api/documents/{id}/index` with the body `{}`.
   Backups and logs are not touched.
 - **Retention:** `SOURCE_RETENTION_DAYS` bounds how long originals live;
   `DocumentProcessorService.purge_expired_sources()` performs the sweep.
