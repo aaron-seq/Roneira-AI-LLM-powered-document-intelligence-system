@@ -248,8 +248,8 @@ class TestRetrievalScopingAndTelemetryM2:
                     metadata={"owner_id": owner},
                 )
                 for name, owner, vector in [
-                    ("near", "me", [1.0, 0.1, 0.0]),
                     ("far", "me", [0.0, 1.0, 0.0]),
+                    ("near", "me", [1.0, 0.1, 0.0]),
                     ("foreign", "other", [1.0, 0.0, 0.0]),
                 ]
             ]
@@ -264,8 +264,15 @@ class TestRetrievalScopingAndTelemetryM2:
             "metadatas": [[{"owner_id": "me", "document_id": "mine"} for _ in reached]],
             "documents": [reached],
         }
+
+        def get(where=None, include=(), **ids):
+            # What Chroma does once 32,767 chunks match.
+            if where and "metadatas" in include:
+                raise RuntimeError("too many SQL variables")
+            return real.get(where=where, include=include, **ids)
+
         store._collection = SimpleNamespace(
-            count=real.count, get=real.get, query=lambda **_: page
+            count=real.count, get=get, query=lambda **_: page
         )
         found = await store.search([1.0, 0.0, 0.0], top_k=3, scope=mine)
 
