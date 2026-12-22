@@ -10,8 +10,12 @@ Two classes of bug motivated these tests:
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from dotenv import dotenv_values
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from backend.core.config import Settings
 
@@ -81,6 +85,37 @@ class TestListParsing:
         settings = Settings(secret_key="x" * 48, _env_file=None)
         assert settings.allowed_origins == ["http://a.test"]
 
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("a.test, b.test", ["a.test", "b.test"]),
+            ("a.test", ["a.test"]),
+            ('["a.test", "b.test"]', ["a.test", "b.test"]),
+        ],
+    )
+    @pytest.mark.parametrize("name", ["ALLOWED_ORIGINS", "ALLOWED_HOSTS"])
+    def test_lists_are_parsed_from_a_dotenv_file(
+        self, tmp_path, monkeypatch, name, raw, expected
+    ):
+        monkeypatch.delenv(name, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(f"{name}={raw}\n", encoding="utf-8")
+        settings = Settings(secret_key="x" * 48, _env_file=env_file)
+        assert getattr(settings, name.lower()) == expected
+
+    def test_the_shipped_env_example_loads(self, monkeypatch):
+        env_example = Path(__file__).resolve().parents[2] / ".env.example"
+        # Ambient variables outrank the file and would hide a bad value in it.
+        for name in dotenv_values(env_example):
+            monkeypatch.delenv(name, raising=False)
+        settings = Settings(_env_file=env_example)
+        assert settings.environment == "development"
+        assert settings.allowed_origins == [
+            "http://localhost:3000",
+            "http://localhost:5173",
+        ]
+        assert settings.allowed_hosts == ["*"]
+
 
 class TestValidation:
     def test_overlap_must_be_smaller_than_chunk_size(self):
@@ -144,6 +179,19 @@ class TestProductionHardening:
                 debug=False,
                 secret_key="x" * 48,
                 allowed_hosts=["*"],
+                allowed_origins=["https://app.example.com"],
+                _env_file=None,
+            )
+
+    @pytest.mark.parametrize("raw", ["", "[]"])
+    def test_empty_hosts_are_refused(self, monkeypatch, raw):
+        """An empty list disables host validation just as '*' does."""
+        monkeypatch.setenv("ALLOWED_HOSTS", raw)
+        with pytest.raises(ValidationError, match="ALLOWED_HOSTS"):
+            Settings(
+                environment="production",
+                debug=False,
+                secret_key="x" * 48,
                 allowed_origins=["https://app.example.com"],
                 _env_file=None,
             )
@@ -220,6 +268,16 @@ class TestDatabaseUrlNormalisation:
     )
     def test_postgres_urls_and_sslmode_are_rewritten_for_asyncpg(self, raw, expected):
         assert build(database_url=raw).database_url == expected
+
+    def test_database_url_env_var_selects_the_asyncpg_dialect(self, monkeypatch):
+        monkeypatch.setenv(
+            "DATABASE_URL",
+            "postgresql://user:pass@db.example.com:5432/roneira?sslmode=require",
+        )
+        engine = create_async_engine(build().database_url)
+        assert engine.dialect.name == "postgresql"
+        assert engine.dialect.driver == "asyncpg"
+        assert engine.url.query == {"ssl": "require"}
 
     @pytest.mark.parametrize(
         "sqlite_url",

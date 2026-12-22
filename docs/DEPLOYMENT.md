@@ -26,8 +26,8 @@ prevent startup if missed — that is deliberate.
 - [ ] A scheduled call to source-retention purging (see below)
 
 With `ENVIRONMENT=production`, the settings validator refuses to start on a
-placeholder key, a short key, disabled auth, wildcard CORS/hosts, or debug
-mode. Read the startup error — it names every problem at once.
+placeholder key, a short key, disabled auth, wildcard CORS/hosts, an empty host
+list, or debug mode. Read the startup error — it names every problem at once.
 
 ---
 
@@ -58,6 +58,10 @@ service is answering requests while something is wrong — usually a missing
 embedding model (search is keyword-only) or an unreachable LLM (no summaries).
 Both are invisible to a plain up/down check. `starting` is distinct and not a
 cause for alarm: nothing is missing, the model is still arriving.
+
+These three paths and `/api/metrics` are exempt from the `ALLOWED_HOSTS` check,
+so probes that address the container by IP or loopback pass with a domain-only
+list; every other path still rejects an unlisted `Host`.
 
 ---
 

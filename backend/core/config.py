@@ -148,7 +148,8 @@ class Settings(BaseSettings):
     )
     #: Host header allow-list. Permissive by default so local and containerised
     #: runs work without configuration; the production validator below refuses
-    #: to start with "*", which forces a real list exactly where it matters.
+    #: to start with "*" or an empty list, which forces a real list exactly
+    #: where it matters.
     allowed_hosts: Annotated[List[str], NoDecode] = Field(default=["*"])
 
     # ------------------------------------------------------ observability
@@ -292,8 +293,9 @@ class Settings(BaseSettings):
             )
         if "*" in self.allowed_origins:
             problems.append("ALLOWED_ORIGINS must not be '*' with credentialed CORS.")
-        if "*" in self.allowed_hosts:
-            problems.append("ALLOWED_HOSTS must not be '*' in production.")
+        # An empty list skips TrustedHostMiddleware exactly as "*" does.
+        if not self.allowed_hosts or "*" in self.allowed_hosts:
+            problems.append("ALLOWED_HOSTS must not be empty or '*' in production.")
         if self.debug:
             problems.append("DEBUG must be false in production.")
 

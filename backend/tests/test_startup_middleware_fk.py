@@ -219,18 +219,23 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
     ):
         from backend.main import create_application
 
+        monkeypatch.setenv("ENVIRONMENT", "production")
         monkeypatch.setenv("ALLOWED_HOSTS", "api.example.com")
         monkeypatch.setenv("ALLOWED_ORIGINS", "https://app.example.com")
         reload_settings()
 
+        # What the image and Compose healthchecks send.
+        headers = {"Host": "127.0.0.1:8000"}
         with TestClient(create_application()) as client:
+            live = client.get("/api/health/live", headers=headers)
+            assert live.status_code == 200
+
             for probe_path in (
                 "/api/health",
-                "/api/health/live",
                 "/api/health/ready",
                 "/api/metrics",
             ):
-                resp = client.get(probe_path, headers={"Host": "10.0.1.5:8000"})
+                resp = client.get(probe_path, headers=headers)
                 assert resp.status_code != 400, (
                     f"probe {probe_path} should bypass TrustedHost, got {resp.status_code}"
                 )
@@ -242,7 +247,7 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
                 "/api/health/extra",
                 "/api/health/../documents",
             ):
-                resp = client.get(restricted_path, headers={"Host": "10.0.1.5:8000"})
+                resp = client.get(restricted_path, headers=headers)
                 assert resp.status_code == 400, (
                     f"{restricted_path} should be rejected by TrustedHost, got {resp.status_code}"
                 )
@@ -331,6 +336,19 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
         ]
 
         with TestClient(app) as client:
+
+            def requests_counted(status: int) -> float:
+                # The registry is process-wide, so callers compare deltas.
+                return sum(
+                    float(line.rsplit(" ", 1)[1])
+                    for line in client.get("/api/metrics").text.splitlines()
+                    if line.startswith("roneira_http_requests_total{")
+                    and f'status="{status}"' in line
+                )
+
+            counted_400 = requests_counted(400)
+            counted_429 = requests_counted(429)
+
             # OPTIONS preflight should get correlation, security, and CORS headers
             # without consuming the rate-limit budget.
             preflight = client.options(
@@ -391,6 +409,9 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
                 limited.headers.get("Access-Control-Allow-Origin")
                 == "https://app.example.com"
             )
+
+            assert requests_counted(400) == counted_400 + 1
+            assert requests_counted(429) == counted_429 + 1
 
 
 class TestSingleWorkerAndDockerInfra:
