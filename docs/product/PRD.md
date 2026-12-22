@@ -3,7 +3,7 @@
 Roneira is a self-hosted app for asking questions of your own documents and checking the answers.
 This page says who it is for, what it must do, what it will not do, and how sure we are of each claim.
 
-- **Reviewed:** 2026-12-22, against commit `4b57a97` on `feat/v8-milestone1-2-stabilization`.
+- **Reviewed:** 2026-12-22, against commit `9871783` on `feat/v8-milestone1-2-stabilization`.
 - **Drafted by:** an AI agent, from the code, the GitHub issues and public sources. A second AI agent checked the claims
   against their sources. No person has reviewed it, and the owner has not accepted it yet.
 - **Ids:** GitHub issues cite the `FR-`, `NFR-`, `PRIN-`, `NONG-`, `POS-` and `FEAT-` ids. They are defined here.
@@ -89,17 +89,17 @@ codebase that shows its sources and says when part of it is not working. Whether
 
 ## 5. Requirements
 
-Status comes from reading the code at `4b57a97`. "In code" means the behaviour is implemented and has an automated test,
+Status comes from reading the code at `9871783`. "In code" means the behaviour is implemented and has an automated test,
 unless the row says otherwise. [Project status](PROJECT-STATUS.md) records the last test run. The work is not on `main` yet, so the issues are still open.
 
 | Id | Requirement | How it is checked | Status | Issues |
 |---|---|---|---|---|
 | **FR-001** | A clean single-node install starts from the documented settings and reports its health | `test_config.py`, `test_startup_middleware_fk.py`; a manual Docker start on a clean machine | In code. The clean-machine start is not recorded | [#58], [#59], [#60], [#70], [#71], [#72] |
-| **FR-002** | Users can page through their documents, filter by status, open one, and delete it after confirming | `test_document_workflow.py` for delete; manual check of the page with more than 10 files | Mostly. No filter by file name (question 4), and no automated test of the page itself | [#85] |
+| **FR-002** | Users can page through their documents, filter by status, open one, and delete it after confirming | `test_document_workflow.py` for delete; manual check of the page with more than 10 files | Mostly. No filter by file name (question 4), and no automated test of the page itself, only of its paging logic | [#85] |
 | **FR-003** | The upload page accepts what the server accepts, explains each failure, and allows a retry | `upload-helpers.test.mjs`, `test_text_extraction.py`, `test_upload_validation.py` | In code. Oversized images are refused when read, not at upload | [#62], [#76], [#86] |
 | **FR-004** | Every chat control changes the request. Regenerating an answer drops the later turns, after asking. A question that is still being answered can't mix with the next one | `chat-helpers.test.mjs`, `test_rag_grounding.py`; manual check of the prompt | In code | [#61], [#63] |
 | **FR-005** | Search limits results to the owner and chosen documents before it picks the top matches. Without an embedding model, a passage that shares a meaningful word with the question can still be found | `test_rag_pipeline_m2.py`, `test_document_workflow.py` | In code | [#64], [#96] |
-| **FR-006** | Deleting a document, or failing to process it, leaves no text chunks or vectors behind. A delete that can't finish says so, and a failed re-index keeps the previous index | `test_document_workflow.py`, `test_rag_pipeline_m2.py`, `test_startup_middleware_fk.py` | In code | [#65], [#78] |
+| **FR-006** | Deleting a document, or failing to process it, leaves no text chunks or vectors behind. A delete that can't finish says so, and a failed re-index keeps the previous index | `test_document_workflow.py`, `test_rag_pipeline_m2.py`, `test_startup_middleware_fk.py` | Mostly. Chroma's file keeps recently deleted text for a while; [Security](../SECURITY.md) says how to erase it | [#65], [#78], [#97] |
 | **FR-007** | The browser waits longer than the default model timeout, and shows the server's reason for an error | `errors.test.mjs` | Mostly. Chat waits a fixed 300 s, the same as nginx. That does not follow `OLLAMA_TIMEOUT` (120 s by default) and has no automated test | [#83] |
 | **FR-008** | Compare and export make no language-model call; an export can contain a summary a model wrote earlier. Page citations match the source. The upload API accepts no option it ignores | `test_document_comparison.py`, `test_document_export.py`, `test_rag_pipeline_m2.py` | In code | [#74], [#80], [#87] |
 | **FR-009** | Chat survives moving between pages, and the UI says that server memory clears on restart | `chat-helpers.test.mjs`; manual page change and server restart, done on 2026-12-22 | In code. The display has no automated test | [#87] |
@@ -137,7 +137,7 @@ These are the GitHub milestones. There are no dates.
   clean-machine start. Still to build: models included in the Docker image ([#49]).
 - **Now: [M2](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/2),
   "Users can upload, inspect, search, chat, and delete documents accurately".** Review and merge. Still open: a possible file-name
-  filter in [#85] (question 4), and [#75].
+  filter in [#85] (question 4), [#75], and the text Chroma keeps after a delete ([#97]).
 - **Next: [M3](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/3),
   "Operators and maintainers have accurate observability, clean research tools, and CI hygiene".** Dashboard panels that
   match recorded metrics ([#88]), research tool fixes ([#89], partly in open [PR #94]), quieter development logs ([#51]),
@@ -150,10 +150,10 @@ The project collects no usage data, so each measure is something a person can ru
 
 | Measure | How to check it | Today |
 |---|---|---|
-| A new user gets a cited search result by following the README only | Clean machine, one pass each for local Python and Docker. Note every step that fails | Not recorded |
+| A new user gets a cited search result by following the README only | Clean machine, one pass each for local Python and Docker. Note every step that fails | Not on a clean machine. An AI agent following only the docs got there on 2026-12-22 with dependencies already installed; the doc errors it hit are fixed |
 | Each cited page contains the cited passage | Ask the sample questions, open every citation, count the misses | Not recorded |
 | The app says when the model is down | Stop Ollama during a session. Health shows degraded and no answer is marked grounded | Covered by tests; no manual run recorded |
-| Retrieval does not get worse | Rerun `scripts/eval_retrieval.py` before and after a ranking change | Last reported in PR #41 |
+| Retrieval does not get worse | Rerun `scripts/eval_retrieval.py` before and after a ranking change | With an embedding model: last reported in PR #41. Without one, on 2026-12-22: the right document came first for 69% of 13 questions |
 | Every "in code" row in section 5 passes its tests | A green CI run on the merged commit | Not merged |
 | People outside the project use it | Count issues from outside accounts that describe real use | None |
 
@@ -207,4 +207,5 @@ The project collects no usage data, so each measure is something a person can ru
 [#93]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/93
 [#95]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/95
 [#96]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/96
+[#97]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/97
 [PR #94]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/94
