@@ -500,6 +500,25 @@ class VectorStoreService:
             return clauses[0]
         return {"$and": clauses}
 
+    def _compare_all(
+        self, query: List[float], n_results: int, where: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Answer like ``collection.query``, by scoring every matching chunk."""
+        fields = ["documents", "metadatas", "embeddings"]
+        found = self._collection.get(where=where, include=fields)
+        if not found["ids"]:
+            return {"ids": [[]]}
+        vectors = np.asarray(found["embeddings"])
+        scores = vectors @ np.asarray(query)
+        scores /= norm(vectors, axis=1) * norm(query) + 1e-10
+        best = np.argsort(-scores)[:n_results]
+        return {
+            "ids": [[found["ids"][i] for i in best]],
+            "distances": [[1 - float(scores[i]) for i in best]],
+            "documents": [[found["documents"][i] for i in best]],
+            "metadatas": [[found["metadatas"][i] for i in best]],
+        }
+
     async def _query_chromadb_batch(
         self,
         query_embedding: List[float],
@@ -518,6 +537,14 @@ class VectorStoreService:
                 include=["documents", "metadatas", "distances"],
             ),
         )
+        if len(results["ids"][0]) < n_results:
+            # Chroma's index can fail to reach a chunk that is unlike the many
+            # around it. A short page means a small scope or such a miss.
+            # ponytail: a full page can hide a miss too; that needs exact search
+            # throughout, about 0.5 s for 5,000 chunks.
+            results = await loop.run_in_executor(
+                None, self._compare_all, query_embedding, n_results, where_clause
+            )
 
         search_results: List[SearchResult] = []
         if results["ids"] and results["ids"][0]:

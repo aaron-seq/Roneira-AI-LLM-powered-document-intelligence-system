@@ -225,6 +225,56 @@ class TestRetrievalScopingAndTelemetryM2:
         await service.cleanup()
 
     @pytest.mark.asyncio
+    async def test_a_chunk_the_index_cannot_reach_is_still_found(self, tmp_path):
+        """Chroma's index skips some chunks when many near-copies surround them."""
+        from backend.services.vector_store_service import (
+            RetrievalScope,
+            VectorDocument,
+            VectorStoreService,
+        )
+
+        store = VectorStoreService(
+            collection_name="unreachable_m2", persist_directory=str(tmp_path / "vec")
+        )
+        await store.initialize()
+        await store.add_documents(
+            [
+                VectorDocument(
+                    chunk_id=name,
+                    document_id="mine" if owner == "me" else "theirs",
+                    content=name,
+                    embedding=vector,
+                    metadata={"owner_id": owner},
+                )
+                for name, owner, vector in [
+                    ("near", "me", [1.0, 0.1, 0.0]),
+                    ("far", "me", [0.0, 1.0, 0.0]),
+                    ("foreign", "other", [1.0, 0.0, 0.0]),
+                ]
+            ]
+        )
+        mine = RetrievalScope(owner_id="me", document_ids=["mine"])
+        expected = await store.search([1.0, 0.0, 0.0], top_k=3, scope=mine)
+
+        real = store._collection
+        store._collection = SimpleNamespace(
+            count=real.count,
+            get=real.get,
+            query=lambda **_: {
+                key: [[]] for key in ("ids", "distances", "metadatas", "documents")
+            },
+        )
+        found = await store.search([1.0, 0.0, 0.0], top_k=3, scope=mine)
+        nobody = RetrievalScope(owner_id="me", document_ids=["missing"])
+
+        assert [r.chunk_id for r in found] == ["near", "far"]
+        assert [r.score for r in found] == pytest.approx(
+            [r.score for r in expected], abs=1e-4
+        )
+        assert found[0].metadata == expected[0].metadata
+        assert await store.search([1.0, 0.0, 0.0], top_k=3, scope=nobody) == []
+
+    @pytest.mark.asyncio
     async def test_in_memory_and_chroma_legacy_ownerless_rules(self, tmp_path):
         from backend.services.vector_store_service import (
             InMemoryVectorStore,
