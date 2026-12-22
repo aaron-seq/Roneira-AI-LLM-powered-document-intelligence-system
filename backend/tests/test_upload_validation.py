@@ -112,6 +112,9 @@ class TestContentDetection:
     def test_matching_content_and_extension_is_accepted(self):
         verify_content_matches_extension("application/pdf", ".pdf")
 
+    def test_libmagic_csv_type_is_accepted(self):
+        verify_content_matches_extension("application/csv", ".csv")
+
     def test_binary_content_in_a_txt_file_is_rejected(self):
         with pytest.raises(FileValidationError, match="contents are binary"):
             verify_content_matches_extension("application/octet-stream", ".txt")

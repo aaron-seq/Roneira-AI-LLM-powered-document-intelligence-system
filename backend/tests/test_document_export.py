@@ -112,6 +112,27 @@ class TestComparisonExport:
         assert "~~Payment terms are net 30 days.~~" in markdown
         assert "- Payment terms are net 45 days." in markdown
 
+    @pytest.mark.parametrize(
+        ("left", "right", "label"),
+        [
+            (1, 1, " \u2014 page 1"),
+            (1, 3, " \u2014 left p. 1, right p. 3"),
+            (2, None, " \u2014 left p. 2"),
+            (None, 4, " \u2014 right p. 4"),
+            (None, None, ""),
+        ],
+    )
+    def test_the_heading_names_the_page_on_each_side(self, left, right, label):
+        """Same wording as formatComparisonPageLabel in the UI."""
+        change = {
+            **self.COMPARISON["changes"][0],
+            "left_page": left,
+            "right_page": right,
+        }
+        markdown = render_comparison_markdown({**self.COMPARISON, "changes": [change]})
+
+        assert f"## Changed{label}\n" in markdown
+
     def test_says_the_result_is_not_generated(self):
         assert "nothing here is generated" in render_comparison_markdown(self.COMPARISON)
 

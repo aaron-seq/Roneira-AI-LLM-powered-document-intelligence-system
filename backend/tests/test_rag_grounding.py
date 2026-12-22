@@ -346,6 +346,54 @@ class TestChatGrounding:
         assert "internal-host" not in message
         assert "11434" not in message
 
+    @staticmethod
+    def _chat_service():
+        """Real memory and prompts around a recording retriever and model."""
+        from unittest.mock import AsyncMock
+
+        from backend.services.chat_service import ChatService
+
+        service = ChatService(
+            retrieval_service=SimpleNamespace(
+                embeddings_are_real=True,
+                retrieve=AsyncMock(
+                    return_value=SimpleNamespace(results=[], combined_context="")
+                ),
+            ),
+            llm_service=SimpleNamespace(
+                settings=SimpleNamespace(ollama_model="llama3.2:3b"),
+                generate_chat_response=AsyncMock(return_value="First answer."),
+            ),
+        )
+        service.is_initialized = True
+        return service
+
+    @pytest.mark.asyncio
+    async def test_retrieval_follows_use_rag_and_rag_top_k(self):
+        """#61: the switch skips retrieval, and the count reaches it."""
+        service = self._chat_service()
+
+        await service.chat("hello", use_rag=False)
+        service.retrieval.retrieve.assert_not_called()
+
+        await service.chat("hello", use_rag=True, rag_top_k=7)
+        assert service.retrieval.retrieve.await_args.kwargs["top_k"] == 7
+
+    @pytest.mark.asyncio
+    async def test_regenerating_the_first_answer_forgets_the_old_one(self):
+        """#63: truncating to 0 must reach the prompt, not only the history."""
+        service = self._chat_service()
+        await service.chat("Old question?", session_id="s", use_rag=False)
+
+        await service.chat(
+            "New question?", session_id="s", use_rag=False, truncate_history_to=0
+        )
+
+        prompt = service.llm.generate_chat_response.await_args.args[0]
+        assert "New question?" in prompt
+        assert "Old question?" not in prompt
+        assert "First answer." not in prompt
+
     def test_responses_declare_the_embedding_backend(self, client, admin_headers):
         response = client.post(
             "/api/chat", headers=admin_headers, json={"message": "hello"}

@@ -13,10 +13,6 @@ and not installable with pip. When that binary is missing, OCR reports itself
 unavailable and the caller degrades visibly — the same contract the embedding
 and LLM services follow.
 
-``backend/services/free_ocr_service.py`` covers similar ground but imports
-opencv, PyMuPDF and EasyOCR at module scope, none of which are dependencies of
-this project. It stays unwired; see docs/ARCHITECTURE.md.
-
 This lives in ``common`` rather than ``services`` on purpose: it is a detail of
 text extraction, used only by ``common/helpers.py``. Importing it from
 ``backend.services`` would load that package's ``__init__``, which imports
@@ -51,6 +47,12 @@ except ImportError:  # pragma: no cover - optional dependency
 
 logger = logging.getLogger(__name__)
 
+#: Largest image accepted for OCR. An A3 page at 600 DPI is 70 million pixels.
+MAX_IMAGE_PIXELS = 90_000_000
+if Image is not None:
+    # Pillow only warns at its limit; it refuses the image above twice that.
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS // 2
+
 #: A page with fewer than this many non-whitespace characters is treated as
 #: having no usable text layer, and is a candidate for OCR. Scanned pages
 #: routinely yield a handful of stray characters rather than a clean zero.
@@ -70,7 +72,8 @@ def _probe_tesseract(configured: str) -> Tuple[bool, str]:
     """Probe the tesseract binary for ``configured`` path (or PATH when empty)."""
     if configured:
         if not os.path.isfile(configured):
-            return False, f"TESSERACT_PATH points at nothing: {configured}"
+            logger.warning("TESSERACT_PATH points at nothing: %s", configured)
+            return False, "TESSERACT_PATH does not point at a file on the server."
         pytesseract.pytesseract.tesseract_cmd = configured
 
     try:
@@ -190,6 +193,14 @@ async def ocr_image_file(file_path: str) -> Optional[str]:
 
     try:
         return await asyncio.to_thread(_run)
+    except Image.DecompressionBombError as exc:
+        # Imported here because helpers imports this module.
+        from backend.common.helpers import TextExtractionError
+
+        raise TextExtractionError(
+            "This image is too large to read. The limit is "
+            f"{MAX_IMAGE_PIXELS // 1_000_000} megapixels."
+        ) from exc
     except Exception as exc:
         logger.warning("OCR failed for image %s: %s", file_path, exc)
         return None

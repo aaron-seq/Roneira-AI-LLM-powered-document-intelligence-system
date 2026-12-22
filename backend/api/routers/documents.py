@@ -7,6 +7,7 @@ document uploaded by anyone.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any, Dict, Optional
@@ -219,8 +220,10 @@ async def compare(
             )
         documents[side] = document
 
-    result = compare_documents(
-        documents["left"].extracted_text, documents["right"].extracted_text
+    result = await asyncio.to_thread(
+        compare_documents,
+        documents["left"].extracted_text,
+        documents["right"].extracted_text,
     )
     result["left_filename"] = documents["left"].filename
     result["right_filename"] = documents["right"].filename

@@ -415,8 +415,7 @@ Stated plainly so nobody discovers them the hard way:
   as empty. Accuracy is whatever tesseract gives on the page as scanned; there
   is no deskewing or denoising pass.
 - **Tables are partially handled.** `.docx` table cells are extracted; PDF
-  tables are flattened into text. `extract_tables` is accepted as an upload
-  option and currently ignored.
+  tables are flattened into text.
 - **Single-node vector store.** ChromaDB persists to local disk. More than one
   worker means more than one process writing the same directory; run one
   worker, or move to a shared vector service.
@@ -425,8 +424,8 @@ Stated plainly so nobody discovers them the hard way:
 - **Rate limiting is per process** (see above).
 - **The user store is a dictionary.** Two built-in accounts, no registration,
   no password reset. See [SECURITY.md](SECURITY.md).
-- **Streaming is simulated.** `stream_chat` chunks a completed answer rather
-  than streaming from the model.
+- **Chat answers are not streamed.** `POST /api/chat` returns the completed
+  answer in one response.
 - **No background job queue.** Processing runs in a FastAPI background task, so
   a restart mid-document leaves it stuck in `processing`.
 

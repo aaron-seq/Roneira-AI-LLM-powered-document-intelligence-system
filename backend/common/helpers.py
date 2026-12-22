@@ -105,7 +105,8 @@ class TextExtractionError(Exception):
     """Raised when a document's text cannot be extracted.
 
     The message is written for the person who uploaded the file and is
-    surfaced verbatim on the document record.
+    surfaced verbatim on the document record, so it must not quote a library's
+    exception: those name server paths. Chain it with ``from`` for the log.
     """
 
 
@@ -164,15 +165,16 @@ async def extract_text_from_file(file_path: str) -> Tuple[str, Dict[str, Any]]:
 
 async def _extract_from_text(file_path: str) -> Tuple[str, Dict[str, Any]]:
     """Read a plain-text file, tolerating imperfect encodings."""
-    try:
-        async with aiofiles.open(file_path, encoding="utf-8") as handle:
-            text = await handle.read()
-    except UnicodeDecodeError:
-        # Latin-1 maps every byte, so this always succeeds; better a few odd
-        # characters than rejecting a document over one bad byte.
-        logger.info("Falling back to latin-1 for %s", file_path)
-        async with aiofiles.open(file_path, encoding="latin-1") as handle:
-            text = await handle.read()
+    # Latin-1 maps every byte, so the last attempt always succeeds; better a few
+    # odd characters than rejecting a document over one bad byte. cp1252 goes
+    # first because latin-1 turns its curly quotes into control characters.
+    for encoding in ("utf-8", "cp1252", "latin-1"):
+        try:
+            async with aiofiles.open(file_path, encoding=encoding) as handle:
+                text = await handle.read()
+            break
+        except UnicodeDecodeError:
+            logger.info("%s is not valid %s", file_path, encoding)
 
     return text, {"pages": 1, "word_count": len(text.split())}
 
@@ -190,7 +192,8 @@ def _extract_pdf_sync(
             page_count = len(pdf.pages)
             for page_number, page in enumerate(pdf.pages, start=1):
                 try:
-                    pages[page_number] = page.extract_text() or ""
+                    # Cleaned here so a page holding only markup counts as empty.
+                    pages[page_number] = _normalise_whitespace(page.extract_text() or "")
                 except Exception as exc:
                     # One unreadable page should not lose the other 99.
                     logger.warning(
@@ -204,8 +207,7 @@ def _extract_pdf_sync(
         raise
     except Exception as exc:
         raise TextExtractionError(
-            f"This PDF could not be opened: {exc}. It may be corrupt or "
-            "password-protected."
+            "This PDF could not be opened. It may be corrupt or password-protected."
         ) from exc
 
     return pages, page_count, failed_pages
@@ -320,13 +322,11 @@ def _validate_docx_archive(file_path: str) -> None:
         raise
     except zipfile.BadZipFile as exc:
         raise TextExtractionError(
-            f"This Word document could not be opened: {exc}. Note that the "
+            "This Word document could not be opened. Note that the "
             "legacy .doc format is not supported — save it as .docx."
         ) from exc
     except OSError as exc:
-        raise TextExtractionError(
-            f"This Word document could not be opened: {exc}."
-        ) from exc
+        raise TextExtractionError("This Word document could not be opened.") from exc
 
 
 def _extract_docx_sync(file_path: str) -> Tuple[str, Dict[str, Any]]:
@@ -337,7 +337,7 @@ def _extract_docx_sync(file_path: str) -> Tuple[str, Dict[str, Any]]:
         document = DocxDocument(file_path)
     except Exception as exc:
         raise TextExtractionError(
-            f"This Word document could not be opened: {exc}. Note that the "
+            "This Word document could not be opened. Note that the "
             "legacy .doc format is not supported — save it as .docx."
         ) from exc
 

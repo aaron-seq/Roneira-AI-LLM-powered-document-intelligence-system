@@ -263,6 +263,7 @@ class RetrievalService:
         self.vector_store.embedding_dimension = self.embedding_service.dimension
         self.vector_store.embedding_model = self.embedding_service.model_name
         self.vector_store.embedding_backend = self.embedding_service.backend
+        await self.vector_store.warn_on_backend_mismatch()
 
         if not self.embedding_service.is_real:
             logger.warning(
@@ -330,6 +331,10 @@ class RetrievalService:
 
         try:
             base_metadata = _flatten_metadata(metadata)
+            # Every other system key is always overwritten below. These two are
+            # set only when known, so a caller's value would otherwise survive.
+            for key in ("page_number", "owner_id"):
+                base_metadata.pop(key, None)
             pages = iter_pages(content)
             pending_chunks: List[Dict[str, Any]] = []
             search_cursor = 0
@@ -441,13 +446,14 @@ class RetrievalService:
                 chunk_records=chunk_records,
             )
 
-        except Exception as exc:
+        except Exception:
             logger.exception("Failed to index document %s", document_id)
             return IndexingResult(
                 document_id=document_id,
                 chunks_indexed=0,
                 success=False,
-                error=str(exc),
+                # Returned to API callers; the exception itself is logged above.
+                error="The document could not be indexed.",
                 embeddings_are_real=self.embeddings_are_real,
             )
 

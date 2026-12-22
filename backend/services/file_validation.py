@@ -34,7 +34,7 @@ SUPPORTED_TYPES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     ),
     ".txt": ("Plain text", ("text/plain",)),
     ".md": ("Markdown", ("text/plain", "text/markdown")),
-    ".csv": ("CSV", ("text/plain", "text/csv")),
+    ".csv": ("CSV", ("text/plain", "text/csv", "application/csv")),
     ".png": ("PNG image", ("image/png",)),
     ".jpg": ("JPEG image", ("image/jpeg",)),
     ".jpeg": ("JPEG image", ("image/jpeg",)),
