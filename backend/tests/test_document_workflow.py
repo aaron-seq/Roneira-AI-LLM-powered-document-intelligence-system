@@ -371,7 +371,7 @@ class TestMidFlightDeletion:
 
     @pytest.mark.asyncio
     async def test_delete_mid_flight_aborts_processing_and_leaves_no_vectors_or_chunks(
-        self, app, tmp_path, monkeypatch
+        self, client, app, tmp_path, monkeypatch
     ):
         import asyncio
         import os
@@ -528,15 +528,70 @@ class TestMidFlightDeletion:
         assert "delete it again" in document.error
 
     @pytest.mark.asyncio
-    async def test_delete_while_indexing_leaves_no_vectors(
-        self, client, app, tmp_path, monkeypatch
+    @pytest.mark.parametrize("when", ["indexing", "saving", "finished"])
+    async def test_a_half_finished_delete_never_leaves_a_completed_document(
+        self, client, app, tmp_path, monkeypatch, when
     ):
-        """The vectors are written after the delete, so indexing must undo them."""
+        """Its vectors are gone, so search could not find what the list shows."""
+        processor = app.state.container.document_processor
+        repository = processor.repository
+        doc_id = f"doc-half-deleted-{when}"
+        source = tmp_path / f"{doc_id}.txt"
+        source.write_text("Clause whose row outlives its vectors.")
+        await repository.create(
+            document_id=doc_id,
+            owner_id="half_delete_owner",
+            filename="clause.txt",
+            size_bytes=38,
+            checksum="abc123",
+            storage_path=str(source),
+        )
+
+        async def locked(*_args, **_kwargs):
+            raise RuntimeError("database is locked")
+
+        async def delete_and_fail():
+            with pytest.raises(RuntimeError, match="database is locked"):
+                await processor.delete_document(doc_id, "half_delete_owner")
+
+        monkeypatch.setattr(repository, "delete", locked)
+        target, name = {
+            "indexing": (processor.retrieval_service, "index_document"),
+            "saving": (repository, "sync_chunks"),
+            "finished": (processor, "process_document"),
+        }[when]
+        real = getattr(target, name)
+
+        async def then_delete(*args, **kwargs):
+            result = await real(*args, **kwargs)
+            await delete_and_fail()
+            return result
+
+        monkeypatch.setattr(target, name, then_delete)
+        await processor.process_document(
+            document_id=doc_id,
+            owner_id="half_delete_owner",
+            file_path=str(source),
+            options={"enhance_with_ai": False},
+            filename="clause.txt",
+        )
+
+        document = await repository.get(doc_id)
+        assert document.status.value == "failed"
+        assert "delete it again" in document.error
+        assert doc_id not in processor._deleted_ids
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("step", ["enriching", "indexing", "saving"])
+    async def test_deleting_during_any_later_step_leaves_nothing(
+        self, client, app, tmp_path, monkeypatch, step
+    ):
+        """The step finishes after the delete, so what it writes must be undone."""
         from backend.services.vector_store_service import RetrievalScope
 
         processor = app.state.container.document_processor
         embedder = processor.retrieval_service.embedding_service
-        doc_id = "doc-delete-during-index"
+        doc_id = f"doc-delete-while-{step}"
         source = tmp_path / "racing.txt"
         source.write_text("Transient document deleted while indexing.")
         await processor.repository.create(
@@ -548,14 +603,19 @@ class TestMidFlightDeletion:
             storage_path=str(source),
         )
 
-        real_embed = embedder.embed_texts
+        target, name = {
+            "enriching": (processor, "_enrich"),
+            "indexing": (embedder, "embed_texts"),
+            "saving": (processor.repository, "sync_chunks"),
+        }[step]
+        real = getattr(target, name)
         deleted = []
 
-        async def delete_then_embed(texts):
+        async def delete_first(*args, **kwargs):
             deleted.append(await processor.delete_document(doc_id, "racing_owner"))
-            return await real_embed(texts)
+            return await real(*args, **kwargs)
 
-        monkeypatch.setattr(embedder, "embed_texts", delete_then_embed)
+        monkeypatch.setattr(target, name, delete_first)
         await processor.process_document(
             document_id=doc_id,
             owner_id="racing_owner",
@@ -565,6 +625,10 @@ class TestMidFlightDeletion:
         )
 
         assert deleted == [True]
+        assert await processor.repository.get(doc_id) is None
+        assert await processor.repository.get_chunks(doc_id) == []
+        assert not source.exists()
+        assert await processor.delete_document(doc_id, "racing_owner") is False
         query = (await embedder.embed_text("Transient document")).embedding
         assert (
             await processor.retrieval_service.vector_store.search(

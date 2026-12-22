@@ -40,7 +40,8 @@ trust.
 - Every document and chat endpoint requires a valid bearer token. Public
   endpoints are exactly: `/api/`, `/api/health`, `/api/health/live`,
   `/api/health/ready`, `/api/metrics`, `/api/documents/formats/supported`, and
-  the token endpoint itself.
+  the token endpoint itself. Outside production, so are the API docs:
+  `/api/docs`, `/api/redoc` and `/api/openapi.json`.
 - JWTs are signed with a pinned algorithm. Pinning is what stops a forged
   token that claims `alg: none`.
 - Tokens are typed (`type: access`) and checked, so a future refresh token
@@ -143,6 +144,10 @@ Be clear-eyed about these:
   this is not a network-isolation guarantee.
 - **Deletion:** `DELETE /api/documents/{id}` removes the database row, the
   chunk rows, the vectors, and the stored file. It is not a soft delete.
+  Fragments of deleted text can stay in unused space inside
+  `chroma_db/chroma.sqlite3` until new data overwrites them. To clear them at
+  once, stop the server and run `chroma vacuum --path ./chroma_db`. Backups and
+  logs are not touched.
 - **Retention:** `SOURCE_RETENTION_DAYS` bounds how long originals live;
   `DocumentProcessorService.purge_expired_sources()` performs the sweep.
   Note that this is not yet on a scheduler — call it from a cron job.

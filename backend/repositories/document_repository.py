@@ -65,11 +65,20 @@ class DocumentRepository:
 
     # ------------------------------------------------------------------ read
     async def get(
-        self, document_id: str, owner_id: Optional[str] = None
+        self,
+        document_id: str,
+        owner_id: Optional[str] = None,
+        *,
+        with_text: bool = True,
     ) -> Optional[Document]:
-        """Fetch one document, scoped to ``owner_id`` when supplied."""
+        """Fetch one document, scoped to ``owner_id`` when supplied.
+
+        ``with_text=False`` skips ``extracted_text``, which can be megabytes.
+        """
         async with self._db.get_session() as session:
             stmt = select(Document).where(Document.id == document_id)
+            if not with_text:
+                stmt = stmt.options(defer(Document.extracted_text, raiseload=True))
             if owner_id is not None:
                 stmt = stmt.where(Document.owner_id == owner_id)
             return (await session.execute(stmt)).scalar_one_or_none()

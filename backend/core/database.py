@@ -130,6 +130,8 @@ class DatabaseManager:
                     cursor = dbapi_connection.cursor()
                     try:
                         cursor.execute("PRAGMA foreign_keys=ON")
+                        # Overwrite deleted text instead of leaving it in the file.
+                        cursor.execute("PRAGMA secure_delete=ON")
                     finally:
                         cursor.close()
 

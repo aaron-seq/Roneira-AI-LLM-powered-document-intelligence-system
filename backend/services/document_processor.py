@@ -162,7 +162,7 @@ class DocumentProcessorService:
         """True if the document was deleted before or during processing."""
         if document_id in self._deleted_ids:
             return True
-        return (await self.repository.get(document_id)) is None
+        return (await self.repository.get(document_id, with_text=False)) is None
 
     async def _cleanup_aborted(
         self, document_id: str, file_path: str, *, cleanup_vectors: bool = False
@@ -184,10 +184,6 @@ class DocumentProcessorService:
             "Aborted document processing after deletion",
             document_id=document_id,
         )
-        if document_id not in self._deleted_ids:
-            # Either the row is gone, and this does nothing, or the delete failed
-            # and its document would otherwise stay in progress for good.
-            await self.repository.mark_failed(document_id, DELETE_UNFINISHED)
 
     # ------------------------------------------------------------ processing
     @with_correlation_id
@@ -329,7 +325,11 @@ class DocumentProcessorService:
             self._record_metrics("error", file_extension, time.perf_counter() - started)
         finally:
             self._in_flight.discard(document_id)
-            self._deleted_ids.discard(document_id)
+            if document_id in self._deleted_ids:
+                self._deleted_ids.discard(document_id)
+                # Does nothing once the row is gone. If the delete failed, the
+                # document would otherwise look unfinished, or complete, for good.
+                await self.repository.mark_failed(document_id, DELETE_UNFINISHED)
 
     async def _enrich(
         self,
@@ -501,7 +501,8 @@ class DocumentProcessorService:
                     )
                 )
             await self.retrieval_service.delete_document(document_id)
-            if restored:
+            # Deleted while it was being re-indexed: its text must not come back.
+            if restored and await self.repository.get(document_id):
                 await self.retrieval_service.vector_store.add_documents(restored)
         except Exception as exc:
             logger.warning(
@@ -550,7 +551,7 @@ class DocumentProcessorService:
         """Send the current document state to a progress callback."""
         if callback is None:
             return
-        document = await self.repository.get(document_id)
+        document = await self.repository.get(document_id, with_text=False)
         if document is None:
             return
         try:
@@ -628,7 +629,9 @@ class DocumentProcessorService:
         self, document_id: str, owner_id: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """Return the current status of a document, or None if not visible."""
-        document = await self.repository.get(document_id, owner_id=owner_id)
+        document = await self.repository.get(
+            document_id, owner_id=owner_id, with_text=False
+        )
         return document.to_status_dict() if document else None
 
     async def get_document(
@@ -667,7 +670,7 @@ class DocumentProcessorService:
             vectors_deleted = await self.retrieval_service.delete_document(document_id)
             if not vectors_deleted:
                 # Keep the row, or nobody could ask for these vectors to be
-                # removed again. A task that has not noticed carries on.
+                # removed again.
                 raise ProcessingError(
                     "The search index could not be updated, so the document was "
                     "not deleted. Please try again."
@@ -689,7 +692,7 @@ class DocumentProcessorService:
 
             return deleted
         except Exception:
-            self._deleted_ids.discard(document_id)
+            # A running task stops because of _deleted_ids and marks the row itself.
             if document_id not in self._in_flight:
                 kept = await self.repository.get(document_id)
                 if kept and (

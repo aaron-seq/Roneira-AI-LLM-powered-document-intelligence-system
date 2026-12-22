@@ -88,6 +88,27 @@ class TestSessionTruncationM2:
         assert "Edited second question" in contents
         client.delete(f"/api/memory/{session_id}", headers=headers)
 
+    def test_the_chat_settings_reach_retrieval(self, client, app, monkeypatch):
+        """#61: RAG off must skip retrieval, and the detail level sets top_k."""
+        headers = _mint_headers(app, "chat_settings_user")
+        retrieval = app.state.container.retrieval_service
+        real_retrieve, asked_for = retrieval.retrieve, []
+
+        async def spy(*args, **kwargs):
+            asked_for.append(kwargs["top_k"])
+            return await real_retrieve(*args, **kwargs)
+
+        monkeypatch.setattr(retrieval, "retrieve", spy)
+
+        def ask(**settings):
+            body = {"message": "Zephyr?", "session_id": "chat-settings", **settings}
+            assert client.post("/api/chat", headers=headers, json=body).status_code == 200
+
+        ask(use_rag=False, rag_top_k=7)
+        assert asked_for == []
+        ask(use_rag=True, rag_top_k=7)
+        assert asked_for == [7]
+
 
 class TestRetrievalScopingAndTelemetryM2:
     """#64 (GAP-BE-008) & #73: push-down RetrievalScope and Chroma telemetry opt-out."""
@@ -157,7 +178,11 @@ class TestRetrievalScopingAndTelemetryM2:
         await service.cleanup()
 
     @pytest.mark.asyncio
-    async def test_chromadb_scope_prevents_tenant_starvation(self, tmp_path):
+    @pytest.mark.parametrize("real_embeddings", [False, True])
+    @pytest.mark.parametrize("foreign_chunks", [6, 101])
+    async def test_chromadb_scope_prevents_tenant_starvation(
+        self, tmp_path, monkeypatch, foreign_chunks, real_embeddings
+    ):
         from backend.services.retrieval_service import RetrievalService
 
         service = RetrievalService(
@@ -167,16 +192,18 @@ class TestRetrievalScopingAndTelemetryM2:
         )
         await service.initialize()
 
-        # Tenant B holds over 100 better-matching chunks, more than any fixed
-        # over-fetch would step past.
+        # Tenant B holds better-matching chunks, in the larger case more than any
+        # fixed over-fetch would step past.
         foreign = await service.index_document(
             document_id="b-doc",
-            content="\n\n".join(["zephyr quarterly revenue alpha beta gamma"] * 101),
+            content="\n\n".join(
+                ["zephyr quarterly revenue alpha beta gamma"] * foreign_chunks
+            ),
             owner_id="tenant_b",
             chunk_size=45,
             chunk_overlap=0,
         )
-        assert foreign.chunks_indexed > 100
+        assert foreign.chunks_indexed == foreign_chunks
 
         # Tenant A indexes 1 matching document
         await service.index_document(
@@ -185,6 +212,8 @@ class TestRetrievalScopingAndTelemetryM2:
             owner_id="tenant_a",
         )
 
+        # A loaded model only changes the vectors; this selects its scoring path.
+        monkeypatch.setattr(type(service.embedding_service), "is_real", real_embeddings)
         ctx = await service.retrieve(
             query="zephyr quarterly revenue",
             top_k=3,
@@ -613,6 +642,64 @@ class TestChromaProvenanceAndBatchingM2:
         await service.cleanup()
 
     @pytest.mark.asyncio
+    async def test_deleted_text_does_not_stay_in_the_vector_database(self, tmp_path):
+        """Chroma's write queue keeps it until the index is saved."""
+        import sqlite3
+        from contextlib import closing
+
+        from backend.services.vector_store_service import (
+            VectorDocument,
+            VectorStoreService,
+        )
+
+        vs = VectorStoreService(
+            collection_name="residue",
+            persist_directory=str(tmp_path),
+            embedding_dimension=3,
+        )
+        await vs.initialize()
+        await vs.add_documents(
+            [
+                VectorDocument(
+                    chunk_id="new_0",
+                    document_id="new",
+                    content="New secret",
+                    embedding=[0.0, 1.0, 0.0],
+                    metadata={},
+                )
+            ]
+        )
+        assert await vs.delete_document("new") == 1
+        with closing(sqlite3.connect(tmp_path / "chroma.sqlite3")) as db:
+            queued = db.execute("SELECT CAST(metadata AS TEXT) FROM embeddings_queue")
+            assert not [text for (text,) in queued if text and "New secret" in text]
+        await vs.cleanup()
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_collection_is_not_swapped_for_an_empty_one(
+        self, tmp_path, monkeypatch
+    ):
+        """New uploads would then be lost at the next restart."""
+        import chromadb
+
+        from backend.services.vector_store_service import VectorStoreService
+
+        chromadb.PersistentClient(path=str(tmp_path)).create_collection("damaged")
+
+        def unreadable(*_args, **_kwargs):
+            raise RuntimeError("Error loading hnsw index")
+
+        monkeypatch.setattr(chromadb.Collection, "get", unreadable)
+        vs = VectorStoreService(
+            collection_name="damaged",
+            persist_directory=str(tmp_path),
+            embedding_dimension=3,
+        )
+        await vs.initialize()
+        assert (await vs.get_stats())["backend"] == "chromadb"
+        await vs.cleanup()
+
+    @pytest.mark.asyncio
     async def test_chromadb_add_and_delete_batch_at_max_500(self, tmp_path):
         from backend.services.vector_store_service import (
             VectorDocument,
@@ -916,6 +1003,32 @@ class TestReviewRemediationsM2:
         )
         assert any("Original alpha clause" in r.content for r in res.results)
         assert not any("omega" in r.content for r in res.results)
+
+        # If the old text can't be embedded either, what is stored stays put.
+        async def cannot_embed(_texts):
+            raise RuntimeError("Simulated embedding failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(retrieval.embedding_service, "embed_texts", cannot_embed)
+            await processor._compensate_reindex_vectors(
+                document_id="doc-reidx-fail",
+                owner_id="u-reidx",
+                prior_chunks=await repo.get_chunks("doc-reidx-fail"),
+                filename="orig.txt",
+            )
+        assert (await retrieval.vector_store.get_stats())["document_count"] == 1
+
+        # Deleted meanwhile: restoring would bring the text back with no owner row.
+        async def delete_then_fail(*_args, **_kwargs):
+            await repo.delete("doc-reidx-fail", owner_id="u-reidx")
+            raise RuntimeError("Simulated SQL reindex failure")
+
+        monkeypatch.setattr(repo, "sync_chunks", delete_then_fail)
+        with pytest.raises(RuntimeError, match="Simulated SQL reindex failure"):
+            await processor.reindex_document(
+                document_id="doc-reidx-fail", owner_id="u-reidx"
+            )
+        assert (await retrieval.vector_store.get_stats())["document_count"] == 0
         await retrieval.cleanup()
         await db.close()
 
