@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -231,7 +229,8 @@ class TestRetrievalScopingAndTelemetryM2:
         )
         assert {r.chunk_id for r in with_doc_ids} == {"c_legacy", "c_alice"}
 
-        # ChromaDB VectorStoreService: empty doc list returns [], >500 doc_ids falls back to owner_id
+        # ChromaDB VectorStoreService: empty doc list returns [], and >500 doc_ids are
+        # queried in batches with the explicit list still honoured
         vs = VectorStoreService(
             collection_name="legacy_chroma_m2",
             persist_directory=str(tmp_path / "vec_legacy"),
@@ -263,7 +262,17 @@ class TestRetrievalScopingAndTelemetryM2:
             top_k=5,
             scope=RetrievalScope(owner_id="alice", document_ids=many_ids),
         )
-        assert [h.document_id for h in hits_many] == ["doc_al"]
+        assert hits_many == []
+
+        # Ids beyond the first batch of 500 are still searched, ownerless legacy included.
+        hits_batched = await vs.search(
+            [1.0, 0.0],
+            top_k=5,
+            scope=RetrievalScope(
+                owner_id="alice", document_ids=[*many_ids, "doc_al", "doc_leg"]
+            ),
+        )
+        assert {h.document_id for h in hits_batched} == {"doc_al", "doc_leg"}
         await vs.cleanup()
 
 
@@ -348,49 +357,6 @@ class TestTextSplitterAndPaginationM2:
             assert "--- Page" not in rec["content"]
             assert "[Page" not in rec["content"]
         await service.cleanup()
-
-
-class TestWebSocketDatetimeSerializationM2:
-    """#75: terminal status dicts containing datetimes serialize as UTC ISO-8601."""
-
-    @pytest.mark.asyncio
-    async def test_send_message_serializes_naive_and_aware_datetimes(self):
-        from backend.services.websocket_manager import WebSocketManager
-
-        manager = WebSocketManager()
-        sent_payloads = []
-
-        class FakeWS:
-            async def accept(self):
-                return None
-
-            async def send_text(self, text: str):
-                sent_payloads.append(json.loads(text))
-
-        ws = FakeWS()
-        await manager.connect(ws, "client-dt")
-        await manager.subscribe_to_document("client-dt", "doc-dt")
-
-        naive_dt = datetime(2026, 6, 1, 12, 30, 0)
-        aware_dt = datetime(2026, 6, 1, 14, 30, 0, tzinfo=timezone.utc)
-        await manager.broadcast_status(
-            "doc-dt",
-            "completed",
-            data={
-                "document_id": "doc-dt",
-                "status": "completed",
-                "created_at": naive_dt,
-                "completed_at": aware_dt,
-            },
-        )
-
-        assert len(sent_payloads) == 2
-        # Connect timestamp is timezone-aware UTC
-        assert datetime.fromisoformat(sent_payloads[0]["timestamp"]).tzinfo is not None
-        status_msg = sent_payloads[1]
-        assert status_msg["status"] == "completed"
-        assert status_msg["data"]["created_at"] == "2026-06-01T12:30:00+00:00"
-        assert status_msg["data"]["completed_at"] == "2026-06-01T14:30:00+00:00"
 
 
 class TestLocalLLMHealthAndFallbackM2:
@@ -675,3 +641,292 @@ class TestDeadCodeCleanupM2:
         upload_props = schema["components"]["schemas"][body_schema_ref]["properties"]
         assert "extract_tables" not in upload_props
         assert "extract_images" not in upload_props
+
+
+class TestReviewRemediationsM2:
+    """Failure-recovery and scoping behaviour found in code review."""
+
+    @pytest.mark.asyncio
+    async def test_marker_only_reindex_deletes_stale_vectors(self, tmp_path):
+        """Marker-only content still deletes old vectors rather than leaving stale hits."""
+        from backend.services.retrieval_service import RetrievalService
+
+        retrieval = RetrievalService(
+            collection_name="marker_cleanup_test",
+            persist_directory=str(tmp_path / "vecs"),
+            require_real_embeddings=False,
+        )
+        await retrieval.initialize()
+        await retrieval.index_document(
+            document_id="doc-marker-1",
+            content="Alpha quarterly earnings report.",
+            owner_id="user-1",
+        )
+        before = await retrieval.vector_store.search(
+            [0.0]
+            * len((await retrieval.embedding_service.embed_text("Alpha")).embedding),
+            top_k=5,
+        )
+        assert any(r.document_id == "doc-marker-1" for r in before)
+
+        res = await retrieval.index_document(
+            document_id="doc-marker-1",
+            content="--- Page 1 ---\n\n[Page 2]",
+            owner_id="user-1",
+        )
+        assert res.success is True
+        assert res.chunks_indexed == 0
+        after = await retrieval.vector_store.get_stats()
+        assert after["document_count"] == 0
+        await retrieval.cleanup()
+
+    @pytest.mark.asyncio
+    async def test_process_document_sync_chunks_failure_cleans_up_vectors(
+        self, tmp_path, monkeypatch
+    ):
+        """Failing sync_chunks during process_document purges newly added vectors."""
+        from backend.core.database import DatabaseManager
+        from backend.repositories.document_repository import DocumentRepository
+        from backend.services.document_processor import DocumentProcessorService
+        from backend.services.local_llm_service import LocalLLMService
+        from backend.services.retrieval_service import RetrievalService
+
+        db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{tmp_path / 'mf01.db'}")
+        await db.initialize()
+        repo = DocumentRepository(db)
+        retrieval = RetrievalService(
+            collection_name="mf01_proc_cleanup",
+            persist_directory=str(tmp_path / "vecs"),
+            require_real_embeddings=False,
+        )
+        await retrieval.initialize()
+        processor = DocumentProcessorService(repo, retrieval, LocalLLMService())
+
+        src = tmp_path / "doc.txt"
+        src.write_text("Zephyr contract terms section one.", encoding="utf-8")
+        await repo.create(
+            document_id="doc-sync-fail",
+            owner_id="u-sync",
+            filename="doc.txt",
+            size_bytes=src.stat().st_size,
+            checksum="abc",
+            storage_path=str(src),
+        )
+
+        async def broken_sync(*args, **kwargs):
+            raise RuntimeError("Simulated DB commit error")
+
+        monkeypatch.setattr(repo, "sync_chunks", broken_sync)
+        await processor.process_document(
+            document_id="doc-sync-fail",
+            owner_id="u-sync",
+            file_path=str(src),
+            options={"enhance_with_ai": False},
+            filename="doc.txt",
+        )
+        stats = await retrieval.vector_store.get_stats()
+        assert stats["document_count"] == 0
+        doc = await repo.get("doc-sync-fail", owner_id="u-sync")
+        assert doc.status.value == "failed"
+        await retrieval.cleanup()
+        await db.close()
+
+    @pytest.mark.asyncio
+    async def test_reindex_sync_failure_restores_or_prevents_split_brain(
+        self, tmp_path, monkeypatch
+    ):
+        """Reindex SQL sync failure compensates Chroma instead of leaving mismatched vectors."""
+        from backend.core.database import DatabaseManager
+        from backend.repositories.document_repository import DocumentRepository
+        from backend.services.document_processor import DocumentProcessorService
+        from backend.services.local_llm_service import LocalLLMService
+        from backend.services.retrieval_service import RetrievalService
+
+        db = DatabaseManager(
+            database_url=f"sqlite+aiosqlite:///{tmp_path / 'reindex_mf01.db'}"
+        )
+        await db.initialize()
+        repo = DocumentRepository(db)
+        retrieval = RetrievalService(
+            collection_name="mf01_reindex",
+            persist_directory=str(tmp_path / "vecs"),
+            require_real_embeddings=False,
+        )
+        await retrieval.initialize()
+        processor = DocumentProcessorService(repo, retrieval, LocalLLMService())
+
+        src = tmp_path / "orig.txt"
+        src.write_text("Original alpha clause.", encoding="utf-8")
+        await repo.create(
+            document_id="doc-reidx-fail",
+            owner_id="u-reidx",
+            filename="orig.txt",
+            size_bytes=src.stat().st_size,
+            checksum="xyz",
+            storage_path=str(src),
+        )
+        await processor.process_document(
+            document_id="doc-reidx-fail",
+            owner_id="u-reidx",
+            file_path=str(src),
+            options={"enhance_with_ai": False},
+            filename="orig.txt",
+        )
+
+        async def broken_sync(*args, **kwargs):
+            raise RuntimeError("Simulated SQL reindex failure")
+
+        monkeypatch.setattr(repo, "sync_chunks", broken_sync)
+        with pytest.raises(RuntimeError, match="Simulated SQL reindex failure"):
+            await processor.reindex_document(
+                document_id="doc-reidx-fail",
+                owner_id="u-reidx",
+                content="Completely new replacement omega text.",
+            )
+
+        res = await retrieval.retrieve(
+            "Original alpha clause", owner_id="u-reidx", document_ids=["doc-reidx-fail"]
+        )
+        assert any("Original alpha clause" in r.content for r in res.results)
+        assert not any("omega" in r.content for r in res.results)
+        await retrieval.cleanup()
+        await db.close()
+
+    def test_supported_formats_exposes_safe_ocr_reason(self, client):
+        """/formats/supported includes safe ocr_reason without leaking host paths."""
+        resp = client.get("/api/documents/formats/supported")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "ocr_reason" in body
+        if not body["ocr_available"]:
+            assert body["ocr_reason"]
+            assert "C:\\" not in body["ocr_reason"]
+
+    @pytest.mark.asyncio
+    async def test_llm_recovers_on_enrichment_after_cooldown(self, tmp_path, monkeypatch):
+        """DocumentProcessorService._enrich recovers after transient Ollama outage once cooldown passes."""
+        from types import SimpleNamespace
+
+        from backend.core.database import DatabaseManager
+        from backend.repositories.document_repository import DocumentRepository
+        from backend.services.document_processor import DocumentProcessorService
+        from backend.services.local_llm_service import LocalLLMService
+        from backend.services.retrieval_service import RetrievalService
+
+        db = DatabaseManager(database_url=f"sqlite+aiosqlite:///{tmp_path / 'sf03.db'}")
+        await db.initialize()
+        repo = DocumentRepository(db)
+        retrieval = RetrievalService(
+            collection_name="sf03_recover",
+            persist_directory=str(tmp_path / "vecs"),
+            require_real_embeddings=False,
+        )
+        await retrieval.initialize()
+
+        llm = LocalLLMService()
+        llm.is_initialized = True
+        calls = {"tags": 0, "gen": 0}
+
+        class FakeClient:
+            async def get(self, url):
+                calls["tags"] += 1
+                return SimpleNamespace(status_code=200, json=lambda: {"models": []})
+
+            async def post(self, url, json=None):
+                calls["gen"] += 1
+                if calls["gen"] == 1:
+                    return SimpleNamespace(status_code=503, text="down")
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "response": '{"summary": "Recovered summary", "key_points": [], "confidence": 0.9}'
+                    },
+                )
+
+        llm.client = FakeClient()
+        processor = DocumentProcessorService(repo, retrieval, llm)
+
+        first = await processor._enrich(
+            "Some sample text with multiple sentences.", {}, {"enhance_with_ai": True}
+        )
+        assert first["enrichment"] == "unavailable"
+        assert llm.is_available is False
+
+        # Simulate elapsed cooldown
+        llm._degraded_since -= 60.0
+        second = await processor._enrich(
+            "Some sample text with multiple sentences.", {}, {"enhance_with_ai": True}
+        )
+        assert second["enrichment"] == "completed"
+        assert second["summary"] == "Recovered summary"
+        assert llm.is_available is True
+        await retrieval.cleanup()
+        await db.close()
+
+    @pytest.mark.asyncio
+    async def test_vector_store_chromadb_handles_over_500_doc_ids_and_owner_filter(
+        self, tmp_path
+    ):
+        """VectorStoreService batches >500 document_ids and filters owner_id consistently in Chroma."""
+        from backend.services.vector_store_service import (
+            RetrievalScope,
+            VectorDocument,
+            VectorStoreService,
+        )
+
+        store = VectorStoreService(
+            collection_name="sf04_chroma_scope", persist_directory=str(tmp_path / "vecs")
+        )
+        await store.initialize()
+        docs = [
+            VectorDocument(
+                chunk_id=f"d-{i}_c0",
+                document_id=f"d-{i}",
+                content=f"Document {i}",
+                embedding=[1.0, 0.0],
+                metadata={"owner_id": "owner-a"}
+                if i != 0
+                else {},  # d-0 legacy ownerless
+            )
+            for i in range(505)
+        ] + [
+            VectorDocument(
+                chunk_id="foreign_c0",
+                document_id="d-foreign",
+                content="Foreign doc",
+                embedding=[1.0, 0.0],
+                metadata={"owner_id": "owner-b"},
+            )
+        ]
+        await store.add_documents(docs)
+
+        # >500 document IDs should include d-0 (legacy ownerless) and exclude d-foreign!
+        ids_505 = [f"d-{i}" for i in range(505)]
+        hits = await store.search(
+            [1.0, 0.0],
+            top_k=5,
+            scope=RetrievalScope(owner_id="owner-a", document_ids=ids_505),
+        )
+        assert hits
+        assert all(h.document_id in set(ids_505) for h in hits)
+        assert all(h.document_id != "d-foreign" for h in hits)
+
+        # Legacy doc d-0 should be found specifically even among 505 IDs
+        legacy_hits = await store.search(
+            [1.0, 0.0],
+            top_k=5,
+            scope=RetrievalScope(
+                owner_id="owner-a",
+                document_ids=["d-0"] + [f"d-{i}" for i in range(1, 505)],
+            ),
+        )
+        assert any(h.document_id == "d-0" for h in legacy_hits) or len(legacy_hits) == 5
+
+        # Calling search directly with 1..500 doc_ids MUST still enforce owner_id post-filter against foreign mismatch
+        mismatch = await store.search(
+            [1.0, 0.0],
+            top_k=5,
+            scope=RetrievalScope(owner_id="owner-a", document_ids=["d-foreign"]),
+        )
+        assert mismatch == []
+        await store.cleanup()

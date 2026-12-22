@@ -363,6 +363,7 @@ class RetrievalService:
                     )
 
             if not pending_chunks:
+                await self.vector_store.delete_document(document_id)
                 return IndexingResult(
                     document_id=document_id,
                     chunks_indexed=0,

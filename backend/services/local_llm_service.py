@@ -6,6 +6,7 @@ Local LLM service using Ollama for document intelligence
 # import logging
 import json
 import re
+import time
 from typing import Any, Dict, Optional
 
 import httpx
@@ -21,12 +22,15 @@ logger = get_logger(__name__)
 class LocalLLMService:
     """Local LLM service using Ollama"""
 
+    PROBE_COOLDOWN_SECONDS = 30.0
+
     def __init__(self):
         self.settings = get_settings()
         self.client = None
         self.is_initialized = False
         self._runtime_degraded = False
         self._degraded_reason: Optional[str] = None
+        self._degraded_since: float = 0.0
 
     @property
     def is_available(self) -> bool:
@@ -37,6 +41,26 @@ class LocalLLMService:
     def degraded_reason(self) -> Optional[str]:
         """Safe explanation of why the LLM is unavailable or degraded."""
         return self._degraded_reason
+
+    async def check_recovery(self) -> bool:
+        """Re-probe Ollama after cooldown when runtime degradation latched."""
+        if not self.is_initialized or not self._runtime_degraded or not self.client:
+            return self.is_available
+        if (time.monotonic() - self._degraded_since) < self.PROBE_COOLDOWN_SECONDS:
+            return False
+        try:
+            response = await self.client.get("/api/tags")
+            if response.status_code == 200:
+                self._runtime_degraded = False
+                self._degraded_reason = None
+                self._degraded_since = 0.0
+                return True
+            self._degraded_since = time.monotonic()
+            self._degraded_reason = f"Ollama returned HTTP {response.status_code}"
+        except Exception as exc:
+            self._degraded_since = time.monotonic()
+            self._degraded_reason = f"Ollama probe error ({type(exc).__name__})"
+        return False
 
     @with_correlation_id
     async def initialize(self):
@@ -223,11 +247,13 @@ Respond ONLY with valid JSON, no additional text.
             if response.status_code == 200:
                 self._runtime_degraded = False
                 self._degraded_reason = None
+                self._degraded_since = 0.0
                 result = response.json()
                 return result.get("response", "")
 
             self._runtime_degraded = True
             self._degraded_reason = f"Ollama returned HTTP {response.status_code}"
+            self._degraded_since = time.monotonic()
             logger.error(
                 "LLM generation failed",
                 status_code=response.status_code,
@@ -240,17 +266,20 @@ Respond ONLY with valid JSON, no additional text.
         except httpx.TimeoutException:
             self._runtime_degraded = True
             self._degraded_reason = "Ollama request timed out"
+            self._degraded_since = time.monotonic()
             logger.error("Error generating LLM response", exc_info=True)
             raise
         except httpx.HTTPError as exc:
             self._runtime_degraded = True
             self._degraded_reason = f"Ollama transport error ({type(exc).__name__})"
+            self._degraded_since = time.monotonic()
             logger.error("Error generating LLM response", exc_info=True)
             raise
         except Exception as exc:
             self._runtime_degraded = True
             if not self._degraded_reason:
                 self._degraded_reason = f"Ollama error ({type(exc).__name__})"
+            self._degraded_since = time.monotonic()
             logger.error("Error generating LLM response", exc_info=True)
             raise
 

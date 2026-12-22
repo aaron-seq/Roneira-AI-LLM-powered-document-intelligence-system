@@ -365,11 +365,20 @@ async def supported_formats() -> Dict[str, Any]:
     from backend.core.config import get_settings
 
     settings = get_settings()
+    ocr_avail = ocr_is_available()
+    ocr_reason: Optional[str] = None
+    if not ocr_avail:
+        ocr_reason = (
+            "OCR is disabled (ENABLE_OCR=false)."
+            if not settings.enable_ocr
+            else "OCR is unavailable on the server."
+        )
     return {
         "extensions": sorted(ALLOWED_EXTENSIONS),
         "max_file_size_bytes": settings.max_file_size,
         "max_file_size_mb": settings.max_file_size // (1024 * 1024),
-        "ocr_available": ocr_is_available(),
+        "ocr_available": ocr_avail,
+        "ocr_reason": ocr_reason,
     }
 
 

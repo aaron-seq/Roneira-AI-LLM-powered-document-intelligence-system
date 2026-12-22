@@ -414,6 +414,24 @@ class TestAsyncExtractionAndGuards:
         with pytest.raises(TextExtractionError, match="uncompressed"):
             await extract_text_from_file(str(docx_path))
 
+    @pytest.mark.asyncio
+    async def test_docx_with_understated_zip_sizes_is_rejected(self, tmp_path):
+        """A header claiming 12 bytes over a larger stream must fail, not be believed."""
+        import struct
+        import zipfile
+
+        docx_path = tmp_path / "forged.docx"
+        with zipfile.ZipFile(docx_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", b"A" * 1_000_000)
+
+        raw = bytearray(docx_path.read_bytes())
+        struct.pack_into("<I", raw, 22, 12)  # local header: uncompressed size
+        struct.pack_into("<I", raw, raw.rfind(b"PK\x01\x02") + 24, 12)  # central dir
+        docx_path.write_bytes(bytes(raw))
+
+        with pytest.raises(TextExtractionError, match="could not be opened"):
+            await extract_text_from_file(str(docx_path))
+
     def test_ocr_availability_reflects_settings_and_pypdfium2(self, monkeypatch):
         import backend.common.ocr as ocr_mod
         from backend.core.config import get_settings

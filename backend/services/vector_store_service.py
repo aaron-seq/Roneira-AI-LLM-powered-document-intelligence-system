@@ -438,10 +438,8 @@ class VectorStoreService:
                 unique_ids = list(dict.fromkeys(scope.document_ids))
                 if len(unique_ids) == 1:
                     clauses.append({"document_id": {"$eq": unique_ids[0]}})
-                elif 1 < len(unique_ids) <= 500:
+                elif len(unique_ids) > 1:
                     clauses.append({"document_id": {"$in": unique_ids}})
-                elif len(unique_ids) > 500 and scope.owner_id is not None:
-                    clauses.append({"owner_id": {"$eq": scope.owner_id}})
             elif scope.owner_id is not None:
                 clauses.append({"owner_id": {"$eq": scope.owner_id}})
 
@@ -450,6 +448,54 @@ class VectorStoreService:
         if len(clauses) == 1:
             return clauses[0]
         return {"$and": clauses}
+
+    async def _query_chromadb_batch(
+        self,
+        query_embedding: List[float],
+        n_results: int,
+        where_clause: Optional[Dict[str, Any]],
+        owner_id: Optional[str],
+        has_document_filter: bool,
+    ) -> List[SearchResult]:
+        loop = asyncio.get_running_loop()
+        results = await loop.run_in_executor(
+            None,
+            lambda: self._collection.query(
+                query_embeddings=[query_embedding],
+                n_results=n_results,
+                where=where_clause,
+                include=["documents", "metadatas", "distances"],
+            ),
+        )
+
+        search_results: List[SearchResult] = []
+        if results["ids"] and results["ids"][0]:
+            for i, chunk_id in enumerate(results["ids"][0]):
+                distance = results["distances"][0][i] if results["distances"] else 0
+                score = 1 - distance
+                metadata = (
+                    dict(results["metadatas"][0][i]) if results["metadatas"] else {}
+                )
+                chunk_owner = metadata.get("owner_id")
+                if owner_id is not None:
+                    if chunk_owner is not None and chunk_owner != owner_id:
+                        continue
+                    if not has_document_filter and chunk_owner != owner_id:
+                        continue
+                document_id = metadata.pop("document_id", "unknown")
+
+                search_results.append(
+                    SearchResult(
+                        document_id=document_id,
+                        chunk_id=chunk_id,
+                        content=results["documents"][0][i]
+                        if results["documents"]
+                        else "",
+                        score=score,
+                        metadata=metadata,
+                    )
+                )
+        return search_results
 
     async def _search_chromadb(
         self,
@@ -466,43 +512,44 @@ class VectorStoreService:
             return []
 
         n_results = min(top_k, max(1, count))
-        where_clause = self._build_chromadb_where(filter_dict, scope)
-
-        results = await loop.run_in_executor(
-            None,
-            lambda: self._collection.query(
-                query_embeddings=[query_embedding],
-                n_results=n_results,
-                where=where_clause,
-                include=["documents", "metadatas", "distances"],
-            ),
+        owner_id = scope.owner_id if scope is not None else None
+        unique_ids = (
+            list(dict.fromkeys(scope.document_ids))
+            if scope is not None and scope.document_ids is not None
+            else None
         )
 
-        search_results = []
-        if results["ids"] and results["ids"][0]:
-            for i, chunk_id in enumerate(results["ids"][0]):
-                # ChromaDB returns distances, convert to similarity
-                distance = results["distances"][0][i] if results["distances"] else 0
-                score = 1 - distance  # Cosine distance to similarity
-
-                metadata = (
-                    dict(results["metadatas"][0][i]) if results["metadatas"] else {}
+        if unique_ids is not None and len(unique_ids) > 500:
+            combined: List[SearchResult] = []
+            seen: set[str] = set()
+            for start in range(0, len(unique_ids), 500):
+                batch_scope = RetrievalScope(
+                    owner_id=owner_id,
+                    document_ids=unique_ids[start : start + 500],
                 )
-                document_id = metadata.pop("document_id", "unknown")
-
-                search_results.append(
-                    SearchResult(
-                        document_id=document_id,
-                        chunk_id=chunk_id,
-                        content=results["documents"][0][i]
-                        if results["documents"]
-                        else "",
-                        score=score,
-                        metadata=metadata,
-                    )
+                where_clause = self._build_chromadb_where(filter_dict, batch_scope)
+                batch_hits = await self._query_chromadb_batch(
+                    query_embedding,
+                    n_results,
+                    where_clause,
+                    owner_id,
+                    has_document_filter=True,
                 )
+                for hit in batch_hits:
+                    if hit.chunk_id not in seen:
+                        seen.add(hit.chunk_id)
+                        combined.append(hit)
+            combined.sort(key=lambda item: item.score, reverse=True)
+            return combined[:top_k]
 
-        return search_results
+        where_clause = self._build_chromadb_where(filter_dict, scope)
+        return await self._query_chromadb_batch(
+            query_embedding,
+            n_results,
+            where_clause,
+            owner_id,
+            has_document_filter=unique_ids is not None,
+        )
 
     async def delete_document(self, document_id: str) -> int:
         """

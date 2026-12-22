@@ -136,9 +136,12 @@ class DocumentRepository:
             return {row.id: row for row in rows}
 
     async def owned_document_ids(self, owner_id: str) -> List[str]:
-        """All document ids belonging to a user (for retrieval scoping)."""
+        """All non-failed document ids belonging to a user (for retrieval scoping)."""
         async with self._db.get_session() as session:
-            stmt = select(Document.id).where(Document.owner_id == owner_id)
+            stmt = select(Document.id).where(
+                Document.owner_id == owner_id,
+                Document.status != DocumentStatus.FAILED,
+            )
             return list((await session.execute(stmt)).scalars().all())
 
     # ---------------------------------------------------------------- update
@@ -218,6 +221,34 @@ class DocumentRepository:
             if document is not None:
                 document.storage_path = None
 
+    @staticmethod
+    async def _replace_chunks_in_session(
+        session,
+        document_id: str,
+        owner_id: str,
+        chunks: Iterable[Dict[str, Any]],
+    ) -> int:
+        await session.execute(
+            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        count = 0
+        for chunk in chunks:
+            session.add(
+                DocumentChunk(
+                    id=chunk["chunk_id"],
+                    document_id=document_id,
+                    owner_id=owner_id,
+                    chunk_index=chunk["chunk_index"],
+                    content=chunk["content"],
+                    page_number=chunk.get("page_number"),
+                    start_char=chunk.get("start_char", 0),
+                    end_char=chunk.get("end_char", 0),
+                    token_estimate=chunk.get("token_estimate", 0),
+                )
+            )
+            count += 1
+        return count
+
     async def replace_chunks(
         self, document_id: str, owner_id: str, chunks: Iterable[Dict[str, Any]]
     ) -> int:
@@ -226,26 +257,9 @@ class DocumentRepository:
             parent = await session.get(Document, document_id)
             if parent is None:
                 return 0
-            await session.execute(
-                delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            return await self._replace_chunks_in_session(
+                session, document_id, owner_id, chunks
             )
-            count = 0
-            for chunk in chunks:
-                session.add(
-                    DocumentChunk(
-                        id=chunk["chunk_id"],
-                        document_id=document_id,
-                        owner_id=owner_id,
-                        chunk_index=chunk["chunk_index"],
-                        content=chunk["content"],
-                        page_number=chunk.get("page_number"),
-                        start_char=chunk.get("start_char", 0),
-                        end_char=chunk.get("end_char", 0),
-                        token_estimate=chunk.get("token_estimate", 0),
-                    )
-                )
-                count += 1
-            return count
 
     async def sync_chunks(
         self,
@@ -266,23 +280,7 @@ class DocumentRepository:
             if document is None:
                 return None
 
-            await session.execute(
-                delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
-            )
-            for chunk in chunks:
-                session.add(
-                    DocumentChunk(
-                        id=chunk["chunk_id"],
-                        document_id=document_id,
-                        owner_id=owner_id,
-                        chunk_index=chunk["chunk_index"],
-                        content=chunk["content"],
-                        page_number=chunk.get("page_number"),
-                        start_char=chunk.get("start_char", 0),
-                        end_char=chunk.get("end_char", 0),
-                        token_estimate=chunk.get("token_estimate", 0),
-                    )
-                )
+            await self._replace_chunks_in_session(session, document_id, owner_id, chunks)
 
             document.chunk_count = chunk_count
             document.embeddings_are_real = embeddings_are_real

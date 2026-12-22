@@ -309,6 +309,8 @@ def _validate_docx_archive(file_path: str) -> None:
                 raise TextExtractionError(
                     f"Word document contains too many archive entries ({len(entries)})."
                 )
+            # The declared size is a real bound: zipfile never returns more than it,
+            # and a header that understates the stream fails its CRC check.
             total_uncompressed = sum(info.file_size for info in entries)
             if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
                 raise TextExtractionError(

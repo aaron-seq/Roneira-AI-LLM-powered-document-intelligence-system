@@ -295,6 +295,14 @@ class DocumentProcessorService:
             if await self._is_aborted(document_id):
                 await self._cleanup_aborted(document_id, file_path, cleanup_vectors=True)
                 return
+            try:
+                await self.retrieval_service.delete_document(document_id)
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "Failed to remove partial vectors after error",
+                    document_id=document_id,
+                    error=str(cleanup_exc),
+                )
             logger.error(
                 "Document processing failed",
                 document_id=document_id,
@@ -334,6 +342,9 @@ class DocumentProcessorService:
                 "enrichment": "skipped",
                 **insights,
             }
+
+        if not self.ai_enabled and self.llm_service.is_initialized:
+            await self.llm_service.check_recovery()
 
         if not self.ai_enabled:
             return {
@@ -391,6 +402,7 @@ class DocumentProcessorService:
             "document_id": document_id,
         }
 
+        prior_chunks = await self.repository.get_chunks(document_id)
         indexing = await self.retrieval_service.index_document(
             document_id=document_id,
             content=text_to_index,
@@ -402,18 +414,78 @@ class DocumentProcessorService:
         if not indexing.success:
             return indexing.to_dict()
 
-        synced = await self.repository.sync_chunks(
-            document_id,
-            owner_id,
-            indexing.chunk_records,
-            chunk_count=indexing.chunks_indexed,
-            embeddings_are_real=indexing.embeddings_are_real,
-        )
+        try:
+            synced = await self.repository.sync_chunks(
+                document_id,
+                owner_id,
+                indexing.chunk_records,
+                chunk_count=indexing.chunks_indexed,
+                embeddings_are_real=indexing.embeddings_are_real,
+            )
+        except Exception:
+            await self._compensate_reindex_vectors(
+                document_id=document_id,
+                owner_id=owner_id,
+                prior_chunks=prior_chunks,
+                filename=document.filename,
+            )
+            raise
+
         if synced is None:
             await self.retrieval_service.delete_document(document_id)
             return None
 
         return indexing.to_dict()
+
+    async def _compensate_reindex_vectors(
+        self,
+        *,
+        document_id: str,
+        owner_id: str,
+        prior_chunks: List[Any],
+        filename: Optional[str],
+    ) -> None:
+        """Best-effort restore of Chroma vectors if SQL chunk persistence failed."""
+        from backend.services.vector_store_service import VectorDocument
+
+        try:
+            await self.retrieval_service.delete_document(document_id)
+            if not prior_chunks:
+                return
+            embeddings = await self.retrieval_service.embedding_service.embed_texts(
+                [c.content for c in prior_chunks]
+            )
+            restored: List[VectorDocument] = []
+            for chunk_row, emb in zip(prior_chunks, embeddings, strict=True):
+                meta: Dict[str, Any] = {
+                    "chunk_index": chunk_row.chunk_index,
+                    "start_char": chunk_row.start_char,
+                    "end_char": chunk_row.end_char,
+                    "owner_id": owner_id,
+                    "embedding_model": emb.model_name,
+                    "embedding_backend": self.retrieval_service.embedding_service.backend,
+                    "embedding_dimension": len(emb.embedding),
+                }
+                if chunk_row.page_number is not None:
+                    meta["page_number"] = chunk_row.page_number
+                if filename:
+                    meta["filename"] = filename
+                restored.append(
+                    VectorDocument(
+                        chunk_id=chunk_row.id,
+                        document_id=document_id,
+                        content=chunk_row.content,
+                        embedding=emb.embedding,
+                        metadata=meta,
+                    )
+                )
+            await self.retrieval_service.vector_store.add_documents(restored)
+        except Exception as exc:
+            logger.warning(
+                "Failed to restore previous vectors after reindex SQL error",
+                document_id=document_id,
+                error=str(exc),
+            )
 
     @staticmethod
     def _extractive_summary(extracted_text: str) -> Dict[str, Any]:
