@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.orm import defer
 
 from backend.core.database import DatabaseManager
 from backend.core.models import Document, DocumentChunk, DocumentStatus
@@ -86,9 +87,14 @@ class DocumentRepository:
         The total is what lets a client render real pagination; the previous
         implementation reported ``total = len(page)``, so the UI could never
         tell whether more documents existed.
+
+        ``extracted_text`` is not loaded, and reading it from a listed document
+        raises; use ``get`` for the full record.
         """
         async with self._db.get_session() as session:
-            stmt = select(Document)
+            stmt = select(Document).options(
+                defer(Document.extracted_text, raiseload=True)
+            )
             count_stmt = select(func.count()).select_from(Document)
 
             if owner_id is not None:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import InvalidRequestError
 
 from backend.core.config import Settings, reload_settings
@@ -201,6 +201,39 @@ class TestDocumentChunksLazyRaiseAndCascade:
                 )
                 assert remaining_docs == []
                 assert remaining_chunks == []
+        finally:
+            await manager.close()
+
+    @pytest.mark.asyncio
+    async def test_list_selects_neither_extracted_text_nor_chunks(self, isolated_env):
+        manager = DatabaseManager(
+            database_url=f"sqlite+aiosqlite:///{isolated_env / 'list.db'}"
+        )
+        await manager.initialize()
+        repo = DocumentRepository(manager)
+        try:
+            await repo.create(
+                document_id="doc-1",
+                owner_id="user-1",
+                filename="notes.txt",
+                size_bytes=12,
+                checksum="abc",
+            )
+            statements = []
+            event.listen(
+                manager._require_engine().sync_engine,
+                "before_cursor_execute",
+                lambda _conn, _cursor, sql, *_: statements.append(sql),
+            )
+
+            documents, total = await repo.list(owner_id="user-1")
+
+            assert total == 1
+            assert documents[0].to_status_dict()["document_id"] == "doc-1"
+            emitted = "\n".join(statements)
+            assert "FROM documents" in emitted
+            assert "extracted_text" not in emitted
+            assert "document_chunks" not in emitted
         finally:
             await manager.close()
 
