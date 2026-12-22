@@ -1,8 +1,8 @@
 import axios, { AxiosError } from 'axios';
-import { ApiError, normalizeApiError, UNAUTHORIZED_EVENT } from '../utils/errors';
+import { ApiError, normalizeApiError, UNAUTHORIZED_EVENT } from '../utils/errors.ts';
 
 // Environment variable input (same-origin '/api' proxy by default)
-const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+const API_BASE_URL = import.meta.env?.VITE_API_URL || '/api';
 
 export { ApiError, UNAUTHORIZED_EVENT };
 
@@ -38,7 +38,17 @@ apiClient.interceptors.request.use((config) => {
 // Interceptor: Response (Error Handling)
 apiClient.interceptors.response.use(
     (response) => response,
-    (error: AxiosError) => {
+    async (error: AxiosError) => {
+        // With `responseType: 'blob'` the error body is a Blob too, which hides `detail`.
+        if (error.response?.data instanceof Blob) {
+            const body = await error.response.data.text();
+            try {
+                error.response.data = JSON.parse(body);
+            } catch {
+                error.response.data = body;
+            }
+        }
+
         const apiError = normalizeApiError(error);
         const requestUrl = String(error.config?.url ?? '');
         const isAuthCredentialRequest =

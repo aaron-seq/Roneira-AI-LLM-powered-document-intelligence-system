@@ -117,8 +117,9 @@ export function normalizeApiError(error: unknown): ApiError {
             const details = dataRecord ? (dataRecord.details ?? dataRecord.detail) : undefined;
 
             let message = '';
-            if (typeof data === 'string' && data.trim()) {
-                message = data.trim();
+            if (typeof data === 'string') {
+                // A proxy answers with an HTML page; showing its markup helps nobody.
+                message = data.trim().startsWith('<') ? '' : data.trim();
             } else if (dataRecord) {
                 if (typeof dataRecord.message === 'string' && dataRecord.message.trim()) {
                     message = dataRecord.message.trim();
@@ -174,6 +175,18 @@ export function normalizeApiError(error: unknown): ApiError {
     }
 
     return new ApiError('An unexpected error occurred');
+}
+
+export function isUnauthorized(error: unknown): boolean {
+    return normalizeApiError(error).statusCode === 401;
+}
+
+export function signInErrorMessage(error: unknown): string {
+    // Deliberately generic for a 401: the API does not reveal whether it was the
+    // username or the password that was wrong, and neither should we.
+    return isUnauthorized(error)
+        ? 'Sign in failed. Check your username and password.'
+        : extractErrorMessage(error, 'Sign in failed. Please try again.');
 }
 
 export function extractErrorMessage(

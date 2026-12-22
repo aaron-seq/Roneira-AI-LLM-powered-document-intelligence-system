@@ -1,4 +1,4 @@
-import { normalizeApiError } from '../../utils/errors.ts';
+import { isUnauthorized, normalizeApiError } from '../../utils/errors.ts';
 
 export interface SupportedFormatsConfig {
     extensions: string[];
@@ -147,6 +147,9 @@ export async function runBoundedUploadQueue<T, R>(
     const results: Array<QueueResult<T, R>> = new Array(items.length);
     let nextIndex = 0;
     let activeCooldown: Promise<void> | null = null;
+    // After a 401 every further upload would fail the same way.
+    let sessionExpired = false;
+    const shouldStop = () => sessionExpired || options?.shouldContinue?.() === false;
 
     const triggerCooldown = async (backoffMs: number): Promise<void> => {
         if (!activeCooldown) {
@@ -159,7 +162,7 @@ export async function runBoundedUploadQueue<T, R>(
 
     const runWorker = async (): Promise<void> => {
         while (nextIndex < items.length) {
-            if (options?.shouldContinue && !options.shouldContinue()) {
+            if (shouldStop()) {
                 return;
             }
             const currentIndex = nextIndex;
@@ -172,7 +175,7 @@ export async function runBoundedUploadQueue<T, R>(
                 if (activeCooldown) {
                     await activeCooldown;
                 }
-                if (options?.shouldContinue && !options.shouldContinue()) {
+                if (shouldStop()) {
                     return;
                 }
                 try {
@@ -181,12 +184,17 @@ export async function runBoundedUploadQueue<T, R>(
                     break;
                 } catch (error) {
                     const normalized = normalizeApiError(error);
+                    // Recorded before any retry, so an item abandoned mid-retry still
+                    // reports as failed instead of looking like it never started.
+                    results[currentIndex] = { item, status: 'rejected', error: normalized };
+                    if (isUnauthorized(normalized)) {
+                        sessionExpired = true;
+                    }
                     if (normalized.statusCode === 429 && attempt < maxRetriesOn429) {
                         const retrySeconds = normalized.retryAfterSeconds ?? 5;
                         await triggerCooldown(Math.max(0, retrySeconds * 1000));
                         continue;
                     }
-                    results[currentIndex] = { item, status: 'rejected', error: normalized };
                     break;
                 }
             }
