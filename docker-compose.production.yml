@@ -31,8 +31,7 @@ services:
     environment:
       ENVIRONMENT: production
       DEBUG: "false"
-      # Async driver. PostgreSQL is required for more than one worker; SQLite
-      # is single-writer and WORKERS stays at 1 with it.
+      # Async driver. WORKERS above 1 is refused with any database.
       DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////app/data/documents.db}
       # Production refuses to start with the placeholder key, with DEBUG on,
       # or with "*" for hosts or origins. Set all three before deploying.

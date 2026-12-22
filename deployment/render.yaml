@@ -15,7 +15,7 @@
 # first deploy. Wildcards are refused in production, deliberately.
 
 databases:
-  # PostgreSQL. Required for more than one worker; SQLite is single-writer.
+  # PostgreSQL. It does not allow more than one worker; see WORKERS below.
   - name: document-intelligence-db
     plan: free
     region: oregon

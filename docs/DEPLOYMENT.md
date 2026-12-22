@@ -16,7 +16,7 @@ prevent startup if missed — that is deliberate.
       (not `*`)
 - [ ] **Required.** `REQUIRE_AUTHENTICATION=true`
 - [ ] Replace the built-in demo accounts — see [SECURITY.md](SECURITY.md)
-- [ ] `DATABASE_URL` pointing at PostgreSQL if you run more than one worker
+- [ ] `WORKERS` unset or `1`; startup refuses anything higher
 - [ ] `REQUIRE_REAL_EMBEDDINGS=true` so a missing model fails loudly rather
       than silently degrading every search to keyword matching
 - [ ] TLS terminated in front of the service
@@ -69,9 +69,9 @@ list; every other path still rejects an unlisted `Host`.
 
 **The default configuration is single-node.** Two constraints:
 
-1. **SQLite** — one writer. Move to PostgreSQL before adding workers.
-2. **ChromaDB persists to a local directory.** Multiple processes writing the
-   same directory will corrupt it.
+1. **ChromaDB persists to a local directory.** Multiple processes writing the
+   same directory will corrupt it, so startup refuses `WORKERS` above 1.
+2. **SQLite** — one writer. PostgreSQL removes this limit but not the first one.
 
 For a single instance:
 
@@ -221,7 +221,7 @@ calls the purge automatically**. Schedule it:
 ```bash
 python -c "
 import asyncio
-from backend.api.dependencies import initialize_services, cleanup_services
+from backend.api.dependencies import initialize_services
 
 async def main():
     container = await initialize_services()

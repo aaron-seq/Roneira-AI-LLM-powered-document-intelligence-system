@@ -19,7 +19,7 @@ with file/page citations. The backend is FastAPI; the frontend is React.
 The bundled accounts are for development. There is no persistent user store,
 SSO, audit log, or complete protection against prompt injection. Read
 [security and data handling](docs/SECURITY.md) before using real documents.
-Multiple workers/replicas also need storage changes described in
+It runs as one worker process; more would need the storage changes described in
 [deployment](docs/DEPLOYMENT.md#scaling).
 
 ## Quick start
@@ -181,21 +181,11 @@ dependency mismatches, Windows issues, and startup failures, use the
 
 ## Roadmap
 
-Tracked work is in [GitHub issues](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues).
-The following directions are proposals, not implemented capabilities:
-
-### Next
-
-Table/structured-field extraction and real streaming chat.
-
-### After that
-
-Collections/tags, redaction before indexing, and a persistent user store.
-
-### Longer term
-
-Shared workspaces, labelled retrieval evaluation, durable background jobs, and
-document-source connectors. See [known limitations](docs/ARCHITECTURE.md#known-limitations).
+Current work is in the [milestones](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestones).
+[Product requirements](docs/product/PRD.md#6-feature-decisions) lists what was
+considered beyond that (streaming, tables, redaction, collections, connectors),
+what was decided, and what would change the decision. See also
+[known limitations](docs/ARCHITECTURE.md#known-limitations).
 
 ## Documentation
 
@@ -207,6 +197,7 @@ document-source connectors. See [known limitations](docs/ARCHITECTURE.md#known-l
 | [Ollama](docs/OLLAMA_SETUP.md) | Optional local inference |
 | [Samples](docs/samples/README.md) | Synthetic corpus and questions |
 | [Contributing](CONTRIBUTING.md) | Checks and conventions |
+| [Product requirements](docs/product/PRD.md) | Users, evidence, scope, decisions |
 | [Project status](docs/product/PROJECT-STATUS.md) | Current GitHub work and evidence |
 
 ## License

@@ -46,16 +46,10 @@ summarization and for questions that span several passages.
 
 ## A note on what these will and will not show you
 
-With the default install, search matches **keywords**. Asking *"how much do we
-owe?"* will not find *"total amount due"* until you install the embedding
-model:
-
-```bash
-pip install sentence-transformers
-```
-
-That difference is the clearest way to see what semantic retrieval buys you:
-run the same question before and after.
+`requirements.txt` installs the embedding library, and the model downloads on
+first use. If it can't load, search matches **keywords** only: *"how much do we
+owe?"* will not find *"total amount due"*. The `embeddings` entry in
+`/api/health` and `embeddings_are_real` in each response say which one you have.
 
 Similarly, questions are answered with citations but **summaries and prose
 answers need Ollama running**. Without it you still get search results with
