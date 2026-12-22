@@ -122,6 +122,7 @@ export interface BoundedQueueOptions<T> {
     maxRetriesOn429?: number;
     sleep?: (ms: number) => Promise<void>;
     onItemStart?: (item: T) => void;
+    shouldContinue?: () => boolean;
 }
 
 export interface QueueResult<T, R> {
@@ -158,6 +159,9 @@ export async function runBoundedUploadQueue<T, R>(
 
     const runWorker = async (): Promise<void> => {
         while (nextIndex < items.length) {
+            if (options?.shouldContinue && !options.shouldContinue()) {
+                return;
+            }
             const currentIndex = nextIndex;
             nextIndex += 1;
 
@@ -167,6 +171,9 @@ export async function runBoundedUploadQueue<T, R>(
             for (let attempt = 0; attempt <= maxRetriesOn429; attempt += 1) {
                 if (activeCooldown) {
                     await activeCooldown;
+                }
+                if (options?.shouldContinue && !options.shouldContinue()) {
+                    return;
                 }
                 try {
                     const value = await worker(item);

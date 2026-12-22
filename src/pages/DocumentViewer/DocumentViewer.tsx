@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import {
     Alert,
@@ -127,25 +127,32 @@ const DocumentViewer = () => {
     const [compareWith, setCompareWith] = useState('');
     const [comparison, setComparison] = useState<DocumentComparisonResult | null>(null);
     const [isComparing, setIsComparing] = useState(false);
+    const activeDocumentIdRef = useRef(documentId);
 
     const fetchDocument = useCallback(async () => {
         if (!documentId) return;
+        const targetId = documentId;
         setIsLoading(true);
         setLoadError(null);
         try {
-            const response = await apiClient.get<DocumentDetail>(`/documents/${documentId}`);
+            const response = await apiClient.get<DocumentDetail>(`/documents/${targetId}`);
+            if (activeDocumentIdRef.current !== targetId) return;
             setDocumentData(response.data);
         } catch (error) {
+            if (activeDocumentIdRef.current !== targetId) return;
             const message = extractErrorMessage(error, 'Failed to load this document.');
             setLoadError(message);
             toast.error(message);
         } finally {
-            setIsLoading(false);
+            if (activeDocumentIdRef.current === targetId) {
+                setIsLoading(false);
+            }
         }
     }, [documentId]);
 
     // Reset transient state and hydrate document-scoped session history when documentId changes.
     useEffect(() => {
+        activeDocumentIdRef.current = documentId;
         if (!documentId) return;
         let cancelled = false;
 
@@ -183,16 +190,21 @@ const DocumentViewer = () => {
     }, [documentId, fetchDocument]);
 
     useEffect(() => {
+        let cancelled = false;
         apiClient
             .get<{ documents?: DocumentDetail[] }>('/documents?limit=100')
-            .then((response) =>
+            .then((response) => {
+                if (cancelled) return;
                 setOtherDocuments(
                     (response.data?.documents ?? []).filter(
                         (d) => d.document_id !== documentId && d.status === 'completed',
                     ),
-                ),
-            )
+                );
+            })
             .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
     }, [documentId]);
 
     const saveBlob = (data: BlobPart, filename: string) => {
@@ -261,6 +273,7 @@ const DocumentViewer = () => {
 
     const handleAskQuestion = async () => {
         if (!question.trim() || !documentId || isAnswering) return;
+        const targetId = documentId;
         const promptText = question.trim();
         setIsAnswering(true);
         setQuestion('');
@@ -276,10 +289,11 @@ const DocumentViewer = () => {
                 '/chat',
                 buildDocumentChatPayload({
                     question: promptText,
-                    documentId,
+                    documentId: targetId,
                     ragTopK: 3,
                 }),
             );
+            if (activeDocumentIdRef.current !== targetId) return;
 
             setChatHistory([
                 ...newHistory,
@@ -292,6 +306,7 @@ const DocumentViewer = () => {
                 },
             ]);
         } catch (error) {
+            if (activeDocumentIdRef.current !== targetId) return;
             const msg = extractErrorMessage(error, 'Failed to get an answer.');
             toast.error(msg);
             setChatHistory([
@@ -303,7 +318,9 @@ const DocumentViewer = () => {
                 },
             ]);
         } finally {
-            setIsAnswering(false);
+            if (activeDocumentIdRef.current === targetId) {
+                setIsAnswering(false);
+            }
         }
     };
 
@@ -464,7 +481,7 @@ const DocumentViewer = () => {
                                                 mt: 0.5,
                                             }}
                                         >
-                                            {values.map((value) => (
+                                            {(Array.isArray(values) ? values : []).map((value) => (
                                                 <Chip
                                                     key={`${type}-${value}`}
                                                     size="small"

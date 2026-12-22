@@ -72,6 +72,7 @@ const DocumentUpload = () => {
     const [isUploading, setIsUploading] = useState(false);
 
     const activePolls = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+    const isMountedRef = useRef(true);
 
     // Fetch backend format capabilities on mount so dropzone & banners stay accurate.
     useEffect(() => {
@@ -119,8 +120,10 @@ const DocumentUpload = () => {
     }, []);
 
     const pollStatus = useCallback(async (docId: string): Promise<boolean> => {
+        if (!isMountedRef.current) return true;
         try {
             const response = await apiClient.get<ProcessingStatus>(`/documents/${docId}/status`);
+            if (!isMountedRef.current) return true;
             const status = response.data;
 
             if (status.document_id === docId) {
@@ -130,6 +133,7 @@ const DocumentUpload = () => {
                     if (extractOcrSkippedPages(status).length === 0) {
                         try {
                             const detailRes = await apiClient.get(`/documents/${docId}`);
+                            if (!isMountedRef.current) return true;
                             const detailMeta = detailRes.data?.result?.metadata;
                             if (detailMeta && typeof detailMeta === 'object') {
                                 mergedStatus = { ...status, metadata: detailMeta };
@@ -138,6 +142,7 @@ const DocumentUpload = () => {
                             // Non-fatal: status completion stands on its own.
                         }
                     }
+                    if (!isMountedRef.current) return true;
                     setProcessingStatuses((prev) => ({ ...prev, [docId]: mergedStatus }));
                     toast.success('Document processing completed!');
                     return true;
@@ -150,6 +155,7 @@ const DocumentUpload = () => {
                 }
             }
         } catch (error) {
+            if (!isMountedRef.current) return true;
             if (shouldStopPollingOnError(error)) {
                 const reason = extractErrorMessage(error, 'Document status unavailable.');
                 setProcessingStatuses((prev) => ({
@@ -184,12 +190,14 @@ const DocumentUpload = () => {
 
     // Clear all active polls on unmount and on 401 unauthorized events.
     useEffect(() => {
+        isMountedRef.current = true;
         const polls = activePolls.current;
         const handleUnauthorized = () => {
             stopAllPolls(polls);
         };
         window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
         return () => {
+            isMountedRef.current = false;
             window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
             stopAllPolls(polls);
         };
@@ -273,6 +281,7 @@ const DocumentUpload = () => {
 
                 const response = await apiClient.post('/documents/upload', formData, {
                     onUploadProgress: (progressEvent) => {
+                        if (!isMountedRef.current) return;
                         if (progressEvent.total) {
                             const percent = Math.round(
                                 (progressEvent.loaded * 100) / progressEvent.total,
@@ -284,6 +293,9 @@ const DocumentUpload = () => {
                 });
 
                 const { document_id } = response.data;
+                if (!isMountedRef.current) {
+                    return document_id;
+                }
                 updateFileState(fileWrapper.localId, {
                     uploadStatus: 'uploaded',
                     id: document_id,
@@ -299,10 +311,17 @@ const DocumentUpload = () => {
                 startPollingForDoc(document_id);
                 return document_id;
             },
-            { maxConcurrent: MAX_CONCURRENT_UPLOADS, maxRetriesOn429: 2 },
+            {
+                maxConcurrent: MAX_CONCURRENT_UPLOADS,
+                maxRetriesOn429: 2,
+                shouldContinue: () => isMountedRef.current,
+            },
         );
 
+        if (!isMountedRef.current) return;
+
         for (const result of results) {
+            if (!result) continue;
             if (result.status === 'rejected') {
                 const message = extractErrorMessage(
                     result.error,

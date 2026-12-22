@@ -126,3 +126,26 @@ test('stopPoll, stopAllPolls, and shouldStopPollingOnError manage polling lifecy
     assert.equal(shouldStopPollingOnError(new ApiError('Unauthorized', 401)), true);
     assert.equal(shouldStopPollingOnError(new ApiError('Temporary error', 503)), false);
 });
+
+test('runBoundedUploadQueue stops launching remaining items when shouldContinue returns false', async () => {
+    const started = [];
+    let keepRunning = true;
+
+    const results = await runBoundedUploadQueue(
+        ['doc-1', 'doc-2', 'doc-3', 'doc-4'],
+        async (id) => {
+            started.push(id);
+            if (id === 'doc-1') {
+                keepRunning = false;
+            }
+            return id;
+        },
+        {
+            maxConcurrent: 1,
+            shouldContinue: () => keepRunning,
+        },
+    );
+
+    assert.deepEqual(started, ['doc-1']);
+    assert.equal(results.filter(Boolean).length, 1);
+});

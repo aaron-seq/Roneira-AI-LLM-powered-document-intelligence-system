@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
     Alert,
     Box,
@@ -230,8 +230,11 @@ const Dashboard = () => {
 
     const [deleteTarget, setDeleteTarget] = useState<DocumentListItem | null>(null);
     const [isDeleting, setIsDeleting] = useState(false);
+    const fetchSeqRef = useRef(0);
 
     const fetchData = useCallback(async () => {
+        const seq = fetchSeqRef.current + 1;
+        fetchSeqRef.current = seq;
         try {
             // apiClient sends the bearer token; /health stays readable even when unauthenticated.
             const params: Record<string, string | number> = {
@@ -247,6 +250,7 @@ const Dashboard = () => {
                 apiClient.get('/health'),
                 apiClient.get('/dashboard/metrics'),
             ]);
+            if (seq !== fetchSeqRef.current) return;
 
             if (docsRes.status === 'fulfilled') {
                 setDocuments(docsRes.value.data?.documents ?? []);
@@ -260,9 +264,12 @@ const Dashboard = () => {
             setHealth(healthRes.status === 'fulfilled' ? healthRes.value.data : null);
             setMetrics(metricsRes.status === 'fulfilled' ? metricsRes.value.data : null);
         } catch (error) {
+            if (seq !== fetchSeqRef.current) return;
             setLoadError(extractErrorMessage(error, 'Failed to refresh dashboard data.'));
         } finally {
-            setLoading(false);
+            if (seq === fetchSeqRef.current) {
+                setLoading(false);
+            }
         }
     }, [page, statusFilter]);
 

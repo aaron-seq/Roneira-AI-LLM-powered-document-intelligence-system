@@ -72,12 +72,6 @@ interface ChatMessage {
     error?: string;
 }
 
-interface IndexedDocumentSummary {
-    document_id: string;
-    filename?: string | null;
-    status: string;
-}
-
 interface LlmHealthComponent {
     status?: string;
     detail?: string;
@@ -116,7 +110,7 @@ const AIChat = () => {
     });
     const [inputValue, setInputValue] = useState('');
     const [isLoading, setIsLoading] = useState(false);
-    const [documents, setDocuments] = useState<IndexedDocumentSummary[]>([]);
+    const [searchableCount, setSearchableCount] = useState(0);
     const [detailedMode, setDetailedMode] = useState(false);
     const [expandedRefs, setExpandedRefs] = useState<string[]>([]);
     const [settingsOpen, setSettingsOpen] = useState(false);
@@ -152,14 +146,13 @@ const AIChat = () => {
 
     const fetchDocuments = useCallback(async () => {
         try {
-            const response = await apiClient.get<{ documents?: IndexedDocumentSummary[] }>(
-                '/documents?limit=100',
-            );
-            if (response.data?.documents) {
-                setDocuments(response.data.documents);
-            }
+            // Only completed documents can be cited, so only those are counted.
+            const response = await apiClient.get<{ total?: number }>('/documents', {
+                params: { limit: 1, status_filter: 'completed' },
+            });
+            setSearchableCount(response.data?.total ?? 0);
         } catch {
-            // Non-blocking: header count simply reflects loaded list.
+            // Non-blocking: the count is informational.
         }
     }, []);
 
@@ -299,8 +292,10 @@ const AIChat = () => {
     };
 
     const copyToClipboard = (text: string) => {
-        navigator.clipboard.writeText(text);
-        toast.success('Copied to clipboard');
+        navigator.clipboard
+            ?.writeText(text)
+            .then(() => toast.success('Copied to clipboard'))
+            .catch(() => toast.error('Could not copy to clipboard'));
     };
 
     const regenerateResponse = async (messageId: string) => {
@@ -434,7 +429,7 @@ const AIChat = () => {
                                 </Box>
                             </Typography>
                             <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                                {documents.length} documents available · Chat history lasts only for
+                                {searchableCount} documents available · Chat history lasts only for
                                 the current server process and clears on server restart.
                             </Typography>
                         </Box>
