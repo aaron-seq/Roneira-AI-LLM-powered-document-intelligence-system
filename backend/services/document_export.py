@@ -12,7 +12,7 @@ the same rule the API follows, for the same reason.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 
 def _lines_for_entities(entities: Dict[str, List[str]]) -> List[str]:
@@ -109,6 +109,16 @@ def render_markdown(document: Dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _page_label(left: Optional[int], right: Optional[int]) -> str:
+    """Name the page on each side, worded like formatComparisonPageLabel in the UI."""
+    if left and left == right:
+        return f" — page {left}"
+    sides = [
+        f"{side} p. {page}" for side, page in (("left", left), ("right", right)) if page
+    ]
+    return f" — {', '.join(sides)}" if sides else ""
+
+
 def render_comparison_markdown(comparison: Dict[str, Any]) -> str:
     """Render a document comparison as Markdown."""
     left = comparison.get("left_filename") or comparison.get("left_document_id")
@@ -126,9 +136,8 @@ def render_comparison_markdown(comparison: Dict[str, Any]) -> str:
     ]
 
     for change in comparison.get("changes", []):
-        page = change.get("left_page") or change.get("right_page")
-        heading = change["kind"].title() + (f" (page {page})" if page else "")
-        lines += [f"## {heading}", ""]
+        pages = _page_label(change.get("left_page"), change.get("right_page"))
+        lines += [f"## {change['kind'].title()}{pages}", ""]
         for paragraph in change.get("left", []):
             lines.append(f"- ~~{paragraph}~~")
         for paragraph in change.get("right", []):

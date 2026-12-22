@@ -145,6 +145,32 @@ class TestComparisonEndpoint:
         assert body["changes"], "the documents differ"
         assert body["similarity"] < 1.0
 
+    def test_the_diff_runs_off_the_event_loop(self, client, auth_headers, monkeypatch):
+        """#76: a large diff is CPU-bound and would stall every other request."""
+        import asyncio
+
+        on_loop = []
+
+        def spy(left_text, right_text):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(True)
+            except RuntimeError:
+                on_loop.append(False)
+            return compare_documents(left_text, right_text)
+
+        monkeypatch.setattr("backend.api.routers.documents.compare_documents", spy)
+        document_id = _upload(client, auth_headers, "threaded.txt", CONTRACT_V1)
+
+        response = client.get(
+            "/api/documents/compare",
+            headers=auth_headers,
+            params={"left": document_id, "right": document_id},
+        )
+
+        assert response.status_code == 200, response.text
+        assert on_loop == [False]
+
     def test_the_literal_path_is_not_read_as_a_document_id(self, client, auth_headers):
         """`/compare` must not be matched by `/{document_id}`.
 
