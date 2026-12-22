@@ -103,8 +103,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
      */
     useEffect(() => {
         const handleUnauthorized = () => {
+            // Conversations are stored per user, so the same person finds theirs
+            // again after signing back in. Signing out clears them.
             localStorage.removeItem(TOKEN_STORAGE_KEY);
-            clearAllChatSessions(safeSessionStorage());
             setUser(null);
             setError('Your session has expired. Please sign in again.');
         };

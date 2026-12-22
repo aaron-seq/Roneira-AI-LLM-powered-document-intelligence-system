@@ -37,7 +37,7 @@ import {
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { apiClient } from '../../api/client';
+import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { palette } from '../../styles/palette';
 import { extractErrorMessage } from '../../utils/errors';
@@ -68,7 +68,6 @@ interface ChatMessage {
     timestamp: Date;
     references?: DocumentReference[];
     isLoading?: boolean;
-    isDetailed?: boolean;
     grounded?: boolean;
     embeddingsAreReal?: boolean;
     error?: string;
@@ -122,7 +121,6 @@ const AIChat = () => {
     const [llmHealth, setLlmHealth] = useState<LlmHealthComponent | null>(null);
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
-    const inputRef = useRef<HTMLInputElement>(null);
     const hydratedUserRef = useRef<string | undefined>(userId);
 
     // Re-hydrate if user identity resolves after mount (e.g. /auth/me check completes).
@@ -140,35 +138,35 @@ const AIChat = () => {
     }, [userId]);
 
     // The transcript outlives the server's memory, which a restart empties. Compare
-    // the two on opening so the page never implies context the server has lost.
-    useEffect(() => {
-        const opened = loadChatSession(getSafeSessionStorage(), userId);
-        if (!opened || countStoredMessages(opened.messages) === 0) return;
-
-        let cancelled = false;
-        apiClient
-            .get<{ messages?: Array<{ role: string; content: string }> }>(
-                `/memory/${opened.sessionId}`,
-            )
-            .then((response) => {
-                if (cancelled) return;
+    // the two before relying on it, so the page never implies context the server
+    // has lost and never counts turns the server does not hold.
+    const markForgotten = useCallback(
+        async (transcript: ChatMessage[], session: string): Promise<ChatMessage[]> => {
+            if (countStoredMessages(transcript) === 0) return transcript;
+            try {
+                const response = await apiClient.get<{
+                    messages?: Array<{ role: string; content: string }>;
+                }>(`/memory/${session}`);
                 const forgotten = findForgottenAnswerIds(
-                    opened.messages,
+                    transcript,
                     response.data?.messages ?? [],
                 );
-                if (forgotten.size === 0) return;
-                setMessages((prev) =>
-                    prev.map((msg) =>
-                        forgotten.has(msg.id) ? { ...msg, forgotten: true } : msg,
-                    ),
-                );
-            })
-            .catch(() => undefined);
+                if (forgotten.size === 0) return transcript;
+                const mark = (list: ChatMessage[]) =>
+                    list.map((msg) => (forgotten.has(msg.id) ? { ...msg, forgotten: true } : msg));
+                setMessages(mark);
+                return mark(transcript);
+            } catch {
+                return transcript;
+            }
+        },
+        [],
+    );
 
-        return () => {
-            cancelled = true;
-        };
-    }, [userId]);
+    useEffect(() => {
+        const opened = loadChatSession(getSafeSessionStorage(), userId);
+        if (opened) markForgotten(opened.messages as ChatMessage[], opened.sessionId);
+    }, [userId, markForgotten]);
 
     // Persist active session & non-loading turns in sessionStorage keyed by user_id.
     useEffect(() => {
@@ -248,7 +246,7 @@ const AIChat = () => {
             truncateHistoryTo,
         });
 
-        const response = await apiClient.post('/chat', payload);
+        const response = await apiClient.post('/chat', payload, { timeout: CHAT_TIMEOUT_MS });
         if (typeof response.data?.model === 'string' && response.data.model.trim()) {
             setActiveModel(response.data.model.trim());
         }
@@ -272,7 +270,6 @@ const AIChat = () => {
             content: '',
             timestamp: new Date(),
             isLoading: true,
-            isDetailed: detailedMode,
         };
 
         setMessages((prev) => [...prev, userMessage, assistantMessage]);
@@ -283,7 +280,7 @@ const AIChat = () => {
             const data = await queryLLM(
                 promptText,
                 detailedMode,
-                countStoredMessages(messages),
+                countStoredMessages(await markForgotten(messages, sessionId)),
             );
             setMessages((prev) =>
                 prev.map((msg) =>
@@ -338,11 +335,22 @@ const AIChat = () => {
 
     const regenerateResponse = async (messageId: string) => {
         if (isLoading) return;
-        const prepared = prepareRegenerate(messages, messageId);
-        if (!prepared) return;
+        const target = messages.findIndex((msg) => msg.id === messageId);
+        if (
+            target < messages.length - 1 &&
+            !window.confirm('Regenerating this answer removes the messages after it. Continue?')
+        ) {
+            return;
+        }
 
-        setMessages(prepared.nextMessages);
         setIsLoading(true);
+        const current = await markForgotten(messages, sessionId);
+        const prepared = prepareRegenerate(current, messageId);
+        if (!prepared) {
+            setIsLoading(false);
+            return;
+        }
+        setMessages(prepared.nextMessages);
 
         try {
             const data = await queryLLM(
@@ -371,18 +379,8 @@ const AIChat = () => {
                 'An error occurred while regenerating.',
             );
             toast.error(errorMessage);
-            setMessages((prev) =>
-                prev.map((msg) =>
-                    msg.id === messageId
-                        ? {
-                              ...msg,
-                              content: errorMessage,
-                              isLoading: false,
-                              error: errorMessage,
-                          }
-                        : msg,
-                ),
-            );
+            // Whatever the server did with it, the next request compares histories.
+            setMessages(current);
         } finally {
             setIsLoading(false);
         }
@@ -522,6 +520,8 @@ const AIChat = () => {
 
             {/* Messages Area */}
             <Box
+                role="log"
+                aria-label="Conversation"
                 sx={{
                     flex: 1,
                     overflowY: 'auto',
@@ -921,13 +921,12 @@ const AIChat = () => {
                     }}
                 >
                     <TextField
-                        ref={inputRef}
                         fullWidth
                         placeholder="Ask about your documents..."
                         value={inputValue}
                         onChange={(e) => setInputValue(e.target.value)}
                         onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey) {
+                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                                 e.preventDefault();
                                 handleSend();
                             }

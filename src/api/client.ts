@@ -6,12 +6,18 @@ const API_BASE_URL = import.meta.env?.VITE_API_URL || '/api';
 
 export { ApiError, UNAUTHORIZED_EVENT };
 
+/**
+ * As long as nginx waits. The model alone may take OLLAMA_TIMEOUT (120s), and
+ * giving up first would hide the server's own fallback answer.
+ */
+export const CHAT_TIMEOUT_MS = 300000;
+
 export const apiClient = axios.create({
     baseURL: API_BASE_URL,
     headers: {
         'Content-Type': 'application/json',
     },
-    // Matches OLLAMA_TIMEOUT=120s and accommodates large multi-page uploads.
+    // Room for large multi-page uploads.
     timeout: 120000,
 });
 

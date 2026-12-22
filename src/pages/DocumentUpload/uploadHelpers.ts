@@ -51,38 +51,6 @@ export function formatAllowedExtensionsLabel(extensions: string[]): string {
     return extensions.map((ext) => ext.replace(/^\./, '').toUpperCase()).join(', ');
 }
 
-function asNumberArray(val: unknown): number[] {
-    if (!Array.isArray(val)) return [];
-    return val.filter((entry): entry is number => typeof entry === 'number' && Number.isFinite(entry));
-}
-
-export function extractOcrSkippedPages(payload: unknown): number[] {
-    if (!payload || typeof payload !== 'object') return [];
-    const obj = payload as Record<string, unknown>;
-    const meta =
-        obj.metadata && typeof obj.metadata === 'object'
-            ? (obj.metadata as Record<string, unknown>)
-            : undefined;
-    const resultMeta =
-        obj.result &&
-        typeof obj.result === 'object' &&
-        (obj.result as Record<string, unknown>).metadata &&
-        typeof (obj.result as Record<string, unknown>).metadata === 'object'
-            ? ((obj.result as Record<string, unknown>).metadata as Record<string, unknown>)
-            : undefined;
-
-    const candidates = [
-        ...asNumberArray(obj.ocr_skipped_pages),
-        ...asNumberArray(obj.pages_without_text_layer),
-        ...asNumberArray(meta?.ocr_skipped_pages),
-        ...asNumberArray(meta?.pages_without_text_layer),
-        ...asNumberArray(resultMeta?.ocr_skipped_pages),
-        ...asNumberArray(resultMeta?.pages_without_text_layer),
-    ];
-
-    return Array.from(new Set(candidates)).sort((a, b) => a - b);
-}
-
 export function canRetryUpload(item: { uploadStatus: string }): boolean {
     return item.uploadStatus === 'error';
 }
@@ -91,37 +59,21 @@ export function countPendingUploads(items: Array<{ uploadStatus: string }>): num
     return items.filter((item) => item.uploadStatus === 'idle' || item.uploadStatus === 'error').length;
 }
 
-export function stopPoll(
-    polls: Record<string, ReturnType<typeof setInterval>>,
-    docId: string,
-    clearFn: (handle: ReturnType<typeof setInterval>) => void = clearInterval,
-): void {
-    const handle = polls[docId];
-    if (handle !== undefined) {
-        clearFn(handle);
-        delete polls[docId];
-    }
+/** How often the page asks for progress. One request covers every document. */
+export const POLL_INTERVAL_MS = 3000;
+
+/** How long to wait after a failed poll. A 429 says when to come back. */
+export function pollDelayAfterError(error: unknown): number {
+    const retryAfter = normalizeApiError(error).retryAfterSeconds ?? 0;
+    return Math.max(POLL_INTERVAL_MS, retryAfter * 1000);
 }
 
-export function stopAllPolls(
-    polls: Record<string, ReturnType<typeof setInterval>>,
-    clearFn: (handle: ReturnType<typeof setInterval>) => void = clearInterval,
-): void {
-    for (const docId of Object.keys(polls)) {
-        stopPoll(polls, docId, clearFn);
-    }
-}
-
-export function shouldStopPollingOnError(error: unknown): boolean {
-    const normalized = normalizeApiError(error);
-    return normalized.statusCode === 401 || normalized.statusCode === 404;
-}
-
-export interface BoundedQueueOptions<T> {
+export interface BoundedQueueOptions<T, R> {
     maxConcurrent?: number;
     maxRetriesOn429?: number;
     sleep?: (ms: number) => Promise<void>;
-    onItemStart?: (item: T) => void;
+    /** Called as soon as an item succeeds or finally fails. */
+    onItemSettled?: (result: QueueResult<T, R>) => void;
     shouldContinue?: () => boolean;
 }
 
@@ -135,7 +87,7 @@ export interface QueueResult<T, R> {
 export async function runBoundedUploadQueue<T, R>(
     items: T[],
     worker: (item: T) => Promise<R>,
-    options?: BoundedQueueOptions<T>,
+    options?: BoundedQueueOptions<T, R>,
 ): Promise<Array<QueueResult<T, R>>> {
     if (items.length === 0) return [];
 
@@ -169,14 +121,13 @@ export async function runBoundedUploadQueue<T, R>(
             nextIndex += 1;
 
             const item = items[currentIndex];
-            options?.onItemStart?.(item);
 
             for (let attempt = 0; attempt <= maxRetriesOn429; attempt += 1) {
                 if (activeCooldown) {
                     await activeCooldown;
                 }
                 if (shouldStop()) {
-                    return;
+                    break;
                 }
                 try {
                     const value = await worker(item);
@@ -197,6 +148,9 @@ export async function runBoundedUploadQueue<T, R>(
                     }
                     break;
                 }
+            }
+            if (results[currentIndex]) {
+                options?.onItemSettled?.(results[currentIndex]);
             }
         }
     };

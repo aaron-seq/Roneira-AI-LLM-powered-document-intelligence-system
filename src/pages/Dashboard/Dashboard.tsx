@@ -231,10 +231,13 @@ const Dashboard = () => {
     const [deleteTarget, setDeleteTarget] = useState<DocumentListItem | null>(null);
     const [isDeleting, setIsDeleting] = useState(false);
     const fetchSeqRef = useRef(0);
+    const isFetchingRef = useRef(false);
+    const listHeadingRef = useRef<HTMLHeadingElement>(null);
 
     const fetchData = useCallback(async () => {
         const seq = fetchSeqRef.current + 1;
         fetchSeqRef.current = seq;
+        isFetchingRef.current = true;
         try {
             // apiClient sends the bearer token; /health stays readable even when unauthenticated.
             const params: Record<string, string | number> = {
@@ -253,8 +256,15 @@ const Dashboard = () => {
             if (seq !== fetchSeqRef.current) return;
 
             if (docsRes.status === 'fulfilled') {
-                setDocuments(docsRes.value.data?.documents ?? []);
-                setTotalDocs(docsRes.value.data?.total ?? 0);
+                const listed = docsRes.value.data?.documents ?? [];
+                const listedTotal = docsRes.value.data?.total ?? 0;
+                if (listed.length === 0 && listedTotal > 0 && page > 0) {
+                    // This page emptied out: a delete, or a status that moved on.
+                    setPage(Math.ceil(listedTotal / PAGE_SIZE) - 1);
+                    return;
+                }
+                setDocuments(listed);
+                setTotalDocs(listedTotal);
                 setHasMore(Boolean(docsRes.value.data?.has_more));
                 setLoadError(null);
             } else {
@@ -268,6 +278,7 @@ const Dashboard = () => {
             setLoadError(extractErrorMessage(error, 'Failed to refresh dashboard data.'));
         } finally {
             if (seq === fetchSeqRef.current) {
+                isFetchingRef.current = false;
                 setLoading(false);
             }
         }
@@ -275,7 +286,10 @@ const Dashboard = () => {
 
     useEffect(() => {
         fetchData();
-        const intervalId = setInterval(fetchData, 15000);
+        const intervalId = setInterval(() => {
+            // Starting another would discard an answer that is only slow.
+            if (!isFetchingRef.current) fetchData();
+        }, 15000);
         return () => clearInterval(intervalId);
     }, [fetchData]);
 
@@ -285,13 +299,10 @@ const Dashboard = () => {
         try {
             await apiClient.delete(`/documents/${deleteTarget.document_id}`);
             toast.success(`Deleted ${deleteTarget.filename || deleteTarget.document_id}`);
-            const deletingLastOnPage = documents.length === 1 && page > 0;
             setDeleteTarget(null);
-            if (deletingLastOnPage) {
-                setPage((prev) => Math.max(0, prev - 1));
-            } else {
-                await fetchData();
-            }
+            await fetchData();
+            // The button that opened the dialog went with its row.
+            listHeadingRef.current?.focus();
         } catch (error) {
             toast.error(extractErrorMessage(error, 'Could not delete this document.'));
         } finally {
@@ -580,7 +591,12 @@ const Dashboard = () => {
                                     >
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                             <Timeline sx={{ color: 'text.secondary' }} />
-                                            <Typography variant="h6" sx={{ fontWeight: 700, color: 'text.primary' }}>
+                                            <Typography
+                                                ref={listHeadingRef}
+                                                tabIndex={-1}
+                                                variant="h6"
+                                                sx={{ fontWeight: 700, color: 'text.primary' }}
+                                            >
                                                 Your documents
                                             </Typography>
                                         </Box>
@@ -591,6 +607,7 @@ const Dashboard = () => {
                                                     label={option.label}
                                                     size="small"
                                                     clickable
+                                                    aria-pressed={statusFilter === option.value}
                                                     color={statusFilter === option.value ? 'primary' : 'default'}
                                                     variant={statusFilter === option.value ? 'filled' : 'outlined'}
                                                     onClick={() => {
@@ -613,7 +630,7 @@ const Dashboard = () => {
                                             <Skeleton variant="rounded" height={56} />
                                             <Skeleton variant="rounded" height={56} />
                                         </Stack>
-                                    ) : documents.length === 0 ? (
+                                    ) : loadError && documents.length === 0 ? null : documents.length === 0 ? (
                                         <Box sx={{ py: 4, textAlign: 'center' }}>
                                             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
                                                 {statusFilter === 'all'

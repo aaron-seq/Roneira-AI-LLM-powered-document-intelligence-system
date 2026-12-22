@@ -6,15 +6,13 @@ import {
     canRetryUpload,
     countPendingUploads,
     DEFAULT_SUPPORTED_FORMATS,
-    extractOcrSkippedPages,
     formatAllowedExtensionsLabel,
+    POLL_INTERVAL_MS,
+    pollDelayAfterError,
     runBoundedUploadQueue,
-    shouldStopPollingOnError,
-    stopAllPolls,
-    stopPoll,
 } from '../../src/pages/DocumentUpload/uploadHelpers.ts';
 
-test('DEFAULT_SUPPORTED_FORMATS matches backend allow-list and 50MB cap', () => {
+test('the fallback formats cover the documented types and the 50MB cap', () => {
     for (const ext of ['.pdf', '.docx', '.txt', '.md', '.csv', '.png', '.jpg', '.jpeg', '.tiff', '.tif']) {
         assert.ok(DEFAULT_SUPPORTED_FORMATS.extensions.includes(ext), `Missing ${ext}`);
     }
@@ -34,13 +32,6 @@ test('buildDropzoneAccept maps all supported extensions cleanly', () => {
 test('formatAllowedExtensionsLabel produces clean uppercase summary', () => {
     const label = formatAllowedExtensionsLabel(['.pdf', '.docx', '.txt']);
     assert.equal(label, 'PDF, DOCX, TXT');
-});
-
-test('extractOcrSkippedPages extracts and sorts skipped pages from status or metadata', () => {
-    assert.deepEqual(extractOcrSkippedPages({ ocr_skipped_pages: [5, 2, 5] }), [2, 5]);
-    assert.deepEqual(extractOcrSkippedPages({ metadata: { ocr_skipped_pages: [3, 1] } }), [1, 3]);
-    assert.deepEqual(extractOcrSkippedPages({ pages_without_text_layer: [4] }), [4]);
-    assert.deepEqual(extractOcrSkippedPages({}), []);
 });
 
 test('retry helpers allow retrying error items and count idle + error as uploadable', () => {
@@ -107,24 +98,25 @@ test('runBoundedUploadQueue backs off on 429 using Retry-After and retries clean
     assert.ok(results.every((r) => r.status === 'fulfilled'));
 });
 
-test('stopPoll, stopAllPolls, and shouldStopPollingOnError manage polling lifecycle', () => {
-    const cleared = [];
-    const polls = {
-        a: 101,
-        b: 102,
-    };
-    stopPoll(polls, 'a', (handle) => cleared.push(handle));
-    assert.deepEqual(cleared, [101]);
-    assert.equal('a' in polls, false);
-    assert.equal('b' in polls, true);
+test('#86 a failed poll waits as long as the server asked before trying again', () => {
+    assert.equal(pollDelayAfterError(new ApiError('Slow down', 429, undefined, { retryAfterSeconds: 42 })), 42000);
+    assert.equal(pollDelayAfterError(new ApiError('Unavailable', 503)), POLL_INTERVAL_MS);
+    // One request per tick has to leave most of the 60-a-minute limit for the user.
+    assert.ok(60000 / POLL_INTERVAL_MS <= 30);
+});
 
-    stopAllPolls(polls, (handle) => cleared.push(handle));
-    assert.deepEqual(cleared, [101, 102]);
-    assert.deepEqual(polls, {});
-
-    assert.equal(shouldStopPollingOnError(new ApiError('Not found', 404)), true);
-    assert.equal(shouldStopPollingOnError(new ApiError('Unauthorized', 401)), true);
-    assert.equal(shouldStopPollingOnError(new ApiError('Temporary error', 503)), false);
+test('#62 a failed upload is reported when it fails, not when the batch ends', async () => {
+    const events = [];
+    await runBoundedUploadQueue(
+        ['bad', 'slow'],
+        async (name) => {
+            if (name === 'bad') throw new ApiError('Too large', 413);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            events.push('slow finished');
+        },
+        { onItemSettled: ({ item, status }) => events.push(`${item} ${status}`) },
+    );
+    assert.deepEqual(events, ['bad rejected', 'slow finished', 'slow fulfilled']);
 });
 
 test('runBoundedUploadQueue stops launching remaining items when shouldContinue returns false', async () => {

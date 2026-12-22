@@ -107,7 +107,7 @@ test('#63 prepareRegenerate truncates trailing UI turns and counts non-welcome m
     assert.equal(regenSecond.nextMessages.length, 5);
 });
 
-test('#87 sessionStorage persistence isolates users, strips loading, and clears cleanly', () => {
+test('#87 stored conversations are kept per user and clear cleanly', () => {
     const storage = createMemoryStorage();
     saveChatSession(storage, 'user-1', {
         sessionId: 'sess-u1',
@@ -128,7 +128,12 @@ test('#87 sessionStorage persistence isolates users, strips loading, and clears 
     const loaded1 = loadChatSession(storage, 'user-1');
     assert.ok(loaded1);
     assert.equal(loaded1.sessionId, 'sess-u1');
-    assert.equal(loaded1.messages.length, 1);
+    // Leaving mid-answer keeps the question, as a turn that can be asked again.
+    assert.equal(loaded1.messages.length, 2);
+    assert.equal(loaded1.messages[1].isLoading, false);
+    assert.ok(loaded1.messages[1].error);
+    assert.equal(countStoredMessages(loaded1.messages), 0);
+    assert.equal(prepareRegenerate(loaded1.messages, 'a1').userMessage.content, 'Hi');
     assert.ok(loaded1.messages[0].timestamp instanceof Date);
 
     clearChatSession(storage, 'user-1');
@@ -172,12 +177,19 @@ test('#87 answers the server lost in a restart are found and no longer counted',
         { role: 'user', content: 'Q2' },
         { role: 'assistant', content: 'A2' },
     ]).size, 0);
-    assert.deepEqual([...findForgottenAnswerIds(messages, [])], ['a1', 'a2']);
+    assert.deepEqual(findForgottenAnswerIds(messages, []), new Set(['a1', 'a2']));
     assert.deepEqual(
         [...findForgottenAnswerIds(messages, [
             { role: 'user', content: 'Q2' },
             { role: 'assistant', content: 'A2' },
         ])],
+        ['a1'],
+    );
+
+    // The same words twice on screen but once on the server: the older one is gone.
+    const repeated = transcript(['Q1', 'No model'], ['Q2', 'No model']);
+    assert.deepEqual(
+        [...findForgottenAnswerIds(repeated, [{ role: 'assistant', content: 'No model' }])],
         ['a1'],
     );
 

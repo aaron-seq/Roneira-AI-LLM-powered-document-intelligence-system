@@ -24,31 +24,27 @@ import {
     UploadFile as UploadFileIcon,
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
-import { apiClient, UNAUTHORIZED_EVENT } from '../../api/client';
-import { extractErrorMessage } from '../../utils/errors';
+import { apiClient } from '../../api/client';
+import { extractErrorMessage, isUnauthorized, normalizeApiError } from '../../utils/errors';
 import {
     buildDropzoneAccept,
     canRetryUpload,
     countPendingUploads,
     DEFAULT_SUPPORTED_FORMATS,
-    extractOcrSkippedPages,
     formatAllowedExtensionsLabel,
+    POLL_INTERVAL_MS,
+    pollDelayAfterError,
     runBoundedUploadQueue,
-    shouldStopPollingOnError,
-    stopAllPolls,
-    stopPoll,
     SupportedFormatsConfig,
 } from './uploadHelpers';
 
 interface ProcessingStatus {
     document_id: string;
-    status: 'pending' | 'queued' | 'processing' | 'analyzing' | 'enhancing' | 'completed' | 'failed';
+    status: 'queued' | 'processing' | 'completed' | 'failed';
     progress: number;
     message?: string | null;
     error?: string | null;
-    metadata?: Record<string, unknown>;
     ocr_skipped_pages?: number[];
-    pages_without_text_layer?: number[];
 }
 
 interface FileWithStatus {
@@ -62,6 +58,9 @@ interface FileWithStatus {
 
 const MAX_CONCURRENT_UPLOADS = 2;
 
+const isUnfinished = ({ status }: ProcessingStatus) =>
+    status !== 'completed' && status !== 'failed';
+
 const DocumentUpload = () => {
     const navigate = useNavigate();
     const [files, setFiles] = useState<FileWithStatus[]>([]);
@@ -71,7 +70,6 @@ const DocumentUpload = () => {
     const [dropRejectionErrors, setDropRejectionErrors] = useState<string[]>([]);
     const [isUploading, setIsUploading] = useState(false);
 
-    const activePolls = useRef<Record<string, ReturnType<typeof setInterval>>>({});
     const isMountedRef = useRef(true);
 
     // Fetch backend format capabilities on mount so dropzone & banners stay accurate.
@@ -119,89 +117,81 @@ const DocumentUpload = () => {
         );
     }, []);
 
-    const pollStatus = useCallback(async (docId: string): Promise<boolean> => {
-        if (!isMountedRef.current) return true;
-        try {
-            const response = await apiClient.get<ProcessingStatus>(`/documents/${docId}/status`);
-            if (!isMountedRef.current) return true;
-            const status = response.data;
-
-            if (status.document_id === docId) {
-                if (status.status === 'completed') {
-                    // Best-effort fetch of document detail metadata if skipped-page details are not on /status.
-                    let mergedStatus = status;
-                    if (extractOcrSkippedPages(status).length === 0) {
-                        try {
-                            const detailRes = await apiClient.get(`/documents/${docId}`);
-                            if (!isMountedRef.current) return true;
-                            const detailMeta = detailRes.data?.result?.metadata;
-                            if (detailMeta && typeof detailMeta === 'object') {
-                                mergedStatus = { ...status, metadata: detailMeta };
-                            }
-                        } catch {
-                            // Non-fatal: status completion stands on its own.
-                        }
-                    }
-                    if (!isMountedRef.current) return true;
-                    setProcessingStatuses((prev) => ({ ...prev, [docId]: mergedStatus }));
-                    toast.success('Document processing completed!');
-                    return true;
-                }
-
-                setProcessingStatuses((prev) => ({ ...prev, [docId]: status }));
-                if (status.status === 'failed') {
-                    toast.error(status.error || 'Document processing failed');
-                    return true;
-                }
-            }
-        } catch (error) {
-            if (!isMountedRef.current) return true;
-            if (shouldStopPollingOnError(error)) {
-                const reason = extractErrorMessage(error, 'Document status unavailable.');
-                setProcessingStatuses((prev) => ({
-                    ...prev,
-                    [docId]: {
-                        document_id: docId,
-                        status: 'failed',
-                        progress: prev[docId]?.progress ?? 0,
-                        error: reason,
-                    },
-                }));
-                return true;
-            }
-            console.error(`Polling error for ${docId}:`, error);
-        }
-        return false;
-    }, []);
-
-    const startPollingForDoc = useCallback(
-        (docId: string) => {
-            if (activePolls.current[docId]) return;
-
-            activePolls.current[docId] = setInterval(async () => {
-                const shouldStop = await pollStatus(docId);
-                if (shouldStop) {
-                    stopPoll(activePolls.current, docId);
-                }
-            }, 2000);
-        },
-        [pollStatus],
-    );
-
-    // Clear all active polls on unmount and on 401 unauthorized events.
     useEffect(() => {
         isMountedRef.current = true;
-        const polls = activePolls.current;
-        const handleUnauthorized = () => {
-            stopAllPolls(polls);
-        };
-        window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
         return () => {
             isMountedRef.current = false;
-            window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
-            stopAllPolls(polls);
         };
     }, []);
+
+    const statusesRef = useRef(processingStatuses);
+    statusesRef.current = processingStatuses;
+    const hasUnfinished = Object.values(processingStatuses).some(isUnfinished);
+
+    // One listing covers every document here. A request per document used up the
+    // user's request limit after two or three uploads.
+    useEffect(() => {
+        if (!hasUnfinished) return;
+        let cancelled = false;
+        let timer: ReturnType<typeof setTimeout>;
+
+        const poll = async () => {
+            let delay = POLL_INTERVAL_MS;
+            try {
+                const listing = await apiClient.get<{ documents: ProcessingStatus[] }>(
+                    '/documents',
+                    { params: { limit: 100 } },
+                );
+                const latest = new Map(listing.data.documents.map((d) => [d.document_id, d]));
+                const watched = Object.values(statusesRef.current).filter(isUnfinished);
+
+                // Deleted elsewhere, or older than the newest 100: ask about one.
+                const unlisted = watched.find((s) => !latest.has(s.document_id))?.document_id;
+                if (unlisted) {
+                    try {
+                        const single = await apiClient.get<ProcessingStatus>(
+                            `/documents/${unlisted}/status`,
+                        );
+                        latest.set(unlisted, single.data);
+                    } catch (error) {
+                        if (normalizeApiError(error).statusCode !== 404) throw error;
+                        latest.set(unlisted, {
+                            document_id: unlisted,
+                            status: 'failed',
+                            progress: 0,
+                            error: extractErrorMessage(error, 'Document status unavailable.'),
+                        });
+                    }
+                }
+                if (cancelled) return;
+
+                const changed = watched.flatMap((s) => latest.get(s.document_id) ?? []);
+                setProcessingStatuses((prev) => ({
+                    ...prev,
+                    ...Object.fromEntries(
+                        changed.filter((s) => prev[s.document_id]).map((s) => [s.document_id, s]),
+                    ),
+                }));
+                for (const status of changed) {
+                    if (status.status === 'completed') {
+                        toast.success('Document processing completed!');
+                    } else if (status.status === 'failed') {
+                        toast.error(status.error || 'Document processing failed');
+                    }
+                }
+            } catch (error) {
+                if (cancelled || isUnauthorized(error)) return;
+                delay = pollDelayAfterError(error);
+            }
+            timer = setTimeout(poll, delay);
+        };
+
+        timer = setTimeout(poll, POLL_INTERVAL_MS);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [hasUnfinished]);
 
     const onDrop = useCallback((acceptedFiles: FileWithPath[]) => {
         setDropRejectionErrors([]);
@@ -245,13 +235,13 @@ const DocumentUpload = () => {
     const removeFile = (localId: string) => {
         const target = files.find((item) => item.localId === localId);
         if (target?.id) {
-            stopPoll(activePolls.current, target.id);
+            const { [target.id]: _removed, ...rest } = processingStatuses;
+            setProcessingStatuses(rest);
         }
         setFiles((prev) => prev.filter((item) => item.localId !== localId));
     };
 
     const handleClearAll = () => {
-        stopAllPolls(activePolls.current);
         setFiles([]);
         setProcessingStatuses({});
         setDropRejectionErrors([]);
@@ -267,7 +257,7 @@ const DocumentUpload = () => {
 
         setIsUploading(true);
 
-        const results = await runBoundedUploadQueue(
+        await runBoundedUploadQueue(
             targets,
             async (fileWrapper) => {
                 updateFileState(fileWrapper.localId, {
@@ -308,32 +298,28 @@ const DocumentUpload = () => {
                     ...prev,
                     [document_id]: { document_id, status: 'queued', progress: 0 },
                 }));
-                startPollingForDoc(document_id);
                 return document_id;
             },
             {
                 maxConcurrent: MAX_CONCURRENT_UPLOADS,
                 maxRetriesOn429: 2,
                 shouldContinue: () => isMountedRef.current,
+                onItemSettled: (result) => {
+                    if (result.status !== 'rejected' || !isMountedRef.current) return;
+                    const message = extractErrorMessage(
+                        result.error,
+                        'Upload failed. Please try again.',
+                    );
+                    updateFileState(result.item.localId, {
+                        uploadStatus: 'error',
+                        errorMessage: message,
+                    });
+                    toast.error(`Failed to upload ${result.item.file.name}: ${message}`);
+                },
             },
         );
 
         if (!isMountedRef.current) return;
-
-        for (const result of results) {
-            if (!result) continue;
-            if (result.status === 'rejected') {
-                const message = extractErrorMessage(
-                    result.error,
-                    'Upload failed. Please try again.',
-                );
-                updateFileState(result.item.localId, {
-                    uploadStatus: 'error',
-                    errorMessage: message,
-                });
-                toast.error(`Failed to upload ${result.item.file.name}: ${message}`);
-            }
-        }
 
         setIsUploading(false);
     };
@@ -424,7 +410,7 @@ const DocumentUpload = () => {
                                 procStatus?.status === 'failed';
                             const isDone = procStatus?.status === 'completed';
                             const skippedPages = procStatus
-                                ? extractOcrSkippedPages(procStatus)
+                                ? (procStatus.ocr_skipped_pages ?? [])
                                 : [];
 
                             return (

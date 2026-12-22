@@ -33,7 +33,7 @@ import {
     WarningAmber,
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
-import { apiClient } from '../../api/client';
+import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { palette } from '../../styles/palette';
 import { extractErrorMessage } from '../../utils/errors';
 import {
@@ -329,6 +329,7 @@ const DocumentViewer = () => {
                     documentId: targetId,
                     ragTopK: 3,
                 }),
+                { timeout: CHAT_TIMEOUT_MS },
             );
             if (activeDocumentIdRef.current !== targetId) return;
 
@@ -569,6 +570,7 @@ const DocumentViewer = () => {
                                 size="small"
                                 startIcon={<DeleteSweep fontSize="small" />}
                                 onClick={handleClearDocumentChat}
+                                disabled={isAnswering}
                             >
                                 Clear
                             </Button>
@@ -579,7 +581,11 @@ const DocumentViewer = () => {
                         server process.
                     </Typography>
 
-                    <Box sx={{ flexGrow: 1, overflowY: 'auto', mb: 2 }}>
+                    <Box
+                        role="log"
+                        aria-label="Conversation about this document"
+                        sx={{ flexGrow: 1, overflowY: 'auto', mb: 2 }}
+                    >
                         {chatHistory.length === 0 && (
                             <Typography variant="body2" color="text.secondary">
                                 Answers here are drawn only from this document, and say so when
@@ -731,7 +737,7 @@ const DocumentViewer = () => {
                             value={question}
                             onChange={(e) => setQuestion(e.target.value)}
                             onKeyDown={(e) => {
-                                if (e.key === 'Enter' && !e.shiftKey) {
+                                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                                     e.preventDefault();
                                     handleAskQuestion();
                                 }
@@ -765,7 +771,11 @@ const DocumentViewer = () => {
                             displayEmpty
                             value={compareWith}
                             inputProps={{ 'aria-label': 'Document to compare with' }}
-                            onChange={(e) => setCompareWith(e.target.value)}
+                            onChange={(e) => {
+                                setCompareWith(e.target.value);
+                                setComparison(null);
+                            }}
+                            disabled={isComparing}
                             sx={{ minWidth: 260 }}
                         >
                             <MenuItem value="">

@@ -80,19 +80,25 @@ export function countStoredMessages(messages: ChatMessageLike[]): number {
     return messages.filter((_, index) => isStoredAnswer(messages, index)).length * 2;
 }
 
-/** Ids of the answers on screen that are missing from the server's history. */
+/**
+ * Ids of the answers on screen that are missing from the server's history.
+ *
+ * Matched from the newest backwards, each server answer once, because the same
+ * text can appear many times ("The language model is not running").
+ */
 export function findForgottenAnswerIds(
     messages: ChatMessageLike[],
     serverMessages: Array<{ role: string; content: string }>,
 ): Set<string> {
-    const onServer = new Set(
-        serverMessages.filter((m) => m.role === 'assistant').map((m) => m.content),
-    );
-    return new Set(
-        messages
-            .filter((m, index) => isStoredAnswer(messages, index) && !onServer.has(m.content))
-            .map((m) => m.id),
-    );
+    const onServer = serverMessages.filter((m) => m.role === 'assistant').map((m) => m.content);
+    const forgotten = new Set<string>();
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (!isStoredAnswer(messages, index)) continue;
+        const match = onServer.lastIndexOf(messages[index].content);
+        if (match === -1) forgotten.add(messages[index].id);
+        else onServer.length = match;
+    }
+    return forgotten;
 }
 
 export function prepareRegenerate<T extends ChatMessageLike>(
@@ -149,6 +155,8 @@ export function deriveModelDisplay(
     return { label: 'Checking server...', isDegraded: false };
 }
 
+const INTERRUPTED = 'You left before this answer arrived. Regenerate it to try again.';
+
 export function getChatSessionKey(userId?: string | null): string {
     return `${CHAT_SESSION_KEY_PREFIX}${userId || 'anonymous'}`;
 }
@@ -161,7 +169,13 @@ export function saveChatSession(
     if (!storage) return;
     try {
         const sanitizedMessages = state.messages
-            .filter((msg) => !msg.isLoading)
+            // Replaced as soon as the answer arrives. If the page is left first,
+            // this keeps the question answerable instead of stranding it.
+            .map((msg) =>
+                msg.isLoading
+                    ? { ...msg, isLoading: false, content: INTERRUPTED, error: INTERRUPTED }
+                    : msg,
+            )
             .map((msg) => ({
                 ...msg,
                 timestamp:
