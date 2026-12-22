@@ -79,6 +79,36 @@ class TestUploadAcceptance:
         assert response.status_code == 202
         assert response.json()["detected_type"] == "application/pdf"
 
+    @pytest.mark.asyncio
+    async def test_a_failed_insert_does_not_strand_the_stored_file(
+        self, tmp_path, monkeypatch
+    ):
+        """#65: with no row pointing at it, nothing would ever delete the file."""
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from starlette.datastructures import UploadFile
+
+        from backend.services.document_processor import DocumentProcessorService
+
+        processor = DocumentProcessorService(
+            repository=SimpleNamespace(
+                create=AsyncMock(side_effect=RuntimeError("database is locked"))
+            ),
+            retrieval_service=SimpleNamespace(),
+            llm_service=SimpleNamespace(),
+        )
+        stored = tmp_path / "stored.txt"
+        monkeypatch.setattr(processor, "_storage_path", lambda *_: str(stored))
+
+        with pytest.raises(RuntimeError, match="database is locked"):
+            await processor.accept_upload(
+                UploadFile(io.BytesIO(b"Quarterly report"), filename="a.txt"), "owner"
+            )
+        processor.repository.create.assert_awaited_once()
+        assert not stored.exists()
+
 
 class TestProcessingPipeline:
     def test_document_reaches_completed(self, processed_document):
@@ -407,6 +437,52 @@ class TestMidFlightDeletion:
         assert not os.path.exists(file_path)
 
     @pytest.mark.asyncio
+    async def test_delete_while_indexing_leaves_no_vectors(
+        self, client, app, tmp_path, monkeypatch
+    ):
+        """The vectors are written after the delete, so indexing must undo them."""
+        from backend.services.vector_store_service import RetrievalScope
+
+        processor = app.state.container.document_processor
+        embedder = processor.retrieval_service.embedding_service
+        doc_id = "doc-delete-during-index"
+        source = tmp_path / "racing.txt"
+        source.write_text("Transient document deleted while indexing.")
+        await processor.repository.create(
+            document_id=doc_id,
+            owner_id="racing_owner",
+            filename="racing.txt",
+            size_bytes=42,
+            checksum="abc123",
+            storage_path=str(source),
+        )
+
+        real_embed = embedder.embed_texts
+        deleted = []
+
+        async def delete_then_embed(texts):
+            deleted.append(await processor.delete_document(doc_id, "racing_owner"))
+            return await real_embed(texts)
+
+        monkeypatch.setattr(embedder, "embed_texts", delete_then_embed)
+        await processor.process_document(
+            document_id=doc_id,
+            owner_id="racing_owner",
+            file_path=str(source),
+            options={"enhance_with_ai": False},
+            filename="racing.txt",
+        )
+
+        assert deleted == [True]
+        query = (await embedder.embed_text("Transient document")).embedding
+        assert (
+            await processor.retrieval_service.vector_store.search(
+                query, scope=RetrievalScope(document_ids=[doc_id])
+            )
+            == []
+        )
+
+    @pytest.mark.asyncio
     async def test_replace_chunks_aborts_when_parent_document_is_missing(self, app):
         repo = app.state.container.document_repository
         inserted = await repo.replace_chunks(
@@ -474,6 +550,58 @@ class TestReindexing:
         assert status_after["chunk_count"] == data["chunks_indexed"]
 
         client.delete(f"/api/documents/{doc_id}", headers=headers)
+
+    def test_caller_metadata_cannot_replace_system_fields(self, client, app):
+        """A forged page_number would be cited as the page the text came from."""
+        headers = _mint_headers(app, "reindex_meta_user")
+        upload = _upload(client, headers, "meta.txt", b"Unpaginated Zephyr clause.")
+        doc_id = upload.json()["document_id"]
+        _wait_for_terminal(client, headers, doc_id)
+
+        forged = {
+            "page_number": 99,
+            "owner_id": "someone_else",
+            "document_id": "another-doc",
+            "chunk_index": 7,
+        }
+        response = client.post(
+            f"/api/documents/{doc_id}/index",
+            headers=headers,
+            json={"metadata": {**forged, "": forged, "tag": "kept"}},
+        )
+        assert response.status_code == 200, response.text
+
+        results = client.post(
+            "/api/search",
+            headers=headers,
+            json={"query": "Zephyr clause", "document_id": doc_id},
+        ).json()["results"]
+        assert [r["document_id"] for r in results] == [doc_id]
+        metadata = results[0]["metadata"]
+        assert "page_number" not in metadata
+        assert metadata["owner_id"] == "reindex_meta_user"
+        assert metadata["chunk_index"] == 0
+        assert metadata["tag"] == "kept"
+        client.delete(f"/api/documents/{doc_id}", headers=headers)
+
+    def test_index_failure_does_not_expose_the_exception(self, client, app, monkeypatch):
+        headers = _mint_headers(app, "reindex_fail_user")
+        upload = _upload(client, headers, "fail.txt", b"Zephyr clause to re-index.")
+        doc_id = upload.json()["document_id"]
+        _wait_for_terminal(client, headers, doc_id)
+
+        async def fail_embed(_texts):
+            raise RuntimeError("no such file: /srv/models/internal.bin")
+
+        monkeypatch.setattr(
+            app.state.container.retrieval_service.embedding_service,
+            "embed_texts",
+            fail_embed,
+        )
+        response = client.post(f"/api/documents/{doc_id}/index", headers=headers, json={})
+
+        assert response.status_code == 500
+        assert response.json()["detail"] == "The document could not be indexed."
 
     @pytest.mark.asyncio
     async def test_embed_failure_does_not_wipe_existing_vectors(self, app, monkeypatch):

@@ -24,7 +24,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from backend.common.helpers import extract_text_from_file
+from backend.common.helpers import TextExtractionError, extract_text_from_file
 from backend.core.config import get_settings
 from backend.core.models import DocumentStatus
 from backend.observability.structured_logging import get_logger, with_correlation_id
@@ -32,6 +32,7 @@ from backend.repositories.document_repository import DocumentRepository
 from backend.services.document_insights import build_insights, summarise
 from backend.services.file_validation import (
     ValidatedUpload,
+    _remove_quietly,
     save_upload_stream,
 )
 from backend.services.local_llm_service import LocalLLMService
@@ -117,17 +118,22 @@ class DocumentProcessorService:
             max_bytes=self.settings.max_file_size,
         )
 
-        await self.repository.create(
-            document_id=document_id,
-            owner_id=owner_id,
-            filename=os.path.basename(file.filename),
-            size_bytes=stored.size_bytes,
-            checksum=stored.checksum,
-            content_type=stored.detected_type,
-            file_extension=stored.extension,
-            storage_path=stored.path,
-            processing_options=processing_options or {},
-        )
+        try:
+            await self.repository.create(
+                document_id=document_id,
+                owner_id=owner_id,
+                filename=os.path.basename(file.filename),
+                size_bytes=stored.size_bytes,
+                checksum=stored.checksum,
+                content_type=stored.detected_type,
+                file_extension=stored.extension,
+                storage_path=stored.path,
+                processing_options=processing_options or {},
+            )
+        except Exception:
+            # Without a row nothing would ever find this file to delete it.
+            _remove_quietly(stored.path)
+            raise
 
         logger.info(
             "Accepted upload",
@@ -309,7 +315,15 @@ class DocumentProcessorService:
                 error=str(exc),
                 exc_info=True,
             )
-            await self.repository.mark_failed(document_id, str(exc))
+            # Only extraction errors are written for the uploader. Anything else
+            # can carry paths or driver text, so it stays in the log above.
+            await self.repository.mark_failed(
+                document_id,
+                str(exc)
+                if isinstance(exc, TextExtractionError)
+                else "This document could not be processed because of a server "
+                "error. Please try uploading it again.",
+            )
             await self._maybe_delete_source(document_id, file_path)
             await self._notify(document_id, progress_callback)
             self._record_metrics("error", file_extension, time.perf_counter() - started)
