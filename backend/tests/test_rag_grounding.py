@@ -381,7 +381,7 @@ class TestChatGrounding:
         release_first.set()
         await asyncio.gather(abandoned, follow_up)
 
-        history = await service.memory.get_context_messages("s")
+        history = await service.get_session_history("s")
         assert [m["content"] for m in history] == ["Question two", "Answer two."]
         del abandoned, follow_up
         assert not service._session_locks, "locks must not pile up"
@@ -408,7 +408,7 @@ class TestChatGrounding:
         await asyncio.sleep(0)
         release.set()
         await asyncio.gather(answering, clearing)
-        assert await service.memory.get_context_messages("s") == []
+        assert await service.get_session_history("s") == []
 
     @pytest.mark.asyncio
     async def test_regenerating_the_first_answer_forgets_the_old_one(self):
