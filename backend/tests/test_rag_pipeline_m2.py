@@ -324,6 +324,11 @@ class TestKeywordOnlyRetrieval:
     ):
         from backend.services.retrieval_service import RetrievalService
 
+        # CI has a model installed, so ask for the fallback explicitly.
+        monkeypatch.setattr(
+            "backend.services.embedding_service._load_sentence_transformers",
+            lambda: False,
+        )
         service = RetrievalService(
             collection_name="keyword_only",
             persist_directory=str(tmp_path / "vec_keyword"),
