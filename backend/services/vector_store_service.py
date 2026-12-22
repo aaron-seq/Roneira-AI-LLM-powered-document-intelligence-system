@@ -264,6 +264,14 @@ class VectorStoreService:
 
             existing_meta = getattr(self._collection, "metadata", None) or {}
             existing_dim = existing_meta.get("embedding_dimension")
+            if existing_dim is None:
+                # Created before this was recorded, so measure a stored vector.
+                sample = await loop.run_in_executor(
+                    None,
+                    lambda: self._collection.get(limit=1, include=["embeddings"]),
+                )
+                if sample["ids"]:
+                    existing_dim = len(sample["embeddings"][0])
             existing_model = existing_meta.get("embedding_model")
             if existing_dim is not None and int(existing_dim) != self.embedding_dimension:
                 logger.warning(

@@ -255,6 +255,7 @@ class TestUploadEndpointRejections:
 
         assert _looks_like_text(b"Caf\xe9 receipt total 12.00") is True
         assert _looks_like_text(b"Price \x80100 \x93ok\x94") is True
+        assert _looks_like_text(b"Page one\x0cPage two\r\n\x1a") is True
         assert _looks_like_text(b"Contains\x00nul") is False
         assert _looks_like_text(b"Control\x01\x02bytes") is False
         assert _looks_like_text(b"Invalid\x81control") is False

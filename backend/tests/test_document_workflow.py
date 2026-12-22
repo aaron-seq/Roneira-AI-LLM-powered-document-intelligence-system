@@ -462,6 +462,72 @@ class TestMidFlightDeletion:
         assert retried.status_code == 200
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_step", ["vectors", "row"])
+    async def test_a_failed_delete_does_not_strand_the_document(
+        self, client, app, tmp_path, monkeypatch, failing_step
+    ):
+        """The task stops on seeing the delete, so nothing else would finish the row."""
+        import asyncio
+
+        processor = app.state.container.document_processor
+        doc_id = f"doc-failed-delete-{failing_step}"
+        source = tmp_path / f"{doc_id}.txt"
+        source.write_text("Clause that outlives its delete.")
+        await processor.repository.create(
+            document_id=doc_id,
+            owner_id="failed_delete_owner",
+            filename="clause.txt",
+            size_bytes=32,
+            checksum="abc123",
+            storage_path=str(source),
+        )
+
+        extracting, extract = asyncio.Event(), asyncio.Event()
+        deleting, delete = asyncio.Event(), asyncio.Event()
+
+        async def slow_extract(_path):
+            extracting.set()
+            await extract.wait()
+            return "Clause that outlives its delete.", {"pages": 1, "word_count": 5}
+
+        async def slow_delete(_document_id):
+            deleting.set()
+            await delete.wait()
+            return failing_step != "vectors"
+
+        async def locked(*_args, **_kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(
+            "backend.services.document_processor.extract_text_from_file", slow_extract
+        )
+        monkeypatch.setattr(processor.retrieval_service, "delete_document", slow_delete)
+        monkeypatch.setattr(processor.repository, "delete", locked)
+        processing = asyncio.create_task(
+            processor.process_document(
+                document_id=doc_id,
+                owner_id="failed_delete_owner",
+                file_path=str(source),
+                options={"enhance_with_ai": False},
+                filename="clause.txt",
+            )
+        )
+        await extracting.wait()
+        removal = asyncio.create_task(
+            processor.delete_document(doc_id, "failed_delete_owner")
+        )
+        await deleting.wait()
+        extract.set()
+        await processing
+        delete.set()
+        with pytest.raises(Exception, match=r"was not deleted|database is locked"):
+            await removal
+
+        document = await processor.repository.get(doc_id)
+        assert document.status.value == "failed"
+        assert "delete it again" in document.error
+
+    @pytest.mark.asyncio
     async def test_delete_while_indexing_leaves_no_vectors(
         self, client, app, tmp_path, monkeypatch
     ):
@@ -508,9 +574,9 @@ class TestMidFlightDeletion:
         )
 
     @pytest.mark.asyncio
-    async def test_replace_chunks_aborts_when_parent_document_is_missing(self, app):
+    async def test_sync_chunks_aborts_when_parent_document_is_missing(self, app):
         repo = app.state.container.document_repository
-        inserted = await repo.replace_chunks(
+        synced = await repo.sync_chunks(
             "missing-doc-m2",
             "owner-m2",
             [
@@ -524,8 +590,10 @@ class TestMidFlightDeletion:
                     "token_estimate": 3,
                 }
             ],
+            chunk_count=1,
+            embeddings_are_real=False,
         )
-        assert inserted == 0
+        assert synced is None
         assert await repo.get_chunks("missing-doc-m2") == []
 
 
@@ -575,6 +643,30 @@ class TestReindexing:
         assert status_after["chunk_count"] == data["chunks_indexed"]
 
         client.delete(f"/api/documents/{doc_id}", headers=headers)
+
+    def test_indexing_a_failed_document_makes_it_searchable(self, client, app):
+        """Search skips failed documents, so success has to mean it is found."""
+        headers = _mint_headers(app, "reindex_failed_user")
+        upload = _upload(client, headers, "failed.txt", b"Placeholder text.")
+        doc_id = upload.json()["document_id"]
+        _wait_for_terminal(client, headers, doc_id)
+        repository = app.state.container.document_repository
+        client.portal.call(repository.mark_failed, doc_id, "Interrupted.")
+
+        response = client.post(
+            f"/api/documents/{doc_id}/index",
+            headers=headers,
+            json={"content": "Recovered Zephyr clause."},
+        )
+        assert response.status_code == 200, response.text
+        document = client.get(f"/api/documents/{doc_id}", headers=headers).json()
+        assert document["status"] == "completed"
+        assert not document.get("error")
+        assert document["result"]["original_text"] == "Recovered Zephyr clause."
+        found = client.post(
+            "/api/search", headers=headers, json={"query": "Recovered Zephyr clause"}
+        ).json()["results"]
+        assert [hit["document_id"] for hit in found] == [doc_id]
 
     def test_caller_metadata_cannot_replace_system_fields(self, client, app):
         """A forged page_number would be cited as the page the text came from."""

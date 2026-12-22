@@ -17,38 +17,10 @@ from backend.services.embedding_service import (
 )
 from backend.services.retrieval_service import (
     RetrievalService,
-    _page_for_offset,
-    _page_offsets,
     _rank_hybrid,
     _tokenise,
 )
 from backend.services.vector_store_service import SearchResult
-
-
-class TestPageCitations:
-    """Chunks must map back to a page a human can open and check."""
-
-    SAMPLE = (
-        "--- Page 1 ---\nIntroduction and scope.\n"
-        "--- Page 2 ---\nRevenue was 4.2 million.\n"
-        "--- Page 3 ---\nAppendix and definitions.\n"
-    )
-
-    def test_page_markers_are_located(self):
-        offsets = _page_offsets(self.SAMPLE)
-        assert [page for _, page in offsets] == [1, 2, 3]
-
-    def test_offset_maps_to_the_containing_page(self):
-        offsets = _page_offsets(self.SAMPLE)
-        revenue_position = self.SAMPLE.index("Revenue")
-        assert _page_for_offset(offsets, revenue_position) == 2
-
-    def test_offset_before_any_marker_has_no_page(self):
-        assert _page_for_offset(_page_offsets(self.SAMPLE), 0) == 1
-        assert _page_for_offset([], 42) is None
-
-    def test_unpaginated_text_yields_no_page(self):
-        assert _page_offsets("Plain text with no page markers.") == []
 
 
 class TestContextAssembly:
@@ -378,6 +350,65 @@ class TestChatGrounding:
 
         await service.chat("hello", use_rag=True, rag_top_k=7)
         assert service.retrieval.retrieve.await_args.kwargs["top_k"] == 7
+
+    @pytest.mark.asyncio
+    async def test_a_late_answer_cannot_land_inside_the_next_turn(self):
+        """Leaving the page mid-answer used to pair the old answer with the new question."""
+        import asyncio
+
+        service = self._chat_service()
+        first_started, release_first = asyncio.Event(), asyncio.Event()
+
+        async def generate(prompt):
+            if "Question one" in prompt and "Question two" not in prompt:
+                first_started.set()
+                await release_first.wait()
+                return "Answer one."
+            return "Answer two."
+
+        service.llm.generate_chat_response = generate
+        abandoned = asyncio.create_task(
+            service.chat("Question one", session_id="s", use_rag=False)
+        )
+        await first_started.wait()
+        # The page dropped the unanswered question, so it counts nothing before this.
+        follow_up = asyncio.create_task(
+            service.chat(
+                "Question two", session_id="s", use_rag=False, truncate_history_to=0
+            )
+        )
+        await asyncio.sleep(0)
+        release_first.set()
+        await asyncio.gather(abandoned, follow_up)
+
+        history = await service.memory.get_context_messages("s")
+        assert [m["content"] for m in history] == ["Question two", "Answer two."]
+        del abandoned, follow_up
+        assert not service._session_locks, "locks must not pile up"
+
+    @pytest.mark.asyncio
+    async def test_clearing_waits_for_the_answer_being_written(self):
+        """Otherwise the answer arrives after the clear and is all that is left."""
+        import asyncio
+
+        service = self._chat_service()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def generate(_prompt):
+            started.set()
+            await release.wait()
+            return "Late answer."
+
+        service.llm.generate_chat_response = generate
+        answering = asyncio.create_task(
+            service.chat("Question", session_id="s", use_rag=False)
+        )
+        await started.wait()
+        clearing = asyncio.create_task(service.clear_session("s"))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(answering, clearing)
+        assert await service.memory.get_context_messages("s") == []
 
     @pytest.mark.asyncio
     async def test_regenerating_the_first_answer_forgets_the_old_one(self):

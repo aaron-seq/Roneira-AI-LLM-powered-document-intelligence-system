@@ -48,10 +48,7 @@ MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 #: anything shown to a user or sent to a model must strip it first — see
 #: ``strip_page_markers``. Defined here, next to the only code that emits it,
 #: because three modules had drifted their own copies of this pattern.
-PAGE_MARKER = re.compile(
-    r"^[ \t]*(?:---[ \t]*Page[ \t]+(\d+)[ \t]*---|\[[ \t]*Page[ \t]+(\d+)[ \t]*\])[ \t]*$",
-    re.MULTILINE,
-)
+PAGE_MARKER = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)
 
 
 def format_page_marker(number: int) -> str:
@@ -83,7 +80,7 @@ def iter_pages(content: str) -> List[Tuple[Optional[int], str]]:
         pages.append((None, preamble))
 
     for index, match in enumerate(matches):
-        page_number = int(match.group(1) or match.group(2))
+        page_number = int(match.group(1))
         body_start = match.end()
         body_end = (
             matches[index + 1].start() if index + 1 < len(matches) else len(content)

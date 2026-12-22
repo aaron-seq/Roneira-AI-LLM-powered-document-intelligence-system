@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from backend.common.helpers import PAGE_MARKER, iter_pages, strip_page_markers
+from backend.common.helpers import iter_pages, strip_page_markers
 from backend.core.config import get_settings
 from backend.services.embedding_service import (
     EmbeddingModelUnavailable,
@@ -837,22 +837,3 @@ def _flatten_metadata(
         else:
             flat[key] = str(value)
     return flat
-
-
-def _page_offsets(content: str) -> List[tuple]:
-    """Return ``(character_offset, page_number)`` pairs, in document order."""
-    return [
-        (match.start(), int(match.group(1) or match.group(2)))
-        for match in PAGE_MARKER.finditer(content)
-    ]
-
-
-def _page_for_offset(offsets: List[tuple], position: int) -> Optional[int]:
-    """Return the page number containing ``position``, or None if unpaginated."""
-    page: Optional[int] = None
-    for offset, number in offsets:
-        if offset <= position:
-            page = number
-        else:
-            break
-    return page

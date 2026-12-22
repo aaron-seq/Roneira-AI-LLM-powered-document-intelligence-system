@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, cast
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from sqlalchemy import CursorResult, delete, func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import defer
 
 from backend.core.database import DatabaseManager
@@ -174,37 +174,6 @@ class DocumentRepository:
             await session.refresh(document)
             return document
 
-    async def mark_completed(
-        self,
-        document_id: str,
-        *,
-        extracted_text: str,
-        doc_metadata: Dict[str, Any],
-        ai_analysis: Dict[str, Any],
-        chunk_count: int,
-        embeddings_are_real: bool,
-    ) -> Optional[Document]:
-        """Store the processing result and flip the document to ``completed``."""
-        async with self._db.get_session() as session:
-            document = await session.get(Document, document_id)
-            if document is None:
-                return None
-            document.status = DocumentStatus.COMPLETED
-            document.progress = 100
-            document.message = "Processing complete"
-            document.error = None
-            document.extracted_text = extracted_text
-            document.doc_metadata = doc_metadata
-            document.ai_analysis = ai_analysis
-            document.chunk_count = chunk_count
-            document.embeddings_are_real = embeddings_are_real
-            document.page_count = doc_metadata.get("pages")
-            document.word_count = doc_metadata.get("word_count")
-            document.completed_at = datetime.utcnow()
-            await session.flush()
-            await session.refresh(document)
-            return document
-
     async def mark_failed(self, document_id: str, error: str) -> Optional[Document]:
         """Record a processing failure with its reason."""
         async with self._db.get_session() as session:
@@ -220,20 +189,24 @@ class DocumentRepository:
             await session.refresh(document)
             return document
 
-    async def fail_interrupted(self) -> int:
+    async def fail_interrupted(self) -> List[Tuple[str, Optional[str]]]:
         """Fail documents a previous run left unfinished. Call only at startup.
 
         Processing lives inside the server process, so nothing else will ever
-        finish them. Safe because a second worker is refused.
+        finish them. Safe because a second worker is refused. Returns the
+        ``(document_id, storage_path)`` of each.
         """
+        unfinished = Document.status.in_(
+            [DocumentStatus.QUEUED, DocumentStatus.PROCESSING]
+        )
         async with self._db.get_session() as session:
-            result = await session.execute(
+            rows = await session.execute(
+                select(Document.id, Document.storage_path).where(unfinished)
+            )
+            interrupted = [(row[0], row[1]) for row in rows]
+            await session.execute(
                 update(Document)
-                .where(
-                    Document.status.in_(
-                        [DocumentStatus.QUEUED, DocumentStatus.PROCESSING]
-                    )
-                )
+                .where(unfinished)
                 .values(
                     status=DocumentStatus.FAILED,
                     message="Processing failed",
@@ -244,7 +217,7 @@ class DocumentRepository:
                     completed_at=datetime.utcnow(),
                 )
             )
-            return cast(CursorResult, result).rowcount
+            return interrupted
 
     async def clear_storage_path(self, document_id: str) -> None:
         """Forget where a source file lived (after deleting it)."""
@@ -280,18 +253,6 @@ class DocumentRepository:
             )
             count += 1
         return count
-
-    async def replace_chunks(
-        self, document_id: str, owner_id: str, chunks: Iterable[Dict[str, Any]]
-    ) -> int:
-        """Replace a document's chunk rows; aborts safely if document was deleted."""
-        async with self._db.get_session() as session:
-            parent = await session.get(Document, document_id)
-            if parent is None:
-                return 0
-            return await self._replace_chunks_in_session(
-                session, document_id, owner_id, chunks
-            )
 
     async def sync_chunks(
         self,
@@ -348,7 +309,7 @@ class DocumentRepository:
             await session.delete(document)
             return True
 
-    async def expired_source_files(self, older_than_days: int) -> List[tuple[str, str]]:
+    async def expired_source_files(self, older_than_days: int) -> List[Tuple[str, str]]:
         """Return ``(document_id, storage_path)`` for files past retention."""
         if older_than_days <= 0:
             return []

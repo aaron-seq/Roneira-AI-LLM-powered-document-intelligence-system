@@ -35,10 +35,8 @@ worker_class = "uvicorn.workers.UvicornWorker"
 # The maximum number of simultaneous connections a worker can handle.
 worker_connections = 1000
 
-# The maximum number of requests a worker will process before restarting.
-# This helps prevent memory leaks.
-max_requests = 1000
-max_requests_jitter = 50  # Adds randomness to the restart timing.
+# No max_requests: with one worker, recycling it drops every conversation and
+# interrupts whatever document is being processed.
 
 # Document processing and LLM inference run inside the worker. Gunicorn's
 # 30s default would kill a worker mid-inference on a slow model, so the

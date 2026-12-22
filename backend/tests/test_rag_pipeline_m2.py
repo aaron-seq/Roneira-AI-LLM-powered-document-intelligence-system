@@ -365,14 +365,13 @@ class TestTextSplitterAndPaginationM2:
         merged = no_sep.split_text("First line\n\nSecond line")
         assert merged[0].content == "First line\n\nSecond line"
 
-    def test_iter_pages_supports_both_marker_formats(self):
+    def test_a_printed_page_label_is_text_and_not_a_page_break(self):
         from backend.common.helpers import iter_pages, strip_page_markers
 
-        sample = "--- Page 1 ---\nAlpha.\n[Page 2]\nBeta.\n--- Page 3 ---\n   \n[Page 4]\nGamma."
-        assert iter_pages(sample) == [(1, "Alpha."), (2, "Beta."), (4, "Gamma.")]
+        sample = "--- Page 5 ---\n[Page 1]\nAlpha.\n--- Page 6 ---\n   \n--- Page 7 ---\nGamma."
+        assert iter_pages(sample) == [(5, "[Page 1]\nAlpha."), (7, "Gamma.")]
         cleaned = strip_page_markers(sample)
         assert "--- Page" not in cleaned
-        assert "[Page" not in cleaned
         assert "Alpha." in cleaned and "Gamma." in cleaned
 
     @pytest.mark.asyncio
@@ -391,7 +390,7 @@ class TestTextSplitterAndPaginationM2:
         content = (
             "--- Page 1 ---\nFirst page details.\n"
             "--- Page 2 ---\n   \n"
-            "[Page 3]\nThird page details."
+            "--- Page 3 ---\nThird page details."
         )
         result = await service.index_document(
             document_id="doc-pages", content=content, owner_id="u1"
@@ -402,7 +401,6 @@ class TestTextSplitterAndPaginationM2:
         assert [c["page_number"] for c in result.chunk_records] == [1, 3]
         for rec in result.chunk_records:
             assert "--- Page" not in rec["content"]
-            assert "[Page" not in rec["content"]
         await service.cleanup()
 
 
@@ -547,7 +545,22 @@ class TestChromaProvenanceAndBatchingM2:
             await reopened.initialize()
         assert any("mismatch" in rec.message.lower() for rec in caplog.records)
         assert reopened._collection.count() == 1
+
+        # Collections from before the dimension was recorded are measured instead.
+        caplog.clear()
+        reopened._client.create_collection("legacy_col").add(
+            ids=["a"], embeddings=[[0.1] * 384], documents=["Old clause."]
+        )
         await reopened.cleanup()
+        legacy = VectorStoreService(
+            collection_name="legacy_col",
+            persist_directory=vec_dir,
+            embedding_dimension=768,
+        )
+        with caplog.at_level(logging.WARNING):
+            await legacy.initialize()
+        assert "existing=384, configured=768" in caplog.text
+        await legacy.cleanup()
 
     @pytest.mark.asyncio
     async def test_backend_switch_across_restarts_warns_only_over_foreign_vectors(
@@ -771,7 +784,7 @@ class TestReviewRemediationsM2:
 
         res = await retrieval.index_document(
             document_id="doc-marker-1",
-            content="--- Page 1 ---\n\n[Page 2]",
+            content="--- Page 1 ---\n\n--- Page 2 ---",
             owner_id="user-1",
         )
         assert res.success is True
@@ -873,6 +886,19 @@ class TestReviewRemediationsM2:
             options={"enhance_with_ai": False},
             filename="orig.txt",
         )
+
+        # The store refuses this metadata key, but only after the old vectors went.
+        refused = await processor.reindex_document(
+            document_id="doc-reidx-fail",
+            owner_id="u-reidx",
+            content="Completely new replacement omega text.",
+            metadata={"chroma:document": "x"},
+        )
+        assert refused["success"] is False
+        kept = await retrieval.retrieve(
+            "Original alpha clause", owner_id="u-reidx", document_ids=["doc-reidx-fail"]
+        )
+        assert any("Original alpha clause" in r.content for r in kept.results)
 
         async def broken_sync(*args, **kwargs):
             raise RuntimeError("Simulated SQL reindex failure")
@@ -984,7 +1010,7 @@ class TestReviewRemediationsM2:
                 chunk_id=f"d-{i}_c0",
                 document_id=f"d-{i}",
                 content=f"Document {i}",
-                embedding=[1.0, 0.0],
+                embedding=[1.0, i / 505],  # d-0 is the closest to the query
                 metadata={"owner_id": "owner-a"}
                 if i != 0
                 else {},  # d-0 legacy ownerless
@@ -1021,7 +1047,7 @@ class TestReviewRemediationsM2:
                 document_ids=["d-0"] + [f"d-{i}" for i in range(1, 505)],
             ),
         )
-        assert any(h.document_id == "d-0" for h in legacy_hits) or len(legacy_hits) == 5
+        assert any(h.document_id == "d-0" for h in legacy_hits)
 
         # Calling search directly with 1..500 doc_ids MUST still enforce owner_id post-filter against foreign mismatch
         mismatch = await store.search(

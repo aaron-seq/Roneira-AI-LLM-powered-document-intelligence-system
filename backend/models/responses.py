@@ -111,6 +111,9 @@ class DocumentStatusResponse(BaseModel):
     chunk_count: int = Field(default=0, description="Indexed retrievable chunks")
     size_bytes: int = 0
     checksum: Optional[str] = None
+    ocr_skipped_pages: List[int] = Field(
+        default_factory=list, description="Pages with no text layer that were not read"
+    )
 
     embeddings_are_real: bool = Field(
         default=False,

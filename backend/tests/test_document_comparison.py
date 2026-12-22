@@ -223,7 +223,7 @@ class TestComparisonFixesM2:
         content = (
             "--- Page 1 ---\nFirst page sentence.\n"
             "--- Page 2 ---\nSecond page sentence.\n"
-            "[Page 3]\nThird page sentence.\n"
+            "--- Page 3 ---\nThird page sentence.\n"
         )
         paragraphs = split_paragraphs(content)
         assert [(p.page, p.text) for p in paragraphs] == [

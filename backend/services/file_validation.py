@@ -152,7 +152,8 @@ def detect_content_type(head: bytes, extension: str) -> str:
     return "application/octet-stream"
 
 
-_ALLOWED_TEXT_CONTROLS = frozenset({"\t", "\n", "\r"})
+#: Form feeds separate pages in plain text; old DOS files end with 0x1A.
+_ALLOWED_TEXT_CONTROLS = frozenset({"\t", "\n", "\r", "\f", "\x1a"})
 
 
 def _has_control_bytes(text: str) -> bool:

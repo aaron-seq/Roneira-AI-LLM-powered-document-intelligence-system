@@ -41,6 +41,8 @@ from backend.utils.exceptions import ProcessingError
 
 logger = get_logger(__name__)
 
+DELETE_UNFINISHED = "Deleting this document did not finish. Please delete it again."
+
 
 class DocumentProcessorService:
     """Owns the document lifecycle from upload to indexed and queryable."""
@@ -182,6 +184,10 @@ class DocumentProcessorService:
             "Aborted document processing after deletion",
             document_id=document_id,
         )
+        if document_id not in self._deleted_ids:
+            # Either the row is gone, and this does nothing, or the delete failed
+            # and its document would otherwise stay in progress for good.
+            await self.repository.mark_failed(document_id, DELETE_UNFINISHED)
 
     # ------------------------------------------------------------ processing
     @with_correlation_id
@@ -302,14 +308,7 @@ class DocumentProcessorService:
             if await self._is_aborted(document_id):
                 await self._cleanup_aborted(document_id, file_path, cleanup_vectors=True)
                 return
-            try:
-                await self.retrieval_service.delete_document(document_id)
-            except Exception as cleanup_exc:
-                logger.warning(
-                    "Failed to remove partial vectors after error",
-                    document_id=document_id,
-                    error=str(cleanup_exc),
-                )
+            await self.retrieval_service.delete_document(document_id)
             logger.error(
                 "Document processing failed",
                 document_id=document_id,
@@ -427,6 +426,12 @@ class DocumentProcessorService:
             chunk_overlap=chunk_overlap,
         )
         if not indexing.success:
+            await self._compensate_reindex_vectors(
+                document_id=document_id,
+                owner_id=owner_id,
+                prior_chunks=prior_chunks,
+                filename=document.filename,
+            )
             return indexing.to_dict()
 
         try:
@@ -436,6 +441,9 @@ class DocumentProcessorService:
                 indexing.chunk_records,
                 chunk_count=indexing.chunks_indexed,
                 embeddings_are_real=indexing.embeddings_are_real,
+                # Search skips failed documents, so indexing one has to clear that.
+                mark_completed=document.status == DocumentStatus.FAILED,
+                extracted_text=text_to_index,
             )
         except Exception:
             await self._compensate_reindex_vectors(
@@ -460,13 +468,11 @@ class DocumentProcessorService:
         prior_chunks: List[Any],
         filename: Optional[str],
     ) -> None:
-        """Best-effort restore of Chroma vectors if SQL chunk persistence failed."""
+        """Best-effort restore of the previous vectors after a failed re-index."""
         from backend.services.vector_store_service import VectorDocument
 
         try:
-            await self.retrieval_service.delete_document(document_id)
-            if not prior_chunks:
-                return
+            # Embed first: if that fails too, whatever is stored is left alone.
             embeddings = await self.retrieval_service.embedding_service.embed_texts(
                 [c.content for c in prior_chunks]
             )
@@ -494,10 +500,12 @@ class DocumentProcessorService:
                         metadata=meta,
                     )
                 )
-            await self.retrieval_service.vector_store.add_documents(restored)
+            await self.retrieval_service.delete_document(document_id)
+            if restored:
+                await self.retrieval_service.vector_store.add_documents(restored)
         except Exception as exc:
             logger.warning(
-                "Failed to restore previous vectors after reindex SQL error",
+                "Failed to restore previous vectors after a failed re-index",
                 document_id=document_id,
                 error=str(exc),
             )
@@ -552,6 +560,15 @@ class DocumentProcessorService:
         except Exception as exc:
             # A disconnected websocket must not fail the pipeline.
             logger.debug(f"Progress callback failed: {exc}")
+
+    async def fail_interrupted(self) -> int:
+        """Fail what a previous run left unfinished. Call only at startup."""
+        interrupted = await self.repository.fail_interrupted()
+        for document_id, storage_path in interrupted:
+            await self.retrieval_service.delete_document(document_id)
+            if storage_path:
+                await self._maybe_delete_source(document_id, storage_path)
+        return len(interrupted)
 
     async def _maybe_delete_source(self, document_id: str, file_path: str) -> None:
         """Delete the source file when retention is disabled."""
@@ -644,12 +661,13 @@ class DocumentProcessorService:
             return False
 
         self._deleted_ids.add(document_id)
+        vectors_deleted = False
         try:
             storage_path = document.storage_path
-            if not await self.retrieval_service.delete_document(document_id):
+            vectors_deleted = await self.retrieval_service.delete_document(document_id)
+            if not vectors_deleted:
                 # Keep the row, or nobody could ask for these vectors to be
-                # removed again. A task still processing it carries on.
-                self._deleted_ids.discard(document_id)
+                # removed again. A task that has not noticed carries on.
                 raise ProcessingError(
                     "The search index could not be updated, so the document was "
                     "not deleted. Please try again."
@@ -670,6 +688,16 @@ class DocumentProcessorService:
                     )
 
             return deleted
+        except Exception:
+            self._deleted_ids.discard(document_id)
+            if document_id not in self._in_flight:
+                kept = await self.repository.get(document_id)
+                if kept and (
+                    vectors_deleted
+                    or kept.status in (DocumentStatus.QUEUED, DocumentStatus.PROCESSING)
+                ):
+                    await self.repository.mark_failed(document_id, DELETE_UNFINISHED)
+            raise
         finally:
             if document_id not in self._in_flight:
                 self._deleted_ids.discard(document_id)

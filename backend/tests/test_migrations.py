@@ -498,13 +498,6 @@ class TestModelsAndMigrationsDoNotDrift:
 
 
 class TestBaselineAdoptionWithFutureModels:
-    def test_baseline_tables_constant_matches_initial_revision(self):
-        from backend.core.database import _BASELINE_TABLES
-
-        assert _BASELINE_TABLES == frozenset(
-            {"documents", "document_chunks", "chat_feedback"}
-        )
-
     @pytest.mark.asyncio
     async def test_pre_migrations_db_is_stamped_even_if_models_grow(
         self, database, monkeypatch

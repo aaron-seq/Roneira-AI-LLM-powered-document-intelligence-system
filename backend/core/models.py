@@ -107,6 +107,7 @@ class Document(Base):
 
     def to_status_dict(self, include_text: bool = False) -> Dict[str, Any]:
         """Shape used by the status/list API responses."""
+        metadata = self.doc_metadata or {}
         payload: Dict[str, Any] = {
             "document_id": self.id,
             "status": self.status.value,
@@ -120,6 +121,10 @@ class Document(Base):
             "chunk_count": self.chunk_count,
             "size_bytes": self.size_bytes,
             "checksum": self.checksum,
+            # Past the OCR page limit, or every scanned page when there is no OCR.
+            "ocr_skipped_pages": metadata.get("ocr_skipped_pages")
+            or metadata.get("pages_without_text_layer")
+            or [],
             "embeddings_are_real": self.embeddings_are_real,
             "ai_insights": self.ai_analysis or None,
         }
@@ -128,7 +133,7 @@ class Document(Base):
         if include_text:
             payload["result"] = {
                 "original_text": self.extracted_text or "",
-                "metadata": self.doc_metadata or {},
+                "metadata": metadata,
                 "ai_analysis": self.ai_analysis or {},
                 "processing_options": self.processing_options or {},
             }

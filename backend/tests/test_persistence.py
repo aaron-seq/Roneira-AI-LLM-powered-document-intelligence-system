@@ -185,8 +185,9 @@ class TestDocumentsSurviveRestart:
 class TestInterruptedProcessing:
     @pytest.mark.asyncio
     async def test_a_restart_fails_what_the_last_run_left_unfinished(
-        self, restartable_env
+        self, restartable_env, monkeypatch
     ):
+        from backend.core.config import get_settings
         from backend.core.database import DatabaseManager
         from backend.core.models import DocumentStatus
         from backend.repositories.document_repository import DocumentRepository
@@ -195,8 +196,12 @@ class TestInterruptedProcessing:
         manager = DatabaseManager()
         await manager.initialize()
         repository = DocumentRepository(manager)
+        monkeypatch.setattr(get_settings(), "retain_source_files", False)
         for status in DocumentStatus:
+            source = restartable_env / f"{status.value}.txt"
+            source.write_text("x")
             await repository.create(
+                storage_path=str(source),
                 document_id=status.value,
                 owner_id="user-1",
                 filename=f"{status.value}.txt",
@@ -217,6 +222,9 @@ class TestInterruptedProcessing:
         for name in ("queued", "processing"):
             assert after[name].status == DocumentStatus.FAILED
             assert "upload it again" in after[name].error
+            assert not (restartable_env / f"{name}.txt").exists()
+            assert after[name].storage_path is None
+        assert (restartable_env / "completed.txt").exists()
 
 
 class TestSourceFileRetention:

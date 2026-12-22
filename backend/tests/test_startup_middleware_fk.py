@@ -125,7 +125,7 @@ class TestDocumentChunksLazyRaiseAndCascade:
                 size_bytes=12,
                 checksum="abc",
             )
-            await repo.replace_chunks(
+            await repo.sync_chunks(
                 "doc-1",
                 "user-1",
                 [
@@ -135,6 +135,8 @@ class TestDocumentChunksLazyRaiseAndCascade:
                         "content": "hello world",
                     }
                 ],
+                chunk_count=1,
+                embeddings_are_real=False,
             )
 
             doc = await repo.get("doc-1", owner_id="user-1")
@@ -159,7 +161,7 @@ class TestDocumentChunksLazyRaiseAndCascade:
                 size_bytes=20,
                 checksum="def",
             )
-            await repo.replace_chunks(
+            await repo.sync_chunks(
                 "doc-del",
                 "user-1",
                 [
@@ -174,6 +176,8 @@ class TestDocumentChunksLazyRaiseAndCascade:
                         "content": "chunk one",
                     },
                 ],
+                chunk_count=2,
+                embeddings_are_real=False,
             )
 
             assert await repo.delete("doc-del", owner_id="user-1") is True

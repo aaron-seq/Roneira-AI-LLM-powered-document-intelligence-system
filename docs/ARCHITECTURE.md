@@ -189,9 +189,9 @@ difference between 69% and 62%.
 Set `RERANK_RESULTS=false` to skip the cross-encoder, or `HYBRID_RETRIEVAL=false`
 to rank on similarity alone.
 
-PDF extraction emits `--- Page N ---` markers, and
-`retrieval_service._page_for_offset` maps a chunk's character offset back to
-its page. That is the whole mechanism behind verifiable citations.
+PDF extraction emits `--- Page N ---` markers, and indexing splits on them
+before chunking, so every chunk belongs to exactly one page. That is the whole
+mechanism behind verifiable citations.
 
 ### Answering a question
 

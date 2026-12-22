@@ -357,7 +357,7 @@ class TestAsyncExtractionAndGuards:
     """#76: async extraction offloading, docx ZIP guards, OCR bounds & dynamic checks."""
 
     @pytest.mark.asyncio
-    async def test_extract_pdf_and_docx_offload_to_thread(
+    async def test_extract_pdf_offloads_to_thread(
         self, tmp_path, minimal_pdf_bytes, monkeypatch
     ):
         import asyncio
@@ -584,3 +584,15 @@ class TestAsyncExtractionAndGuards:
             MAX_OCR_PAGES + 2,
             MAX_OCR_PAGES + 3,
         ]
+
+        # The upload page reads it from the status, so it has to survive the response model.
+        from backend.core.models import Document, DocumentStatus
+        from backend.models.responses import DocumentStatusResponse
+
+        document = Document(
+            id="d", status=DocumentStatus.COMPLETED, progress=100, doc_metadata=metadata
+        )
+        document.chunk_count = document.size_bytes = 0
+        document.embeddings_are_real = False
+        response = DocumentStatusResponse(**document.to_status_dict())
+        assert response.ocr_skipped_pages == metadata["ocr_skipped_pages"]

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from typing import Annotated, Any, List, Literal
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -198,46 +198,36 @@ class Settings(BaseSettings):
     def _normalise_database_url(cls, value: Any) -> Any:
         """Rewrite standard PostgreSQL URLs to the asyncpg dialect.
 
-        Managed PostgreSQL providers emit ``postgres://`` or ``postgresql://``
-        with ``sslmode=...`` query parameters. SQLAlchemy's async engine
-        requires ``postgresql+asyncpg://``, and asyncpg rejects ``sslmode`` in
-        favour of ``ssl``.
+        Managed providers emit ``postgres://`` or ``postgresql://`` with libpq
+        query parameters. SQLAlchemy's async engine needs
+        ``postgresql+asyncpg://``. asyncpg calls ``sslmode`` ``ssl``, and has no
+        ``channel_binding`` option.
         """
         if not isinstance(value, str):
             return value
 
         stripped = value.strip()
-        parts = urlsplit(stripped)
-        scheme = parts.scheme.lower()
-        if scheme not in {"postgres", "postgresql", "postgresql+asyncpg"}:
+        scheme, separator, rest = stripped.partition("://")
+        if not separator or scheme.lower() not in {
+            "postgres",
+            "postgresql",
+            "postgresql+asyncpg",
+        }:
             return value
 
-        new_scheme = (
-            "postgresql+asyncpg" if scheme in {"postgres", "postgresql"} else scheme
-        )
-        query_params = parse_qsl(parts.query, keep_blank_values=True)
-        has_sslmode = any(key == "sslmode" for key, _ in query_params)
-
-        if new_scheme == parts.scheme and not has_sslmode:
-            return stripped
-
-        if has_sslmode:
-            has_ssl = any(key == "ssl" for key, _ in query_params)
-            rewritten_params = []
-            for key, param_val in query_params:
-                if key == "sslmode":
-                    if not has_ssl:
-                        rewritten_params.append(("ssl", param_val))
-                        has_ssl = True
-                else:
-                    rewritten_params.append((key, param_val))
-            new_query = urlencode(rewritten_params)
-        else:
-            new_query = parts.query
-
-        return urlunsplit(
-            (new_scheme, parts.netloc, parts.path, new_query, parts.fragment)
-        )
+        location, _, query = rest.partition("?")
+        params = parse_qsl(query, keep_blank_values=True)
+        keys = {key for key, _ in params}
+        if keys & {"sslmode", "channel_binding"}:
+            query = urlencode(
+                [
+                    ("ssl" if key == "sslmode" else key, param)
+                    for key, param in params
+                    if key != "channel_binding"
+                    and not (key == "sslmode" and "ssl" in keys)
+                ]
+            )
+        return f"postgresql+asyncpg://{location}" + (f"?{query}" if query else "")
 
     @field_validator("workers")
     @classmethod

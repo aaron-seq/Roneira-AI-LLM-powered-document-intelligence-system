@@ -91,7 +91,7 @@ async def application_lifespan(app: FastAPI):
         container = await initialize_services(app)
         # Here and not in initialize_services: maintenance scripts call that one
         # while this server may be processing documents.
-        interrupted = await container.document_repository.fail_interrupted()
+        interrupted = await container.document_processor.fail_interrupted()
         if interrupted:
             logger.warning("Marked %s interrupted document(s) as failed", interrupted)
     except Exception:

@@ -5,10 +5,12 @@ Provides chat completion functionality with RAG integration
 and conversation management.
 """
 
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+from weakref import WeakValueDictionary
 
 from backend.services.local_llm_service import LocalLLMService
 from backend.services.memory_service import MemoryService
@@ -64,6 +66,10 @@ class ChatService:
         self.llm = llm_service or LocalLLMService()
 
         self.is_initialized = False
+        #: One turn at a time per session. An entry goes when its last user does.
+        self._session_locks: WeakValueDictionary[str, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
 
     async def initialize(self) -> None:
         """Initialize all component services."""
@@ -108,6 +114,36 @@ class ChatService:
 
         session_id = session_id or str(uuid.uuid4())
 
+        # A browser that leaves the page abandons its request, not the work. The
+        # next question must wait, or the late answer lands after it in history.
+        async with self._session_lock(session_id):
+            return await self._answer(
+                message,
+                session_id,
+                use_rag=use_rag,
+                rag_top_k=rag_top_k,
+                document_filter=document_filter,
+                owner_id=owner_id,
+                allowed_document_ids=allowed_document_ids,
+                truncate_history_to=truncate_history_to,
+            )
+
+    def _session_lock(self, session_id: str) -> asyncio.Lock:
+        return self._session_locks.setdefault(session_id, asyncio.Lock())
+
+    async def _answer(
+        self,
+        message: str,
+        session_id: str,
+        *,
+        use_rag: bool,
+        rag_top_k: int,
+        document_filter: Optional[str],
+        owner_id: Optional[str],
+        allowed_document_ids: Optional[List[str]],
+        truncate_history_to: Optional[int],
+    ) -> ChatResponse:
+        """Run one turn. The caller holds the session's lock."""
         if truncate_history_to is not None:
             await self.memory.truncate_session(session_id, truncate_history_to)
 
@@ -236,7 +272,8 @@ class ChatService:
 
     async def clear_session(self, session_id: str) -> bool:
         """Clear conversation history for a session."""
-        return await self.memory.clear_session(session_id)
+        async with self._session_lock(session_id):
+            return await self.memory.clear_session(session_id)
 
     async def search_documents(
         self,

@@ -26,7 +26,7 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    startCommand: python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1
     # Readiness, not liveness: Render uses this to decide when a deploy goes
     # live, and an instance still loading the embedding model would hold every
     # search open. Readiness resolves either way — a model that cannot be

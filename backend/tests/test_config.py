@@ -261,6 +261,14 @@ class TestDatabaseUrlNormalisation:
                 "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?ssl=verify-full&application_name=roneira",
             ),
             (
+                "postgresql://user:pass@db.example.com/roneira?sslmode=require&channel_binding=require",
+                "postgresql+asyncpg://user:pass@db.example.com/roneira?ssl=require",
+            ),
+            (
+                "postgresql:///roneira?host=/var/run/postgresql",
+                "postgresql+asyncpg:///roneira?host=/var/run/postgresql",
+            ),
+            (
                 "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?sslmode=require",
                 "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?ssl=require",
             ),
