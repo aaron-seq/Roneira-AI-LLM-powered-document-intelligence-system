@@ -182,6 +182,43 @@ class TestDocumentsSurviveRestart:
             assert probe.status_code == 404
 
 
+class TestInterruptedProcessing:
+    @pytest.mark.asyncio
+    async def test_a_restart_fails_what_the_last_run_left_unfinished(
+        self, restartable_env
+    ):
+        from backend.core.database import DatabaseManager
+        from backend.core.models import DocumentStatus
+        from backend.repositories.document_repository import DocumentRepository
+
+        app = _boot()
+        manager = DatabaseManager()
+        await manager.initialize()
+        repository = DocumentRepository(manager)
+        for status in DocumentStatus:
+            await repository.create(
+                document_id=status.value,
+                owner_id="user-1",
+                filename=f"{status.value}.txt",
+                size_bytes=1,
+                checksum=status.value,
+            )
+            await repository.update_progress(status.value, status=status)
+
+        with TestClient(app):
+            pass
+
+        after = {
+            status.value: await repository.get(status.value) for status in DocumentStatus
+        }
+        await manager.close()
+        assert after["completed"].status == DocumentStatus.COMPLETED
+        assert after["failed"].error is None, "an earlier failure keeps its own record"
+        for name in ("queued", "processing"):
+            assert after[name].status == DocumentStatus.FAILED
+            assert "upload it again" in after[name].error
+
+
 class TestSourceFileRetention:
     def test_the_source_file_is_kept_on_disk_by_default(self, restartable_env):
         """Deleting sources made every citation impossible to verify."""

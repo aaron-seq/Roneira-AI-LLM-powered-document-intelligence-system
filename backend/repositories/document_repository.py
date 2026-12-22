@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import defer
 
 from backend.core.database import DatabaseManager
@@ -219,6 +219,32 @@ class DocumentRepository:
             await session.flush()
             await session.refresh(document)
             return document
+
+    async def fail_interrupted(self) -> int:
+        """Fail documents a previous run left unfinished. Call only at startup.
+
+        Processing lives inside the server process, so nothing else will ever
+        finish them. Safe because a second worker is refused.
+        """
+        async with self._db.get_session() as session:
+            result = await session.execute(
+                update(Document)
+                .where(
+                    Document.status.in_(
+                        [DocumentStatus.QUEUED, DocumentStatus.PROCESSING]
+                    )
+                )
+                .values(
+                    status=DocumentStatus.FAILED,
+                    message="Processing failed",
+                    error=(
+                        "The server restarted before this document was finished. "
+                        "Delete it and upload it again."
+                    ),
+                    completed_at=datetime.utcnow(),
+                )
+            )
+            return int(result.rowcount)
 
     async def clear_storage_path(self, document_id: str) -> None:
         """Forget where a source file lived (after deleting it)."""
