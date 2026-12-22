@@ -362,8 +362,7 @@ const DocumentUpload = () => {
 
             {supportedFormats.ocr_available === false && (
                 <Alert severity="warning" sx={{ mb: 2 }}>
-                    OCR is unavailable on the server
-                    {supportedFormats.ocr_reason ? `: ${supportedFormats.ocr_reason}` : ''}. Scanned
+                    {supportedFormats.ocr_reason ?? 'OCR is unavailable on the server.'} Scanned
                     PDFs and image uploads may fail text extraction or skip unreadable pages.
                 </Alert>
             )}
@@ -441,6 +440,7 @@ const DocumentUpload = () => {
                                     </ListItemIcon>
                                     <ListItemText
                                         primary={fileWrapper.file.name}
+                                        secondaryTypographyProps={{ component: 'div' }}
                                         secondary={
                                             <Box sx={{ width: '100%', mt: 0.75 }}>
                                                 {fileWrapper.uploadStatus === 'uploading' && (

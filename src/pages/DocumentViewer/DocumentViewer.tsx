@@ -764,6 +764,7 @@ const DocumentViewer = () => {
                             size="small"
                             displayEmpty
                             value={compareWith}
+                            inputProps={{ 'aria-label': 'Document to compare with' }}
                             onChange={(e) => setCompareWith(e.target.value)}
                             sx={{ minWidth: 260 }}
                         >

@@ -696,7 +696,7 @@ const Dashboard = () => {
                                                                     </Typography>
                                                                     <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
                                                                         {formatFileSize(doc.size_bytes)}
-                                                                        {doc.page_count ? ` · ${doc.page_count} pages` : ''}
+                                                                        {doc.page_count ? ` · ${doc.page_count} ${doc.page_count === 1 ? 'page' : 'pages'}` : ''}
                                                                     </Typography>
                                                                     {doc.status === 'failed' && doc.error && (
                                                                         <Typography
