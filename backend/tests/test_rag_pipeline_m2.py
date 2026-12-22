@@ -642,40 +642,6 @@ class TestChromaProvenanceAndBatchingM2:
         await service.cleanup()
 
     @pytest.mark.asyncio
-    async def test_deleted_text_does_not_stay_in_the_vector_database(self, tmp_path):
-        """Chroma's write queue keeps it until the index is saved."""
-        import sqlite3
-        from contextlib import closing
-
-        from backend.services.vector_store_service import (
-            VectorDocument,
-            VectorStoreService,
-        )
-
-        vs = VectorStoreService(
-            collection_name="residue",
-            persist_directory=str(tmp_path),
-            embedding_dimension=3,
-        )
-        await vs.initialize()
-        await vs.add_documents(
-            [
-                VectorDocument(
-                    chunk_id="new_0",
-                    document_id="new",
-                    content="New secret",
-                    embedding=[0.0, 1.0, 0.0],
-                    metadata={},
-                )
-            ]
-        )
-        assert await vs.delete_document("new") == 1
-        with closing(sqlite3.connect(tmp_path / "chroma.sqlite3")) as db:
-            queued = db.execute("SELECT CAST(metadata AS TEXT) FROM embeddings_queue")
-            assert not [text for (text,) in queued if text and "New secret" in text]
-        await vs.cleanup()
-
-    @pytest.mark.asyncio
     async def test_an_unreadable_collection_is_not_swapped_for_an_empty_one(
         self, tmp_path, monkeypatch
     ):

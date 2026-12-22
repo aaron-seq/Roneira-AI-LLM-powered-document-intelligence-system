@@ -60,6 +60,7 @@ class DocumentProcessorService:
         self.llm_service = llm_service or LocalLLMService()
         self._in_flight: set[str] = set()
         self._deleted_ids: set[str] = set()
+        self._failed_deletes: set[str] = set()
 
     # ------------------------------------------------------------- lifecycle
     @with_correlation_id
@@ -325,10 +326,10 @@ class DocumentProcessorService:
             self._record_metrics("error", file_extension, time.perf_counter() - started)
         finally:
             self._in_flight.discard(document_id)
-            if document_id in self._deleted_ids:
-                self._deleted_ids.discard(document_id)
-                # Does nothing once the row is gone. If the delete failed, the
-                # document would otherwise look unfinished, or complete, for good.
+            self._deleted_ids.discard(document_id)
+            if document_id in self._failed_deletes:
+                # It would otherwise look unfinished, or complete, for good.
+                self._failed_deletes.discard(document_id)
                 await self.repository.mark_failed(document_id, DELETE_UNFINISHED)
 
     async def _enrich(
@@ -664,6 +665,7 @@ class DocumentProcessorService:
             return False
 
         self._deleted_ids.add(document_id)
+        self._failed_deletes.discard(document_id)
         vectors_deleted = False
         try:
             storage_path = document.storage_path
@@ -692,8 +694,10 @@ class DocumentProcessorService:
 
             return deleted
         except Exception:
-            # A running task stops because of _deleted_ids and marks the row itself.
-            if document_id not in self._in_flight:
+            if document_id in self._in_flight:
+                # The task still has to stop; it marks the row when it does.
+                self._failed_deletes.add(document_id)
+            else:
                 kept = await self.repository.get(document_id)
                 if kept and (
                     vectors_deleted

@@ -616,6 +616,11 @@ class TestMidFlightDeletion:
             return await real(*args, **kwargs)
 
         monkeypatch.setattr(target, name, delete_first)
+
+        async def reported_failed(*_args):
+            raise AssertionError("a delete that worked must not look failed")
+
+        monkeypatch.setattr(processor.repository, "mark_failed", reported_failed)
         await processor.process_document(
             document_id=doc_id,
             owner_id="racing_owner",

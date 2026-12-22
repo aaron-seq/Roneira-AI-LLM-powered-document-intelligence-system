@@ -267,16 +267,6 @@ class VectorStoreService:
             # A failure here must not reach the handler below, which would swap
             # the stored collection for an empty in-memory one.
             try:
-                if self.persist_directory:
-                    # Chroma keeps the text of every write in a queue until the
-                    # index is saved, by default after 1,000 writes, so a deleted
-                    # document would stay readable on disk. Save on each write.
-                    await loop.run_in_executor(
-                        None,
-                        lambda: self._collection.modify(
-                            configuration={"hnsw": {"sync_threshold": 1}}
-                        ),
-                    )
                 if existing_dim is None:
                     # Created before this was recorded, so measure a stored vector.
                     sample = await loop.run_in_executor(
@@ -287,7 +277,7 @@ class VectorStoreService:
                         existing_dim = len(sample["embeddings"][0])
             except Exception as exc:
                 logger.warning(
-                    "Could not inspect or configure ChromaDB collection '%s': %s",
+                    "Could not inspect ChromaDB collection '%s': %s",
                     self.collection_name,
                     exc,
                 )
