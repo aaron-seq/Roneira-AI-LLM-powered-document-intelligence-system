@@ -3,7 +3,7 @@
 Roneira is a self-hosted app for asking questions of your own documents and checking the answers.
 This page says who it is for, what it must do, what it will not do, and how sure we are of each claim.
 
-- **Reviewed:** 2026-12-22, against commit `9871783` on `feat/v8-milestone1-2-stabilization`.
+- **Reviewed:** 2026-12-22, against commit `292a115` on `feat/v8-milestone1-2-stabilization`.
 - **Drafted by:** an AI agent, from the code, the GitHub issues and public sources. A second AI agent checked the claims
   against their sources. No person has reviewed it, and the owner has not accepted it yet.
 - **Ids:** GitHub issues cite the `FR-`, `NFR-`, `PRIN-`, `NONG-`, `POS-` and `FEAT-` ids. They are defined here.
@@ -89,7 +89,7 @@ codebase that shows its sources and says when part of it is not working. Whether
 
 ## 5. Requirements
 
-Status comes from reading the code at `9871783`. "In code" means the behaviour is implemented and has an automated test,
+Status comes from reading the code at `292a115`. "In code" means the behaviour is implemented and has an automated test,
 unless the row says otherwise. [Project status](PROJECT-STATUS.md) records the last test run. The work is not on `main` yet, so the issues are still open.
 
 | Id | Requirement | How it is checked | Status | Issues |
