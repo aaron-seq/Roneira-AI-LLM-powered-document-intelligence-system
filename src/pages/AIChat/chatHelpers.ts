@@ -19,6 +19,8 @@ export interface ChatMessageLike {
     grounded?: boolean;
     embeddingsAreReal?: boolean;
     error?: string;
+    /** An answer the server held once but no longer does, e.g. after a restart. */
+    forgotten?: boolean;
 }
 
 export interface PersistedChatState {
@@ -55,6 +57,44 @@ export function buildChatRequestPayload(opts: {
     return payload;
 }
 
+function isStoredAnswer(messages: ChatMessageLike[], index: number): boolean {
+    const answer = messages[index];
+    return (
+        answer.role === 'assistant' &&
+        messages[index - 1]?.role === 'user' &&
+        !answer.isLoading &&
+        !answer.error &&
+        !answer.forgotten
+    );
+}
+
+/**
+ * How many messages the server should be holding for these turns.
+ *
+ * Only answered questions count. A rejected request (400, 401, 429) stores
+ * nothing and a 500 can store the question without an answer, so every send
+ * passes this as `truncate_history_to` to drop such leftovers and keep both
+ * sides aligned.
+ */
+export function countStoredMessages(messages: ChatMessageLike[]): number {
+    return messages.filter((_, index) => isStoredAnswer(messages, index)).length * 2;
+}
+
+/** Ids of the answers on screen that are missing from the server's history. */
+export function findForgottenAnswerIds(
+    messages: ChatMessageLike[],
+    serverMessages: Array<{ role: string; content: string }>,
+): Set<string> {
+    const onServer = new Set(
+        serverMessages.filter((m) => m.role === 'assistant').map((m) => m.content),
+    );
+    return new Set(
+        messages
+            .filter((m, index) => isStoredAnswer(messages, index) && !onServer.has(m.content))
+            .map((m) => m.id),
+    );
+}
+
 export function prepareRegenerate<T extends ChatMessageLike>(
     messages: T[],
     targetAssistantId: string,
@@ -66,11 +106,7 @@ export function prepareRegenerate<T extends ChatMessageLike>(
     const userMessage = messages[userIdx];
     if (!userMessage || userMessage.role !== 'user') return null;
 
-    // Count persisted backend turns strictly before the regenerated user turn
-    // (excluding UI-only welcome banner).
-    const truncateHistoryTo = messages
-        .slice(0, userIdx)
-        .filter((m) => m.id !== 'welcome').length;
+    const truncateHistoryTo = countStoredMessages(messages.slice(0, userIdx));
 
     const nextMessages = messages.slice(0, targetIdx + 1).map((msg, idx) =>
         idx === targetIdx
@@ -82,6 +118,7 @@ export function prepareRegenerate<T extends ChatMessageLike>(
                   grounded: undefined,
                   embeddingsAreReal: undefined,
                   error: undefined,
+                  forgotten: undefined,
               }
             : msg,
     );

@@ -44,7 +44,9 @@ import { extractErrorMessage } from '../../utils/errors';
 import {
     buildChatRequestPayload,
     clearChatSession,
+    countStoredMessages,
     deriveModelDisplay,
+    findForgottenAnswerIds,
     loadChatSession,
     prepareRegenerate,
     saveChatSession,
@@ -70,6 +72,7 @@ interface ChatMessage {
     grounded?: boolean;
     embeddingsAreReal?: boolean;
     error?: string;
+    forgotten?: boolean;
 }
 
 interface LlmHealthComponent {
@@ -134,6 +137,37 @@ const AIChat = () => {
             setSessionId(crypto.randomUUID());
             setMessages([createWelcomeMessage()]);
         }
+    }, [userId]);
+
+    // The transcript outlives the server's memory, which a restart empties. Compare
+    // the two on opening so the page never implies context the server has lost.
+    useEffect(() => {
+        const opened = loadChatSession(getSafeSessionStorage(), userId);
+        if (!opened || countStoredMessages(opened.messages) === 0) return;
+
+        let cancelled = false;
+        apiClient
+            .get<{ messages?: Array<{ role: string; content: string }> }>(
+                `/memory/${opened.sessionId}`,
+            )
+            .then((response) => {
+                if (cancelled) return;
+                const forgotten = findForgottenAnswerIds(
+                    opened.messages,
+                    response.data?.messages ?? [],
+                );
+                if (forgotten.size === 0) return;
+                setMessages((prev) =>
+                    prev.map((msg) =>
+                        forgotten.has(msg.id) ? { ...msg, forgotten: true } : msg,
+                    ),
+                );
+            })
+            .catch(() => undefined);
+
+        return () => {
+            cancelled = true;
+        };
     }, [userId]);
 
     // Persist active session & non-loading turns in sessionStorage keyed by user_id.
@@ -203,7 +237,7 @@ const AIChat = () => {
     const queryLLM = async (
         query: string,
         isDetailed: boolean,
-        truncateHistoryTo?: number,
+        truncateHistoryTo: number,
     ) => {
         const payload = buildChatRequestPayload({
             message: query,
@@ -246,7 +280,11 @@ const AIChat = () => {
         setIsLoading(true);
 
         try {
-            const data = await queryLLM(promptText, detailedMode);
+            const data = await queryLLM(
+                promptText,
+                detailedMode,
+                countStoredMessages(messages),
+            );
             setMessages((prev) =>
                 prev.map((msg) =>
                     msg.id === assistantMessage.id
@@ -440,12 +478,8 @@ const AIChat = () => {
                             <Chip
                                 label={detailedMode ? 'Detailed (8 chunks)' : 'Concise (3 chunks)'}
                                 onClick={() => setDetailedMode((prev) => !prev)}
-                                sx={{
-                                    bgcolor: detailedMode ? 'primary.main' : palette.rule,
-                                    color: detailedMode ? 'primary.contrastText' : 'text.primary',
-                                    fontWeight: 600,
-                                    cursor: 'pointer',
-                                }}
+                                color={detailedMode ? 'primary' : 'default'}
+                                sx={{ fontWeight: 600 }}
                             />
                         </Tooltip>
                         <Tooltip title="Clear chat">
@@ -474,6 +508,14 @@ const AIChat = () => {
                     <Alert severity="warning" sx={{ mt: 1.5, py: 0.25 }}>
                         {modelDisplay.detail ||
                             'The language model service is currently degraded or unavailable.'}
+                    </Alert>
+                )}
+
+                {messages.some((msg) => msg.forgotten) && (
+                    <Alert severity="info" sx={{ mt: 1.5, py: 0.25 }}>
+                        The server no longer has the earlier messages in this conversation, most
+                        likely because it restarted. You can still read them here, but new answers
+                        will not use them.
                     </Alert>
                 )}
             </Box>
