@@ -38,13 +38,14 @@ uvicorn backend.main:app --reload
 ```
 
 On PowerShell, activate with `.venv\Scripts\Activate.ps1`.
+The web interface is a second process; [Frontend](#frontend) starts it.
 Open <http://localhost:8000/api/docs>. SQLite, migrations, and the local vector
 store initialize on first run; no database server is needed for development.
 
 <a id="try-it-in-60-seconds"></a>
 ### First upload and search
 
-This Bash example uses the built-in development account:
+This Bash example (Git Bash on Windows) uses the built-in development account:
 
 ```bash
 TOKEN=$(curl -fsS -X POST http://localhost:8000/api/auth/token \
@@ -121,7 +122,9 @@ npm ci
 npm run dev
 ```
 
-Open <http://localhost:3000> with the backend running. Vite proxies `/api` to
+Open <http://localhost:3000> with the backend running and sign in with
+`demo` / `demo`. Only this machine can open it; `npm run dev -- --host` allows
+others on your network, who can then use that account. Vite proxies `/api` to
 the backend; `VITE_API_URL` controls the client URL at build time.
 
 ## API

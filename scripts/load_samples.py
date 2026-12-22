@@ -193,13 +193,13 @@ def main() -> int:
 
             if not stats.get("embeddings_are_real"):
                 print(
-                    "\nNote: search is keyword-only. Install sentence-transformers "
-                    "for semantic matching."
+                    "\nNote: search is keyword-only. The embeddings entry in "
+                    f"{args.url}/api/health says why."
                 )
 
-            print("\nTry:")
+            print("\nTry, with TOKEN set as in the README:")
             print(f"  curl -X POST {args.url}/api/search \\")
-            print(f'    -H "Authorization: Bearer {token[:16]}…" \\')
+            print('    -H "Authorization: Bearer $TOKEN" \\')
             print('    -H "Content-Type: application/json" \\')
             print("""    -d '{"query":"total amount due","top_k":3}'""")
 

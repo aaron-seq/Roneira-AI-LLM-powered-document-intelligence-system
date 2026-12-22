@@ -59,8 +59,9 @@ page references; you just do not get an answer written in sentences.
 
 ## Adding your own
 
-Drop files into this directory and re-run the loader. Supported formats are
-listed by `GET /api/documents/formats/supported`.
+Use the Upload page or `POST /api/documents/upload`. Supported formats are listed
+by `GET /api/documents/formats/supported`. Running the loader again stores a second
+copy of every sample.
 
 Scanned pages and images are read with OCR, which needs the **tesseract**
 binary — a system package, not a pip install:

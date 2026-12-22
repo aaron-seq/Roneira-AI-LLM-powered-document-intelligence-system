@@ -92,6 +92,7 @@ extraction, PII flags, summaries, and OCR are already active; see
 | An older environment raises `np.float_` errors | Reinstall the current requirements, which pair Chroma 1.x with NumPy 2. |
 | SQLite/Gunicorn startup fails with multiple workers | Keep `WORKERS=1`; PostgreSQL and shared storage changes are required before scaling. |
 | Python crashes under Git Bash (`TP_NUM_C_BUFS`) | Use PowerShell or cmd for Python/pytest/uvicorn. |
+| Windows blocks `uvicorn.exe` or another tool in `Scripts` | Run it through Python: `python -m uvicorn backend.main:app --reload`. |
 | `localhost:3000` shows another app | Check port ownership or use `http://127.0.0.1:3000`. |
 
 ## Reporting things

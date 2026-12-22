@@ -159,6 +159,8 @@ similarities; writing them into `score` would quietly break both.
 Without an embedding model that threshold is not used. Fallback scores do not
 separate a match from noise, so a passage has to share a meaningful word with the
 question instead. Plurals and synonyms are not matched in this mode.
+`/api/search` uses the `min_score` in the request, 0 by default, so it returns the
+nearest passages even when nothing matches.
 
 ### Measured
 
