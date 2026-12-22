@@ -298,12 +298,15 @@ const DocumentViewer = () => {
     const handleClearDocumentChat = async () => {
         if (!documentId) return;
         const targetId = documentId;
+        // The session is reused, so a question asked now would be cleared with the rest.
+        setIsAnswering(true);
         try {
             await apiClient.delete(`/memory/doc-${targetId}`);
         } catch {
             // Best-effort clear on server memory.
         }
         if (activeDocumentIdRef.current !== targetId) return;
+        setIsAnswering(false);
         setChatHistory([]);
         toast.success('Document conversation cleared.');
     };

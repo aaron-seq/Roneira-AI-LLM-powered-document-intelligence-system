@@ -68,6 +68,24 @@ export function pollDelayAfterError(error: unknown): number {
     return Math.max(POLL_INTERVAL_MS, retryAfter * 1000);
 }
 
+/**
+ * Call `poll` until the returned function is called or `poll` resolves to null.
+ * It resolves to the delay before the next call.
+ */
+export function startPolling(poll: (stopped: () => boolean) => Promise<number | null>): () => void {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const run = async () => {
+        const delay = await poll(() => stopped);
+        if (!stopped && delay !== null) timer = setTimeout(run, delay);
+    };
+    timer = setTimeout(run, POLL_INTERVAL_MS);
+    return () => {
+        stopped = true;
+        clearTimeout(timer);
+    };
+}
+
 export interface BoundedQueueOptions<T, R> {
     maxConcurrent?: number;
     maxRetriesOn429?: number;

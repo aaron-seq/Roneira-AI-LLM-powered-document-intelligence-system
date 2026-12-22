@@ -24,7 +24,9 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 3000,
-      host: '0.0.0.0',
+      // This machine only: the proxy below would hand the API, and its demo
+      // account, to the whole network. `npm run dev -- --host` opens it on purpose.
+      host: '127.0.0.1',
       open: false,
       proxy: {
         '/api': {

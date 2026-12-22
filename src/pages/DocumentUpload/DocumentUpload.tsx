@@ -34,6 +34,7 @@ import {
     formatAllowedExtensionsLabel,
     POLL_INTERVAL_MS,
     pollDelayAfterError,
+    startPolling,
     runBoundedUploadQueue,
     SupportedFormatsConfig,
 } from './uploadHelpers';
@@ -132,10 +133,7 @@ const DocumentUpload = () => {
     // user's request limit after two or three uploads.
     useEffect(() => {
         if (!hasUnfinished) return;
-        let cancelled = false;
-        let timer: ReturnType<typeof setTimeout>;
-
-        const poll = async () => {
+        return startPolling(async (stopped) => {
             let delay = POLL_INTERVAL_MS;
             try {
                 const listing = await apiClient.get<{ documents: ProcessingStatus[] }>(
@@ -154,16 +152,21 @@ const DocumentUpload = () => {
                         );
                         latest.set(unlisted, single.data);
                     } catch (error) {
-                        if (normalizeApiError(error).statusCode !== 404) throw error;
-                        latest.set(unlisted, {
-                            document_id: unlisted,
-                            status: 'failed',
-                            progress: 0,
-                            error: extractErrorMessage(error, 'Document status unavailable.'),
-                        });
+                        if (isUnauthorized(error)) return null;
+                        if (normalizeApiError(error).statusCode === 404) {
+                            latest.set(unlisted, {
+                                document_id: unlisted,
+                                status: 'failed',
+                                progress: 0,
+                                error: extractErrorMessage(error, 'Document status unavailable.'),
+                            });
+                        } else {
+                            // Only this one is unknown; the listing still counts.
+                            delay = pollDelayAfterError(error);
+                        }
                     }
                 }
-                if (cancelled) return;
+                if (stopped()) return null;
 
                 const changed = watched.flatMap((s) => latest.get(s.document_id) ?? []);
                 setProcessingStatuses((prev) => ({
@@ -180,17 +183,11 @@ const DocumentUpload = () => {
                     }
                 }
             } catch (error) {
-                if (cancelled || isUnauthorized(error)) return;
+                if (isUnauthorized(error)) return null;
                 delay = pollDelayAfterError(error);
             }
-            timer = setTimeout(poll, delay);
-        };
-
-        timer = setTimeout(poll, POLL_INTERVAL_MS);
-        return () => {
-            cancelled = true;
-            clearTimeout(timer);
-        };
+            return delay;
+        });
     }, [hasUnfinished]);
 
     const onDrop = useCallback((acceptedFiles: FileWithPath[]) => {

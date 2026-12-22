@@ -2,6 +2,28 @@ export interface DashboardIndicators {
     feedback?: { total: number; satisfaction_rate: number | null };
 }
 
+/** Rows per page of the document list. */
+export const PAGE_SIZE = 10;
+
+export function listQuery(page: number, statusFilter: string): Record<string, string | number> {
+    return {
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
+        ...(statusFilter === 'all' ? {} : { status_filter: statusFilter }),
+    };
+}
+
+/** The page to show instead of one that emptied out: a delete, or a status that moved on. */
+export function lastPageIfEmptied(page: number, rows: number, total: number): number | null {
+    return rows === 0 && total > 0 && page > 0 ? Math.ceil(total / PAGE_SIZE) - 1 : null;
+}
+
+export function rangeLabel(page: number, rows: number, total: number): string {
+    if (total === 0) return '0 documents';
+    const start = page * PAGE_SIZE;
+    return `Showing ${start + 1}–${Math.min(total, start + rows)} of ${total}`;
+}
+
 export function formatFeedback(metrics?: DashboardIndicators | null): string {
     const feedback = metrics?.feedback;
     if (!feedback) return 'Unavailable';

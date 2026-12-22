@@ -10,6 +10,7 @@ import {
     POLL_INTERVAL_MS,
     pollDelayAfterError,
     runBoundedUploadQueue,
+    startPolling,
 } from '../../src/pages/DocumentUpload/uploadHelpers.ts';
 
 test('the fallback formats cover the documented types and the 50MB cap', () => {
@@ -96,6 +97,48 @@ test('runBoundedUploadQueue backs off on 429 using Retry-After and retries clean
     assert.deepEqual(sleeps, [2000]);
     assert.equal(attempts.get('doc-a'), 2);
     assert.ok(results.every((r) => r.status === 'fulfilled'));
+});
+
+test('#86 polling ends when it is stopped, even with a request in flight', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    let calls = 0;
+    let answer;
+    let sawStop;
+    const stop = startPolling(async (stopped) => {
+        calls += 1;
+        const delay = await new Promise((resolve) => {
+            answer = resolve;
+        });
+        sawStop = stopped();
+        return delay;
+    });
+
+    t.mock.timers.tick(POLL_INTERVAL_MS);
+    assert.equal(calls, 1);
+    answer(5000);
+    await settle();
+    t.mock.timers.tick(4999);
+    assert.equal(calls, 1, 'waits for the delay it was given');
+    t.mock.timers.tick(1);
+    assert.equal(calls, 2);
+
+    stop();
+    answer(5000);
+    await settle();
+    t.mock.timers.tick(60000);
+    assert.equal(calls, 2);
+    assert.equal(sawStop, true);
+
+    // Nothing left to watch, or signed out: it ends by itself.
+    startPolling(async () => {
+        calls += 1;
+        return null;
+    });
+    t.mock.timers.tick(POLL_INTERVAL_MS);
+    await settle();
+    t.mock.timers.tick(60000);
+    assert.equal(calls, 3);
 });
 
 test('#86 a failed poll waits as long as the server asked before trying again', () => {

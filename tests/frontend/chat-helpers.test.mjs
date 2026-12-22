@@ -193,6 +193,19 @@ test('#87 answers the server lost in a restart are found and no longer counted',
         ['a1'],
     );
 
+    // A failed regenerate leaves the server one turn short: the newest is gone.
+    const cutShort = transcript(['Q1', 'No model'], ['Q2', 'B'], ['Q3', 'No model']);
+    assert.deepEqual(
+        [...findForgottenAnswerIds(cutShort, [
+            { role: 'user', content: 'Q1' },
+            { role: 'assistant', content: 'No model' },
+            { role: 'user', content: 'Q2' },
+            { role: 'assistant', content: 'B' },
+            { role: 'user', content: 'Q3' },
+        ])],
+        ['a3'],
+    );
+
     const marked = messages.map((m) => (m.id === 'a1' ? { ...m, forgotten: true } : m));
     assert.equal(countStoredMessages(marked), 2);
 

@@ -83,19 +83,32 @@ export function countStoredMessages(messages: ChatMessageLike[]): number {
 /**
  * Ids of the answers on screen that are missing from the server's history.
  *
- * Matched from the newest backwards, each server answer once, because the same
- * text can appear many times ("The language model is not running").
+ * The same text can appear many times ("The language model is not running"), so
+ * the order decides which one is missing. If the server holds the first turns, the
+ * rest are missing. Otherwise it restarted, and holds the newest: match backwards,
+ * each server answer once.
  */
 export function findForgottenAnswerIds(
     messages: ChatMessageLike[],
     serverMessages: Array<{ role: string; content: string }>,
 ): Set<string> {
-    const onServer = serverMessages.filter((m) => m.role === 'assistant').map((m) => m.content);
+    const onScreen = messages.flatMap((m, i) =>
+        isStoredAnswer(messages, i) ? [{ ...m, question: messages[i - 1].content }] : [],
+    );
+    const stored = serverMessages.flatMap((m, i) =>
+        m.role === 'assistant' ? [{ ...m, question: serverMessages[i - 1]?.content }] : [],
+    );
+    const holdsFirstTurns = stored.every(
+        (turn, i) =>
+            turn.content === onScreen[i]?.content && turn.question === onScreen[i].question,
+    );
+    if (holdsFirstTurns) return new Set(onScreen.slice(stored.length).map((m) => m.id));
+
+    const onServer = stored.map((turn) => turn.content);
     const forgotten = new Set<string>();
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-        if (!isStoredAnswer(messages, index)) continue;
-        const match = onServer.lastIndexOf(messages[index].content);
-        if (match === -1) forgotten.add(messages[index].id);
+    for (const answer of onScreen.reverse()) {
+        const match = onServer.lastIndexOf(answer.content);
+        if (match === -1) forgotten.add(answer.id);
         else onServer.length = match;
     }
     return forgotten;

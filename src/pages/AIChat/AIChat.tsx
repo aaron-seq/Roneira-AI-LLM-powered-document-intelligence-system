@@ -386,12 +386,10 @@ const AIChat = () => {
         }
     };
 
-    const handleClearChat = async () => {
-        try {
-            await apiClient.delete(`/memory/${sessionId}`);
-        } catch {
-            // Best-effort clear on server memory.
-        }
+    const handleClearChat = () => {
+        // Not awaited: the server first finishes any answer it is still writing, and
+        // the new conversation has its own session. Failing leaves only old memory.
+        apiClient.delete(`/memory/${sessionId}`).catch(() => undefined);
         clearChatSession(getSafeSessionStorage(), userId);
         setExpandedRefs([]);
         setSessionId(crypto.randomUUID());

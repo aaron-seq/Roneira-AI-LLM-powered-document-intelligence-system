@@ -48,9 +48,11 @@ import {
     formatFeedback,
     formatFileSize,
     getStatusMeta,
+    lastPageIfEmptied,
+    listQuery,
+    rangeLabel,
 } from './indicators';
 
-const PAGE_SIZE = 10;
 
 type StatusFilter = 'all' | 'completed' | 'processing' | 'queued' | 'failed';
 
@@ -240,14 +242,7 @@ const Dashboard = () => {
         isFetchingRef.current = true;
         try {
             // apiClient sends the bearer token; /health stays readable even when unauthenticated.
-            const params: Record<string, string | number> = {
-                limit: PAGE_SIZE,
-                offset: page * PAGE_SIZE,
-            };
-            if (statusFilter !== 'all') {
-                params.status_filter = statusFilter;
-            }
-
+            const params = listQuery(page, statusFilter);
             const [docsRes, healthRes, metricsRes] = await Promise.allSettled([
                 apiClient.get('/documents', { params }),
                 apiClient.get('/health'),
@@ -258,9 +253,9 @@ const Dashboard = () => {
             if (docsRes.status === 'fulfilled') {
                 const listed = docsRes.value.data?.documents ?? [];
                 const listedTotal = docsRes.value.data?.total ?? 0;
-                if (listed.length === 0 && listedTotal > 0 && page > 0) {
-                    // This page emptied out: a delete, or a status that moved on.
-                    setPage(Math.ceil(listedTotal / PAGE_SIZE) - 1);
+                const lastPage = lastPageIfEmptied(page, listed.length, listedTotal);
+                if (lastPage !== null) {
+                    setPage(lastPage);
                     return;
                 }
                 setDocuments(listed);
@@ -321,8 +316,6 @@ const Dashboard = () => {
     const feedbackRating = formatFeedback(metrics);
     const healthColor = health?.status === 'healthy' ? palette.moss : palette.oxide;
 
-    const startIndex = totalDocs === 0 ? 0 : page * PAGE_SIZE + 1;
-    const endIndex = Math.min(totalDocs, page * PAGE_SIZE + documents.length);
 
     const renderStatusIcon = (status: string) => {
         switch (status.toLowerCase()) {
@@ -757,9 +750,7 @@ const Dashboard = () => {
                                         }}
                                     >
                                         <Typography variant="caption" color="text.secondary">
-                                            {totalDocs > 0
-                                                ? `Showing ${startIndex}–${endIndex} of ${totalDocs}`
-                                                : '0 documents'}
+                                            {rangeLabel(page, documents.length, totalDocs)}
                                         </Typography>
                                         <Box sx={{ display: 'flex', gap: 1 }}>
                                             <Button
