@@ -66,7 +66,9 @@ def _load_sentence_transformers() -> bool:
         module = importlib.import_module("sentence_transformers")
         _SentenceTransformer = module.SentenceTransformer
         _SENTENCE_TRANSFORMERS_AVAILABLE = True
-    except ImportError:
+    # Not ImportError: a blocked or missing shared library raises that too, and
+    # telling its owner to install what is already installed helps nobody.
+    except ModuleNotFoundError:
         _SENTENCE_TRANSFORMERS_AVAILABLE = False
         _IMPORT_FAILURE = (
             "sentence-transformers is not installed (pip install sentence-transformers)"
@@ -75,8 +77,8 @@ def _load_sentence_transformers() -> bool:
     except Exception as exc:
         _SENTENCE_TRANSFORMERS_AVAILABLE = False
         _IMPORT_FAILURE = (
-            f"sentence-transformers is installed but could not be imported: "
-            f"{type(exc).__name__}: {exc}"
+            "sentence-transformers is installed but could not be imported "
+            f"({type(exc).__name__}, see the server log)"
         )
         # Loud, because this is a broken installation rather than an absent
         # one, and the difference matters to whoever has to fix it.

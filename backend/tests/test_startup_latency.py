@@ -242,18 +242,20 @@ class TestTheLoadAlwaysSettles:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "failure",
+        ("failure", "reason"),
         [
-            ImportError("no module named sentence_transformers"),
+            (ModuleNotFoundError("No module named 'x'"), "is not installed"),
+            # What Windows raises when a policy blocks a compiled extension.
+            (ImportError("DLL load failed while importing x"), "is installed but"),
             # A broken install, not an absent one. torch is exactly the kind
             # of dependency that fails this way.
-            OSError("libtorch_cpu.so: cannot open shared object file"),
-            RuntimeError("numpy.dtype size changed, may indicate binary incompatibility"),
+            (OSError("libtorch_cpu.so: cannot open file"), "is installed but"),
+            (RuntimeError("numpy.dtype size changed"), "is installed but"),
         ],
-        ids=["absent", "broken-shared-library", "incompatible-binary"],
+        ids=["absent", "blocked", "broken-shared-library", "incompatible-binary"],
     )
     async def test_any_import_failure_degrades_rather_than_hanging(
-        self, workspace, monkeypatch, failure
+        self, workspace, monkeypatch, failure, reason
     ):
         import backend.services.embedding_service as module
 
@@ -279,7 +281,7 @@ class TestTheLoadAlwaysSettles:
 
         assert not service.models_loading, "readiness would be stuck at 503"
         assert not service.embeddings_are_real
-        assert service.embedding_service.degraded_reason, "must say why"
+        assert reason in service.embedding_service.degraded_reason
 
     @pytest.mark.asyncio
     async def test_an_unexpected_failure_still_settles_the_load(self, workspace):

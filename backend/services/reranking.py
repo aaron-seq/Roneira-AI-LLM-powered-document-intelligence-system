@@ -51,7 +51,7 @@ def _load_cross_encoder() -> bool:
         module = importlib.import_module("sentence_transformers")
         _CrossEncoder = module.CrossEncoder
         _CROSS_ENCODER_AVAILABLE = True
-    except ImportError:  # pragma: no cover - optional dependency
+    except ModuleNotFoundError:  # pragma: no cover - optional dependency
         _CROSS_ENCODER_AVAILABLE = False
     except Exception as exc:
         _CROSS_ENCODER_AVAILABLE = False
@@ -110,7 +110,7 @@ class Reranker:
         # along with the load.
         if not await loop.run_in_executor(None, _load_cross_encoder):
             self._degrade(
-                "sentence-transformers is not installed, so passages are ranked "
+                "sentence-transformers could not be imported, so passages are ranked "
                 "by embedding similarity alone"
             )
             return
