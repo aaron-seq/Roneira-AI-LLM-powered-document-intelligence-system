@@ -156,6 +156,10 @@ corpus and exactly right for reordering a shortlist.
 comparable number. Cross-encoder outputs are unbounded logits, not
 similarities; writing them into `score` would quietly break both.
 
+Without an embedding model that threshold is not used. Fallback scores do not
+separate a match from noise, so a passage has to share a meaningful word with the
+question instead. Plurals and synonyms are not matched in this mode.
+
 ### Measured
 
 The following sample evaluation was reported in

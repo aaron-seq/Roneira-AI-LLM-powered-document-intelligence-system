@@ -279,6 +279,50 @@ class TestRetrievalScopingAndTelemetryM2:
         await vs.cleanup()
 
 
+class TestKeywordOnlyRetrieval:
+    """#96: without a model, the semantic threshold dropped literal matches."""
+
+    INVOICE = (
+        "INVOICE Meridian Consulting Group Invoice Date: December 27, 2025 "
+        "BILL TO: Vector Dynamics Corp Attention: Amanda Foster Cloud "
+        "Infrastructure Setup 38 hours Database Optimization 18 hours Storage "
+        "Devices 2 units Subtotal: $13720.00 Shipping: $50.00 TOTAL DUE: $14191.89"
+    )
+
+    @pytest.mark.asyncio
+    async def test_a_passage_must_share_a_word_with_the_question(
+        self, tmp_path, monkeypatch
+    ):
+        from backend.services.retrieval_service import RetrievalService
+
+        service = RetrievalService(
+            collection_name="keyword_only",
+            persist_directory=str(tmp_path / "vec_keyword"),
+            require_real_embeddings=False,
+        )
+        await service.initialize()
+        assert not service.embeddings_are_real
+        await service.index_document("invoice", self.INVOICE)
+
+        async def found(query, **kwargs):
+            return [r.score for r in (await service.retrieve(query, **kwargs)).results]
+
+        matches = await found("What is the total due?")
+        assert matches and matches[0] < service.min_score, "the case the bug needs"
+        assert await found("database optimization")
+        assert await found("What is the capital of France?") == []
+        assert await found("Who is it?") == []
+
+        # A caller's own cutoff is still a cutoff.
+        assert await found("What is the total due?", min_score=0.9) == []
+        assert await found("What is the capital of France?", min_score=0.0)
+
+        # With a model loaded the threshold applies again.
+        monkeypatch.setattr(type(service.embedding_service), "is_real", True)
+        assert await found("What is the total due?") == []
+        await service.cleanup()
+
+
 class TestTextSplitterAndPaginationM2:
     """#74: recursive splitter order/overlap/offsets and page-scoped indexing."""
 

@@ -496,6 +496,11 @@ class RetrievalService:
             )
 
         threshold = self.min_score if min_score is None else min_score
+        # The default threshold is for semantic scores. Fallback vectors rank
+        # loosely by shared words but their scores do not separate a match from
+        # noise, so without a model a passage has to share a word instead.
+        by_keyword = min_score is None and not self.embeddings_are_real
+        keywords = _keywords(query)
 
         query_embedding = await self.embedding_service.embed_text(query)
 
@@ -519,7 +524,10 @@ class RetrievalService:
         allowed = set(document_ids) if document_ids is not None else None
         candidates: List[SearchResult] = []
         for result in results:
-            if result.score < threshold:
+            if by_keyword:
+                if keywords.isdisjoint(_tokenise(result.content)):
+                    continue
+            elif result.score < threshold:
                 continue
             if allowed is not None and result.document_id not in allowed:
                 continue
@@ -727,6 +735,20 @@ _TOKEN = re.compile(r"[a-z0-9]+(?:[-_./][a-z0-9]+)*")
 def _tokenise(text: str) -> List[str]:
     """Lower-case word tokens, keeping identifiers like INV-2025-1001 whole."""
     return _TOKEN.findall(text.lower())
+
+
+#: Words a question carries that say nothing about its subject.
+_FILLER = frozenset(
+    "about an and any are as at be been by can could did do does find for from get "
+    "give had has have how in into is it its list many me much my of on or our please "
+    "show tell than that the their there these this those to was we were what when "
+    "where which who whom whose why will with would you your".split()
+)
+
+
+def _keywords(query: str) -> set[str]:
+    """The words of a question that a matching passage can be expected to share."""
+    return {t for t in _tokenise(query) if len(t) > 1 and t not in _FILLER}
 
 
 def _bm25_scores(query: str, documents: List[List[str]]) -> List[float]:
