@@ -89,6 +89,11 @@ async def application_lifespan(app: FastAPI):
 
     try:
         container = await initialize_services(app)
+        # Here and not in initialize_services: maintenance scripts call that one
+        # while this server may be processing documents.
+        interrupted = await container.document_repository.fail_interrupted()
+        if interrupted:
+            logger.warning("Marked %s interrupted document(s) as failed", interrupted)
     except Exception:
         # Startup failures must be loud. A half-initialized app that answers
         # health checks is worse than one that refuses to start.

@@ -71,10 +71,6 @@ async def initialize_services(app=None) -> ServiceContainer:
     document_repository = DocumentRepository(db_manager)
     feedback_repository = FeedbackRepository(db_manager)
 
-    interrupted = await document_repository.fail_interrupted()
-    if interrupted:
-        logger.warning("Marked %s interrupted document(s) as failed", interrupted)
-
     # One retrieval service, one embedding model, one vector store.
     retrieval_service = RetrievalService()
     if settings.require_real_embeddings:
