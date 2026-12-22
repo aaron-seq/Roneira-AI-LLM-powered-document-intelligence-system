@@ -3,7 +3,7 @@
 Roneira is a self-hosted app for asking questions of your own documents and checking the answers.
 This page says who it is for, what it must do, what it will not do, and how sure we are of each claim.
 
-- **Reviewed:** 2026-12-22, against commit `2b14537` on `feat/v8-milestone1-2-stabilization`.
+- **Reviewed:** 2026-12-22, against commit `4b57a97` on `feat/v8-milestone1-2-stabilization`.
 - **Drafted by:** an AI agent, from the code, the GitHub issues and public sources. A second AI agent checked the claims
   against their sources. No person has reviewed it, and the owner has not accepted it yet.
 - **Ids:** GitHub issues cite the `FR-`, `NFR-`, `PRIN-`, `NONG-`, `POS-` and `FEAT-` ids. They are defined here.
@@ -89,7 +89,7 @@ codebase that shows its sources and says when part of it is not working. Whether
 
 ## 5. Requirements
 
-Status comes from reading the code at `2b14537`. "In code" means the behaviour is implemented and has an automated test,
+Status comes from reading the code at `4b57a97`. "In code" means the behaviour is implemented and has an automated test,
 unless the row says otherwise. [Project status](PROJECT-STATUS.md) records the last test run. The work is not on `main` yet, so the issues are still open.
 
 | Id | Requirement | How it is checked | Status | Issues |
@@ -97,12 +97,12 @@ unless the row says otherwise. [Project status](PROJECT-STATUS.md) records the l
 | **FR-001** | A clean single-node install starts from the documented settings and reports its health | `test_config.py`, `test_startup_middleware_fk.py`; a manual Docker start on a clean machine | In code. The clean-machine start is not recorded | [#58], [#59], [#60], [#70], [#71], [#72] |
 | **FR-002** | Users can page through their documents, filter by status, open one, and delete it after confirming | `test_document_workflow.py` for delete; manual check of the page with more than 10 files | Mostly. No filter by file name (question 4), and no automated test of the page itself | [#85] |
 | **FR-003** | The upload page accepts what the server accepts, explains each failure, and allows a retry | `upload-helpers.test.mjs`, `test_text_extraction.py`, `test_upload_validation.py` | In code. Oversized images are refused when read, not at upload | [#62], [#76], [#86] |
-| **FR-004** | Every chat control changes the request. Regenerating an answer drops the later turns | `chat-helpers.test.mjs`, `test_rag_pipeline_m2.py` | In code | [#61], [#63] |
-| **FR-005** | Search limits results to the owner and chosen documents before it picks the top matches | `test_rag_pipeline_m2.py`, `test_document_workflow.py` | In code | [#64] |
-| **FR-006** | Deleting a document, or failing to process it, leaves no text chunks or vectors behind. A delete that can't finish says so | `test_document_workflow.py`, `test_rag_pipeline_m2.py`, `test_startup_middleware_fk.py` | In code | [#65], [#78] |
-| **FR-007** | The browser waits as long as the default model timeout, and shows the server's reason for an error | `errors.test.mjs` | Mostly. The browser limit is fixed at 120 s, does not follow `OLLAMA_TIMEOUT`, and has no automated test | [#83] |
+| **FR-004** | Every chat control changes the request. Regenerating an answer drops the later turns, after asking. A question that is still being answered can't mix with the next one | `chat-helpers.test.mjs`, `test_rag_grounding.py`; manual check of the prompt | In code | [#61], [#63] |
+| **FR-005** | Search limits results to the owner and chosen documents before it picks the top matches. Without an embedding model, a passage that shares a meaningful word with the question can still be found | `test_rag_pipeline_m2.py`, `test_document_workflow.py` | In code | [#64], [#96] |
+| **FR-006** | Deleting a document, or failing to process it, leaves no text chunks or vectors behind. A delete that can't finish says so, and a failed re-index keeps the previous index | `test_document_workflow.py`, `test_rag_pipeline_m2.py`, `test_startup_middleware_fk.py` | In code | [#65], [#78] |
+| **FR-007** | The browser waits longer than the default model timeout, and shows the server's reason for an error | `errors.test.mjs` | Mostly. Chat waits a fixed 300 s, the same as nginx. That does not follow `OLLAMA_TIMEOUT` (120 s by default) and has no automated test | [#83] |
 | **FR-008** | Compare and export make no language-model call; an export can contain a summary a model wrote earlier. Page citations match the source. The upload API accepts no option it ignores | `test_document_comparison.py`, `test_document_export.py`, `test_rag_pipeline_m2.py` | In code | [#74], [#80], [#87] |
-| **FR-009** | Chat survives moving between pages, and the UI says that server memory clears on restart | `chat-helpers.test.mjs`; manual page change and server restart | Mostly. The restart notice's logic is tested, its display is not | [#87] |
+| **FR-009** | Chat survives moving between pages, and the UI says that server memory clears on restart | `chat-helpers.test.mjs`; manual page change and server restart, done on 2026-12-22 | In code. The display has no automated test | [#87] |
 | **NFR-001** | Never hide `grounded`, `embeddings_are_real`, `summary_source` or a degraded health state. A failed model call is never marked grounded | `test_rag_grounding.py`, `test_rag_pipeline_m2.py` | In code | [#77] |
 | **NFR-002** | The app answers liveness checks before models load. After a restart, no document stays in `processing` for ever | `test_startup_latency.py`, `test_persistence.py` | In code. Interrupted documents become `failed` at the next start; they are not retried | [#95]; related: [#49] |
 | **NFR-003** | Database changes go through migrations. New dependencies need a stated reason | `alembic check` in CI, `test_migrations.py`; review | Partly. Script fixes remain | [#46], [#91] |
@@ -121,7 +121,7 @@ are this page's own. [#92] and [#93] are already closed as not planned.
 |---|---|---|---|
 | **FEAT-001** Document library, viewer links and delete ([#85]) | Build now | Delete is permanent and leaves no record of who removed what | Add server-side name search if people often hold more than 100 documents |
 | **FEAT-002** Upload for every supported format ([#86]) | Build now | More formats mean more ways to fail. Images can't be read without Tesseract | Proposed here: drop a format if its files mostly fail to extract |
-| **FEAT-003** Streaming answers ([#87]) | Solve differently: remove the simulated stream and wait up to 120 s | On a slow local model, people watch a blank wait | Three or more reports of slow first words |
+| **FEAT-003** Streaming answers ([#87]) | Solve differently: remove the simulated stream and wait up to 300 s | On a slow local model, people watch a blank wait | Three or more reports of slow first words |
 | **FEAT-004** PDF table extraction ([#87]) | Solve differently: remove the options that did nothing | 10 of the 22 sample files are invoices, and flattened tables make number questions harder | A failed evaluation on multi-page tables, plus a design that avoids duplicate text |
 | **FEAT-005** Redaction before indexing ([#87]) | Solve differently: tell users that stored text and the index are not redacted | People who must clean text before indexing can't use the app | Proposed here: a tested method with a known miss rate that the owner accepts |
 | **FEAT-006** Saved chat history ([#87]) | Solve differently: keep the chat in the browser tab and say that server memory is temporary | A restart still loses the server's history | A stored format that keeps citations, and a rule for how long to keep chats |
@@ -206,4 +206,5 @@ The project collects no usage data, so each measure is something a person can ru
 [#92]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/92
 [#93]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/93
 [#95]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/95
+[#96]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/96
 [PR #94]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/94

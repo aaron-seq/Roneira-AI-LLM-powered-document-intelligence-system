@@ -165,7 +165,7 @@ startup, failure modes, offline modules, and limitations.
 ```bash
 pytest
 pytest tests/ --no-cov
-npm run type-check && npm run lint && npm run build
+npm test && npm run type-check && npm run lint && npm run build
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) lists the full lint/type/migration checks,
