@@ -71,6 +71,10 @@ class TestSQLiteForeignKeysPragma:
 
             async with manager._require_engine().connect() as conn:
                 fk_conn = (await conn.execute(text("PRAGMA foreign_keys"))).scalar_one()
+                # Deleted text is overwritten, not just unlinked.
+                assert (
+                    await conn.execute(text("PRAGMA secure_delete"))
+                ).scalar_one() == 1
                 assert fk_conn == 1
         finally:
             await manager.close()
@@ -209,7 +213,11 @@ class TestDocumentChunksLazyRaiseAndCascade:
             await manager.close()
 
     @pytest.mark.asyncio
-    async def test_list_selects_neither_extracted_text_nor_chunks(self, isolated_env):
+    async def test_list_and_status_select_neither_extracted_text_nor_chunks(
+        self, isolated_env
+    ):
+        from backend.services.document_processor import DocumentProcessorService
+
         manager = DatabaseManager(
             database_url=f"sqlite+aiosqlite:///{isolated_env / 'list.db'}"
         )
@@ -231,9 +239,12 @@ class TestDocumentChunksLazyRaiseAndCascade:
             )
 
             documents, total = await repo.list(owner_id="user-1")
+            processor = DocumentProcessorService(repo, None, None)
+            status = await processor.get_document_status("doc-1", owner_id="user-1")
 
             assert total == 1
-            assert documents[0].to_status_dict()["document_id"] == "doc-1"
+            assert documents[0].to_status_dict() == status
+            assert status["document_id"] == "doc-1"
             emitted = "\n".join(statements)
             assert "FROM documents" in emitted
             assert "extracted_text" not in emitted
@@ -367,8 +378,8 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
             "CorrelationIdMiddleware",
             "SecurityHeadersMiddleware",
             "MetricsMiddleware",
-            "ProbeExemptTrustedHostMiddleware",
             "CORSMiddleware",
+            "ProbeExemptTrustedHostMiddleware",
             "RateLimitMiddleware",
         ]
 
@@ -405,7 +416,7 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
                 == "https://app.example.com"
             )
 
-            # Invalid Host -> 400 carrying correlation + security headers
+            # Invalid Host -> 400 carrying correlation, security, and CORS headers
             bad_host = client.get(
                 "/api/documents",
                 headers={
@@ -418,6 +429,12 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
             assert bad_host.headers.get("X-Correlation-ID") == "corr-400"
             assert bad_host.headers.get("X-Content-Type-Options") == "nosniff"
             assert bad_host.headers.get("X-Frame-Options") == "DENY"
+            assert (
+                bad_host.headers.get("Access-Control-Allow-Origin")
+                == "https://app.example.com"
+            )
+            # Without this a browser on another origin can't see how long to wait.
+            assert "Retry-After" in bad_host.headers["Access-Control-Expose-Headers"]
 
             # First valid request consumes budget (401 unauth, still counted)
             first = client.get(
@@ -452,10 +469,18 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
 
 
 class TestSingleWorkerAndDockerInfra:
-    def test_gunicorn_conf_defaults_to_one_worker_even_with_postgres(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "postgresql+asyncpg://user:pass@postgres:5432/roneira",
+            "sqlite+aiosqlite:///./document_intelligence.db",
+        ],
+    )
+    def test_gunicorn_conf_defaults_to_one_worker(self, monkeypatch, url):
         monkeypatch.delenv("WORKERS", raising=False)
         monkeypatch.setenv(
-            "DATABASE_URL", "postgresql+asyncpg://user:pass@postgres:5432/roneira"
+            "DATABASE_URL",
+            url,
         )
         ns = runpy.run_path(str(_REPO_ROOT / "gunicorn.conf.py"))
         assert ns["workers"] == 1

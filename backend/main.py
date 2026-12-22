@@ -119,7 +119,7 @@ def create_application() -> FastAPI:
     Middleware order matters: Starlette runs ``add_middleware`` in LIFO order
     (last registered runs outermost), so we register innermost-first and
     outermost-last to produce execution order:
-    ``[CorrelationId, SecurityHeaders, Metrics, ProbeExemptTrustedHost, CORS, RateLimit]``.
+    ``[CorrelationId, SecurityHeaders, Metrics, CORS, ProbeExemptTrustedHost, RateLimit]``.
     """
     current_settings = get_settings()
     application = FastAPI(
@@ -137,6 +137,13 @@ def create_application() -> FastAPI:
 
     _install_rate_limiting(application, current_settings)
 
+    # Host validation only helps when it is actually restrictive.
+    if current_settings.allowed_hosts and "*" not in current_settings.allowed_hosts:
+        application.add_middleware(
+            ProbeExemptTrustedHostMiddleware,
+            allowed_hosts=current_settings.allowed_hosts,
+        )
+
     application.add_middleware(
         CORSMiddleware,
         allow_origins=current_settings.allowed_origins,
@@ -148,15 +155,8 @@ def create_application() -> FastAPI:
             "X-Correlation-ID",
             "X-Request-ID",
         ],
-        expose_headers=["X-Correlation-ID", "X-Response-Time-ms"],
+        expose_headers=["Retry-After", "X-Correlation-ID", "X-Response-Time-ms"],
     )
-
-    # Host validation only helps when it is actually restrictive.
-    if current_settings.allowed_hosts and "*" not in current_settings.allowed_hosts:
-        application.add_middleware(
-            ProbeExemptTrustedHostMiddleware,
-            allowed_hosts=current_settings.allowed_hosts,
-        )
 
     if current_settings.metrics_enabled:
         application.add_middleware(MetricsMiddleware)

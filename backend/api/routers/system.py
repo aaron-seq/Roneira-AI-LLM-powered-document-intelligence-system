@@ -130,11 +130,11 @@ async def health_check(
     else:
         llm_reason = getattr(processor.llm_service, "degraded_reason", None)
         detail = (
-            f"{llm_reason}. Documents are extracted and indexed, but not summarised."
+            f"{llm_reason}. Documents can be searched, but no answers or summaries are written."
             if llm_reason
             else (
                 f"No LLM reachable at {settings.ollama_base_url}. Documents are "
-                "extracted and indexed, but not summarised."
+                "searchable, but no answers or summaries are written."
             )
         )
         components["llm"] = ComponentHealth(

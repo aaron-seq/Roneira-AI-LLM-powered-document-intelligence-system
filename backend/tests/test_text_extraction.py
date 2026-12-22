@@ -379,6 +379,15 @@ class TestAsyncExtractionAndGuards:
         assert "Zephyr" in text
         assert "_extract_pdf_sync" in thread_calls
 
+        from docx import Document
+
+        document = Document()
+        document.add_paragraph("Zephyr clause.")
+        document.save(tmp_path / "threaded.docx")
+        text, _ = await extract_text_from_file(str(tmp_path / "threaded.docx"))
+        assert "Zephyr" in text
+        assert "_extract_docx_sync" in thread_calls
+
     @pytest.mark.asyncio
     async def test_docx_rejects_bad_zip_with_text_extraction_error(self, tmp_path):
         bad_docx = tmp_path / "corrupt.docx"
