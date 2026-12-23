@@ -27,6 +27,7 @@ import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
 import { extractErrorMessage, isUnauthorized, normalizeApiError } from '../../utils/errors';
 import { newId } from '../../utils/newId';
+import { unreadPagesNotice } from '../DocumentViewer/viewerHelpers';
 import {
     buildDropzoneAccept,
     canRetryUpload,
@@ -407,9 +408,7 @@ const DocumentUpload = () => {
                                 fileWrapper.uploadStatus === 'error' ||
                                 procStatus?.status === 'failed';
                             const isDone = procStatus?.status === 'completed';
-                            const skippedPages = procStatus
-                                ? (procStatus.ocr_skipped_pages ?? [])
-                                : [];
+                            const unreadNotice = unreadPagesNotice(procStatus?.ocr_skipped_pages);
 
                             return (
                                 <ListItem key={fileWrapper.localId} divider alignItems="flex-start">
@@ -477,13 +476,12 @@ const DocumentUpload = () => {
                                                                         'Document processing failed'}
                                                                 </Typography>
                                                             )}
-                                                            {skippedPages.length > 0 && (
+                                                            {unreadNotice && (
                                                                 <Alert
                                                                     severity="warning"
                                                                     sx={{ mt: 1, py: 0.25 }}
                                                                 >
-                                                                    OCR skipped page(s):{' '}
-                                                                    {skippedPages.join(', ')}
+                                                                    {unreadNotice}
                                                                 </Alert>
                                                             )}
                                                         </>

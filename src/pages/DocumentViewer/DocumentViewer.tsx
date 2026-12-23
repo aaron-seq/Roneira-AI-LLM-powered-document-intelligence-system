@@ -35,13 +35,19 @@ import {
 import toast from 'react-hot-toast';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { palette } from '../../styles/palette';
-import { extractErrorMessage } from '../../utils/errors';
+import { extractErrorMessage, isUnauthorized, normalizeApiError } from '../../utils/errors';
 import { answerFields, CUT_OFF_NOTE } from '../AIChat/chatHelpers';
+import { POLL_INTERVAL_MS, pollDelayAfterError, startPolling } from '../DocumentUpload/uploadHelpers';
 import {
     buildDocumentChatPayload,
+    ComparisonOutcome,
+    describeComparison,
     formatComparisonPageLabel,
     getPiiNoticeState,
+    isKeywordOnly,
+    isStillProcessing,
     PiiSummary,
+    unreadPagesNotice,
     withStoredHistory,
 } from './viewerHelpers';
 
@@ -54,6 +60,7 @@ interface DocumentDetail {
     word_count?: number | null;
     chunk_count?: number;
     embeddings_are_real?: boolean;
+    ocr_skipped_pages?: number[];
     ai_insights?: {
         summary?: string;
         summary_source?: string;
@@ -64,7 +71,6 @@ interface DocumentDetail {
         original_text?: string;
         metadata?: {
             ocr_pages?: number[];
-            ocr_skipped_pages?: number[];
             [key: string]: unknown;
         };
     } | null;
@@ -97,14 +103,13 @@ interface ComparisonChange {
     right_page?: number | null;
 }
 
-interface DocumentComparisonResult {
+interface DocumentComparisonResult extends ComparisonOutcome {
     left_document_id: string;
     right_document_id: string;
     changes: ComparisonChange[];
     added: number;
     removed: number;
     changed: number;
-    similarity: number;
     truncated: boolean;
 }
 
@@ -200,6 +205,27 @@ const DocumentViewer = () => {
             activeDocumentIdRef.current = undefined;
         };
     }, [documentId, fetchDocument]);
+
+    const stillProcessing = isStillProcessing(documentData?.status);
+    useEffect(() => {
+        if (!documentId || !stillProcessing) return;
+        return startPolling(async (stopped) => {
+            try {
+                const response = await apiClient.get<DocumentDetail>(`/documents/${documentId}`);
+                if (!stopped()) setDocumentData(response.data);
+                return POLL_INTERVAL_MS;
+            } catch (error) {
+                if (isUnauthorized(error)) return null;
+                if (normalizeApiError(error).statusCode !== 404) return pollDelayAfterError(error);
+                // Deleted elsewhere while this page waited for it.
+                if (!stopped()) {
+                    setDocumentData(null);
+                    setLoadError(extractErrorMessage(error));
+                }
+                return null;
+            }
+        });
+    }, [documentId, stillProcessing]);
 
     useEffect(() => {
         let cancelled = false;
@@ -366,9 +392,8 @@ const DocumentViewer = () => {
     const metadata = documentData.result?.metadata ?? {};
     const insights = documentData.ai_insights ?? {};
     const ocrPages: number[] = Array.isArray(metadata.ocr_pages) ? metadata.ocr_pages : [];
-    const ocrSkippedPages: number[] = Array.isArray(metadata.ocr_skipped_pages)
-        ? metadata.ocr_skipped_pages
-        : [];
+    const unreadNotice = unreadPagesNotice(documentData.ocr_skipped_pages);
+    const outcome = comparison && describeComparison(comparison);
     const pii = insights.pii;
     const piiNotice = getPiiNoticeState(pii);
     const entities = insights.entities ?? {};
@@ -423,19 +448,19 @@ const DocumentViewer = () => {
                         </Tooltip>
                     )}
 
-                    {ocrSkippedPages.length > 0 && (
-                        <Tooltip title="OCR could not recover text on these pages.">
+                    {unreadNotice && (
+                        <Tooltip title="Searches, answers and comparisons leave out what is on these pages.">
                             <Chip
                                 size="small"
                                 color="warning"
                                 variant="outlined"
                                 icon={<WarningAmber sx={{ fontSize: 16 }} />}
-                                label={`OCR skipped: ${ocrSkippedPages.join(', ')}`}
+                                label={unreadNotice}
                             />
                         </Tooltip>
                     )}
 
-                    {documentData.embeddings_are_real === false && (
+                    {isKeywordOnly(documentData) && (
                         <Tooltip title="No embedding model was loaded when this document was indexed, so it is matched on keywords rather than meaning.">
                             <Chip
                                 size="small"
@@ -467,6 +492,13 @@ const DocumentViewer = () => {
                         Delete
                     </Button>
                 </Stack>
+
+                {stillProcessing && (
+                    <Alert severity="info" role="status" sx={{ mt: 2 }}>
+                        Still processing. This page updates by itself when the document is ready;
+                        until then, questions about it cannot be answered.
+                    </Alert>
+                )}
 
                 {documentData.error && (
                     <Alert severity="error" role="alert" sx={{ mt: 2 }}>
@@ -540,7 +572,9 @@ const DocumentViewer = () => {
                     >
                         {text && text.trim()
                             ? text
-                            : 'No text was extracted from this document.'}
+                            : stillProcessing
+                              ? 'Still processing. The text appears here when it is ready.'
+                              : 'No text was extracted from this document.'}
                     </Typography>
                 </Paper>
             </Grid>
@@ -806,25 +840,28 @@ const DocumentViewer = () => {
                         </Typography>
                     )}
 
-                    {comparison && (
+                    {comparison && outcome && (
                         <Box sx={{ mt: 2 }}>
                             <Stack
                                 direction="row"
                                 spacing={1}
                                 sx={{ mb: 2, flexWrap: 'wrap', gap: 1 }}
                             >
-                                <Chip
-                                    size="small"
-                                    label={`${Math.round(comparison.similarity * 100)}% unchanged`}
-                                />
+                                <Chip size="small" label={outcome.unchangedLabel} />
                                 <Chip size="small" label={`${comparison.changed} changed`} />
                                 <Chip size="small" label={`${comparison.added} added`} />
                                 <Chip size="small" label={`${comparison.removed} removed`} />
                             </Stack>
 
-                            {comparison.changes.length === 0 && (
-                                <Alert severity="success">
-                                    These documents are identical, paragraph for paragraph.
+                            {outcome.unread && (
+                                <Alert severity="warning" sx={{ mb: 2 }}>
+                                    {outcome.unread}
+                                </Alert>
+                            )}
+
+                            {outcome.noChanges && (
+                                <Alert severity={outcome.unread ? 'info' : 'success'}>
+                                    {outcome.noChanges}
                                 </Alert>
                             )}
 

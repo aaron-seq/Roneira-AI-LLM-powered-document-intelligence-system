@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     buildDocumentChatPayload,
+    describeComparison,
     formatComparisonPageLabel,
     getPiiNoticeState,
+    isKeywordOnly,
+    isStillProcessing,
+    unreadPagesNotice,
     withStoredHistory,
 } from '../../src/pages/DocumentViewer/viewerHelpers.ts';
 
@@ -38,6 +42,70 @@ test('getPiiNoticeState gates warning on confident > 0 and shows info for low-co
     assert.equal(highConfidence.kind, 'warning');
     assert.match(highConfidence.message, /2 x email/i);
     assert.match(highConfidence.message, /not redacted/i);
+});
+
+test('getPiiNoticeState says when only the first part of the text was checked', () => {
+    const clean = getPiiNoticeState({ found: 0, confident: 0, by_type: {}, truncated: true });
+    assert.equal(clean.kind, 'info');
+    assert.match(clean.message, /only the first part of the text was checked/i);
+    assert.match(clean.message, /no personal data/i);
+
+    const found = getPiiNoticeState({ found: 3, confident: 2, by_type: {}, truncated: true });
+    assert.equal(found.kind, 'warning');
+    assert.match(found.message, /only the first part of the text was checked/i);
+});
+
+test('the viewer waits for a document only while the server still works on it', () => {
+    for (const status of ['queued', 'processing']) assert.equal(isStillProcessing(status), true);
+    for (const status of ['completed', 'failed', '', undefined]) {
+        assert.equal(isStillProcessing(status), false);
+    }
+});
+
+test('an index is called keyword-only once there is an index', () => {
+    const lexical = (status) => isKeywordOnly({ status, embeddings_are_real: false });
+    assert.equal(lexical('completed'), true);
+    for (const status of ['queued', 'processing', 'failed']) assert.equal(lexical(status), false);
+    assert.equal(isKeywordOnly({ status: 'completed', embeddings_are_real: true }), false);
+    assert.equal(isKeywordOnly({ status: 'completed' }), false);
+});
+
+test('pages that could not be read are named, and an older server names none', () => {
+    assert.equal(unreadPagesNotice([2]), 'Page 2 could not be read');
+    assert.equal(unreadPagesNotice([2, 5]), 'Pages 2, 5 could not be read');
+    const wholeScan = Array.from({ length: 200 }, (_, i) => i + 1);
+    assert.equal(unreadPagesNotice([...wholeScan, 203]), 'Pages 1–200, 203 could not be read');
+    assert.equal(unreadPagesNotice([]), null);
+    assert.equal(unreadPagesNotice(undefined), null);
+});
+
+test('documents are called identical only when every page of both was read', () => {
+    const same = { changes: [], similarity: 1 };
+    assert.deepEqual(describeComparison(same), {
+        unchangedLabel: '100% unchanged',
+        noChanges: 'These documents are identical, paragraph for paragraph.',
+        unread: null,
+    });
+    assert.deepEqual(describeComparison({ ...same, left_unread_pages: [], right_unread_pages: [] }), {
+        ...describeComparison(same),
+    });
+
+    const partial = describeComparison({ ...same, left_unread_pages: [3], right_unread_pages: [1, 2] });
+    assert.doesNotMatch(JSON.stringify(partial), /identical/i);
+    assert.equal(partial.unchangedLabel, '100% of the readable text unchanged');
+    assert.match(partial.noChanges, /no differences in the text that could be read/i);
+    assert.equal(
+        partial.unread,
+        'Not compared, because the text could not be read: page 3 of this document and pages 1–2 of the other document.',
+    );
+
+    const changed = describeComparison({
+        changes: [{}],
+        similarity: 0.5,
+        right_unread_pages: [4],
+    });
+    assert.equal(changed.noChanges, null);
+    assert.match(changed.unread, /read: page 4 of the other document\.$/);
 });
 
 const ask = (content) => ({ role: 'user', content });
