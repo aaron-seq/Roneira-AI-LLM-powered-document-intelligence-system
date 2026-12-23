@@ -13,9 +13,20 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from html import escape
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def _script_json(value: Any) -> str:
+    """JSON that is safe inside a <script> element.
+
+    `json.dumps` leaves `</script>` as it is, which ends the element early. The
+    escapes below read back as the same characters.
+    """
+    text = json.dumps(value)
+    return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
 class ChartType(str, Enum):
@@ -85,20 +96,25 @@ class MetricsDashboard:
         """
         Add a comparison chart between baseline and enhanced metrics.
 
+        Values are paired by metric name. A metric that only one side has is
+        kept, with a gap on the other side.
+
         Args:
             title: Chart title
             baseline: Baseline metrics dictionary
             enhanced: Enhanced metrics dictionary
             chart_type: Type of chart to generate
         """
+        labels = list(dict.fromkeys([*baseline, *enhanced]))
+
         self.charts.append(
             ChartConfig(
                 title=title,
                 chart_type=chart_type,
                 data={
-                    "labels": list(baseline.keys()),
-                    "baseline": list(baseline.values()),
-                    "enhanced": list(enhanced.values()),
+                    "labels": labels,
+                    "baseline": [baseline.get(label) for label in labels],
+                    "enhanced": [enhanced.get(label) for label in labels],
                 },
             )
         )
@@ -223,7 +239,7 @@ class MetricsDashboard:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{self.title}</title>
+    <title>{escape(self.title)}</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         :root {{
@@ -352,7 +368,7 @@ class MetricsDashboard:
 </head>
 <body>
     <div class="dashboard-header">
-        <h1>{self.title}</h1>
+        <h1>{escape(self.title)}</h1>
         <p>Generated: {self.metadata["created_at"]}</p>
     </div>
 
@@ -377,7 +393,7 @@ class MetricsDashboard:
         chart_id = f"chart_{id(chart)}"
         return f"""
         <div class="card">
-            <h3 class="card-title">{chart.title}</h3>
+            <h3 class="card-title">{escape(chart.title)}</h3>
             <div class="chart-container">
                 <canvas id="{chart_id}"></canvas>
             </div>
@@ -399,14 +415,14 @@ class MetricsDashboard:
 
             rows_html += f"""
             <tr>
-                <td>{row.get("metric", "")}</td>
-                <td>{value}</td>
+                <td>{escape(str(row.get("metric", "")))}</td>
+                <td>{escape(str(value))}</td>
                 <td>{grade_html}</td>
             </tr>"""
 
         return f"""
         <div class="card">
-            <h3 class="card-title">{table.get("title", "Metrics")}</h3>
+            <h3 class="card-title">{escape(table.get("title", "Metrics"))}</h3>
             <table>
                 <thead>
                     <tr>
@@ -460,8 +476,8 @@ class MetricsDashboard:
                 new Chart(document.getElementById('{chart_id}'), {{
                     type: 'bar',
                     data: {{
-                        labels: {json.dumps(chart.data.get("labels", []))},
-                        datasets: {json.dumps(datasets)}
+                        labels: {_script_json(chart.data.get("labels", []))},
+                        datasets: {_script_json(datasets)}
                     }},
                     options: {{
                         responsive: true,
@@ -472,7 +488,6 @@ class MetricsDashboard:
                         scales: {{
                             y: {{
                                 beginAtZero: true,
-                                max: 1,
                                 ticks: {{ color: '#888' }},
                                 grid: {{ color: 'rgba(255,255,255,0.1)' }}
                             }},
@@ -489,10 +504,10 @@ class MetricsDashboard:
                 new Chart(document.getElementById('{chart_id}'), {{
                     type: 'pie',
                     data: {{
-                        labels: {json.dumps(chart.data.get("labels", []))},
+                        labels: {_script_json(chart.data.get("labels", []))},
                         datasets: [{{
-                            data: {json.dumps(chart.data.get("values", []))},
-                            backgroundColor: {json.dumps(self.DEFAULT_COLORS[: len(chart.data.get("values", []))])}
+                            data: {_script_json(chart.data.get("values", []))},
+                            backgroundColor: {_script_json(self.DEFAULT_COLORS[: len(chart.data.get("values", []))])}
                         }}]
                     }},
                     options: {{
@@ -527,8 +542,8 @@ class MetricsDashboard:
                 new Chart(document.getElementById('{chart_id}'), {{
                     type: 'line',
                     data: {{
-                        labels: {json.dumps(chart.data.get("x_labels", []))},
-                        datasets: {json.dumps(datasets)}
+                        labels: {_script_json(chart.data.get("x_labels", []))},
+                        datasets: {_script_json(datasets)}
                     }},
                     options: {{
                         responsive: true,
@@ -588,12 +603,14 @@ class MetricsDashboard:
                 baseline = chart.data.get("baseline", [])
                 enhanced = chart.data.get("enhanced", [])
 
-                for i, label in enumerate(labels):
-                    b = baseline[i] if i < len(baseline) else 0
-                    e = enhanced[i] if i < len(enhanced) else 0
-                    delta = ((e - b) / b * 100) if b > 0 else 0
-                    delta_str = f"+{delta:.1f}%" if delta > 0 else f"{delta:.1f}%"
-                    lines.append(f"| {label} | {b:.3f} | {e:.3f} | {delta_str} |")
+                for label, b, e in zip(labels, baseline, enhanced, strict=True):
+                    delta_str = "n/a"  # one side is missing, or nothing to divide by
+                    if e is not None and b is not None and b > 0:
+                        delta = (e - b) / b * 100
+                        delta_str = f"+{delta:.1f}%" if delta > 0 else f"{delta:.1f}%"
+                    b_str = "-" if b is None else f"{b:.3f}"
+                    e_str = "-" if e is None else f"{e:.3f}"
+                    lines.append(f"| {label} | {b_str} | {e_str} | {delta_str} |")
 
             lines.append("")
 

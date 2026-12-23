@@ -6,6 +6,8 @@ Unit tests for Task 6: Accuracy Evaluation
 
 import json
 import math
+import re
+from html.parser import HTMLParser
 
 import pytest
 
@@ -370,29 +372,39 @@ class TestMetricsDashboard:
         assert len(dashboard.charts) == 0
         assert len(dashboard.tables) == 0
 
-    def test_add_comparison_chart(self):
-        """Test adding comparison chart."""
+    def test_comparison_chart_pairs_values_by_label(self):
+        """Key order may differ, and either side may lack a metric."""
         dashboard = MetricsDashboard("Test")
 
         dashboard.add_comparison_chart(
             "Metrics Comparison",
-            baseline={"MRR": 0.65, "NDCG": 0.72},
-            enhanced={"MRR": 0.82, "NDCG": 0.85},
+            baseline={"MRR": 0.6, "NDCG": 0.7, "BLEU": 0.2},
+            enhanced={"NDCG": 0.9, "Recall": 0.5, "MRR": 0.8},
         )
 
         assert len(dashboard.charts) == 1
         assert dashboard.charts[0].title == "Metrics Comparison"
+        assert dashboard.charts[0].data == {
+            "labels": ["MRR", "NDCG", "BLEU", "Recall"],
+            "baseline": [0.6, 0.7, 0.2, None],
+            "enhanced": [0.8, 0.9, None, 0.5],
+        }
 
     def test_add_metrics_table(self):
-        """Test adding metrics table."""
+        """Numbers get a grade; other values do not."""
         dashboard = MetricsDashboard("Test")
 
-        dashboard.add_metrics_table(
-            "Performance Metrics",
-            {"Latency P50": 1.2, "Latency P95": 2.8},
-        )
+        dashboard.add_metrics_table("Metrics", {"MRR": 0.82, "Model": "small"})
 
-        assert len(dashboard.tables) == 1
+        assert dashboard.tables == [
+            {
+                "title": "Metrics",
+                "rows": [
+                    {"metric": "MRR", "value": 0.82, "grade": "B"},
+                    {"metric": "Model", "value": "small"},
+                ],
+            }
+        ]
 
     def test_add_distribution_chart(self):
         """Test adding distribution chart."""
@@ -422,49 +434,79 @@ class TestMetricsDashboard:
         assert dashboard.charts[0].chart_type == ChartType.LINE
 
     def test_export_to_html(self, tmp_path):
-        """Test exporting dashboard to HTML."""
+        """The page holds the table, one canvas and the script that fills it."""
         dashboard = MetricsDashboard("Evaluation Dashboard")
-
         dashboard.add_comparison_chart(
-            "Baseline vs Enhanced",
-            baseline={"MRR": 0.65},
-            enhanced={"MRR": 0.82},
+            "Baseline vs Enhanced", baseline={"MRR": 0.65}, enhanced={"MRR": 0.82}
         )
+        dashboard.add_metrics_table("Summary", {"Overall Score": 0.82, "Grade": "B"})
 
-        dashboard.add_metrics_table(
-            "Summary",
-            {"Overall Score": 0.82, "Grade": "B"},
-        )
+        output_path = tmp_path / "dashboard.html"
+        dashboard.export_to_html(str(output_path))
+        html = output_path.read_text(encoding="utf-8")
 
-        output_path = str(tmp_path / "dashboard.html")
-        dashboard.export_to_html(output_path)
+        assert html.startswith("<!DOCTYPE html>")
+        assert "<title>Evaluation Dashboard</title>" in html
+        assert "<td>Overall Score</td>" in html
+        assert "<td>0.8200</td>" in html
+        canvas_id = re.search(r'<canvas id="(chart_\d+)">', html).group(1)
+        assert f"document.getElementById('{canvas_id}')" in html
+        assert 'labels: ["MRR"]' in html
 
-        with open(output_path) as f:
-            html = f.read()
+    def test_html_export_escapes_names_and_values(self):
+        """Dataset names and document text must not become markup or script."""
+        attack = "</script><img src=x onerror=alert(1)>"
+        dashboard = MetricsDashboard(attack)
+        dashboard.add_comparison_chart(attack, {attack: 0.1}, {attack: 0.2})
+        dashboard.add_distribution_chart(attack, [1.0], labels=[attack])
+        dashboard.add_trend_chart(attack, {attack: [0.1]}, x_labels=[attack])
+        dashboard.add_metrics_table(attack, {attack: attack})
 
-        assert "<!DOCTYPE html>" in html
-        assert "Evaluation Dashboard" in html
-        assert "Chart.js" in html or "chart-container" in html
+        html = dashboard._generate_html()
+
+        tags = []
+        parser = HTMLParser()
+        parser.handle_starttag = lambda tag, attrs: tags.append(tag)
+        parser.feed(html)
+        assert "img" not in tags
+        assert tags.count("script") == 2  # the Chart.js include and our own
+        # Escaped for HTML, not changed: a JSON reader still sees the original.
+        labels = re.search(r"labels: (\[.*\]),", html).group(1)
+        assert json.loads(labels) == [attack]
+
+    def test_bar_chart_does_not_cut_off_values_above_one(self):
+        """Latencies and costs are not on a 0 to 1 scale."""
+        dashboard = MetricsDashboard("Test")
+        dashboard.add_comparison_chart("Latency", {"P95": 2.8}, {"P95": 1.9})
+
+        script = dashboard._generate_chart_scripts()
+
+        assert "2.8" in script
+        assert "beginAtZero: true" in script
+        assert not re.search(r"\bmax:", script)
 
     def test_generate_markdown_report(self):
-        """Test generating Markdown report."""
+        """Every row shows its own values, with a dash for a missing one."""
         dashboard = MetricsDashboard("Test Dashboard")
-
-        dashboard.add_metrics_table(
-            "Metrics",
-            {"MRR": 0.82, "NDCG": 0.85},
-        )
-
+        dashboard.add_metrics_table("Metrics", {"MRR": 0.82, "Model": "small"})
         dashboard.add_comparison_chart(
             "Comparison",
-            baseline={"MRR": 0.65},
-            enhanced={"MRR": 0.82},
+            baseline={"MRR": 0.5, "NDCG": 0.8, "BLEU": 0.0, "Recall": 0.4},
+            enhanced={"NDCG": 0.6, "MRR": 0.6, "BLEU": 0.3},
         )
 
-        markdown = dashboard.generate_markdown_report()
+        lines = dashboard.generate_markdown_report().splitlines()
 
-        assert "# Test Dashboard" in markdown
-        assert "MRR" in markdown
+        assert lines[0] == "# Test Dashboard"
+        assert "| MRR | 0.8200 | B |" in lines
+        assert "| Model | small | - |" in lines
+        at = lines.index("## Comparison")
+        assert lines[at + 4 : at + 8] == [
+            "| MRR | 0.500 | 0.600 | +20.0% |",
+            "| NDCG | 0.800 | 0.600 | -25.0% |",
+            "| BLEU | 0.000 | 0.300 | n/a |",
+            "| Recall | 0.400 | - | n/a |",
+        ]
 
     def test_value_to_grade(self):
         """Test value to grade conversion."""
