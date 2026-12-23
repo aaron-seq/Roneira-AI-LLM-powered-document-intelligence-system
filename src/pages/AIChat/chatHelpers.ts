@@ -1,4 +1,4 @@
-export const CHAT_SESSION_KEY_PREFIX = 'roneira.chat.session.';
+const CHAT_SESSION_KEY_PREFIX = 'roneira.chat.session.';
 
 export interface ChatRequestPayload {
     message: string;
@@ -263,14 +263,19 @@ export function clearChatSession(
     }
 }
 
-export function clearAllChatSessions(storage: StorageLike | undefined): void {
+/** Remove every stored conversation, or everyone's but `keepUserId`'s. */
+export function clearAllChatSessions(
+    storage: StorageLike | undefined,
+    keepUserId?: string,
+): void {
     if (!storage) return;
     try {
         if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+            const keep = keepUserId ? getChatSessionKey(keepUserId) : null;
             const keysToRemove: string[] = [];
             for (let i = 0; i < storage.length; i += 1) {
                 const key = storage.key(i);
-                if (key && key.startsWith(CHAT_SESSION_KEY_PREFIX)) {
+                if (key && key !== keep && key.startsWith(CHAT_SESSION_KEY_PREFIX)) {
                     keysToRemove.push(key);
                 }
             }

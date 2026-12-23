@@ -144,6 +144,23 @@ test('#87 stored conversations are kept per user and clear cleanly', () => {
     assert.equal(loadChatSession(storage, 'user-2'), null);
 });
 
+test('signing in removes the conversations of everyone else, not your own', () => {
+    const storage = createMemoryStorage();
+    storage.setItem('unrelated', 'kept');
+    for (const user of ['user-1', 'user-2', 'user-3']) {
+        saveChatSession(storage, user, {
+            sessionId: `sess-${user}`,
+            messages: [{ id: 'u1', role: 'user', content: 'Hi', timestamp: new Date() }],
+        });
+    }
+
+    clearAllChatSessions(storage, 'user-2');
+    assert.equal(loadChatSession(storage, 'user-1'), null);
+    assert.equal(loadChatSession(storage, 'user-3'), null);
+    assert.equal(loadChatSession(storage, 'user-2').sessionId, 'sess-user-2');
+    assert.equal(storage.getItem('unrelated'), 'kept');
+});
+
 /** [question, answer, extra answer fields] tuples as the page would hold them. */
 function transcript(...turns) {
     return [

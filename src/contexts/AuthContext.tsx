@@ -18,6 +18,7 @@ import React, {
 import { apiClient, UNAUTHORIZED_EVENT } from '../api/client';
 import { extractErrorMessage, isUnauthorized, signInErrorMessage } from '../utils/errors';
 import { clearAllChatSessions } from '../pages/AIChat/chatHelpers';
+import { readSessionChange, signOutOfEveryTab, TOKEN_STORAGE_KEY } from './authHelpers';
 
 export interface User {
     user_id: string;
@@ -39,9 +40,9 @@ interface AuthContextValue {
     logout: () => void;
 }
 
-const TOKEN_STORAGE_KEY = 'token';
-
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+const SESSION_EXPIRED = 'Your session has expired. Please sign in again.';
 
 function safeSessionStorage(): Storage | undefined {
     return typeof window !== 'undefined' ? window.sessionStorage : undefined;
@@ -107,7 +108,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             // again after signing back in. Signing out clears them.
             localStorage.removeItem(TOKEN_STORAGE_KEY);
             setUser(null);
-            setError('Your session has expired. Please sign in again.');
+            setError(SESSION_EXPIRED);
         };
 
         window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
@@ -115,6 +116,32 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
         };
     }, []);
+
+    /**
+     * Follow what another tab does to the shared token. Requests here would
+     * otherwise carry the next person's token under this person's name.
+     */
+    useEffect(() => {
+        const handleStorage = (event: StorageEvent) => {
+            const change = readSessionChange(event);
+            if (!change) return;
+            if (change === 'signed-out') clearAllChatSessions(safeSessionStorage());
+            setUser(null);
+            setError(change === 'expired' ? SESSION_EXPIRED : null);
+            // Waiting for the check keeps the page's address for whoever signed in.
+            if (change === 'signed-in') setIsLoading(true);
+            retrySession();
+        };
+
+        window.addEventListener('storage', handleStorage);
+        return () => window.removeEventListener('storage', handleStorage);
+    }, [retrySession]);
+
+    // An expired session leaves its conversations for the same person to find.
+    // Once someone is signed in, any that belong to others go.
+    useEffect(() => {
+        if (user) clearAllChatSessions(safeSessionStorage(), user.user_id);
+    }, [user]);
 
     const login = useCallback(async (username: string, password: string) => {
         setError(null);
@@ -145,7 +172,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }, []);
 
     const logout = useCallback(() => {
-        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        signOutOfEveryTab(localStorage);
         clearAllChatSessions(safeSessionStorage());
         setUser(null);
         setError(null);
