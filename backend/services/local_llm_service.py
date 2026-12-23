@@ -133,7 +133,8 @@ class LocalLLMService:
             installed = [model["name"] for model in response.json()["models"]]
         except Exception as exc:
             logger.debug("Could not list Ollama models", error=repr(exc))
-            return f"No LLM reachable at {self.settings.ollama_base_url}"
+            # The public health page shows this, so it must not hold the address.
+            return "No LLM reachable at the address in OLLAMA_BASE_URL"
 
         # Ollama adds ":latest" to a name given without a tag.
         wanted = self.settings.ollama_model
