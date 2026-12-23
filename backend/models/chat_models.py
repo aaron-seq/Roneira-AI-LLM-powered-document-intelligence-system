@@ -164,7 +164,10 @@ class IndexDocumentRequest(BaseModel):
     )
     content: Optional[str] = Field(
         default=None,
-        description="Document content to index; falls back to stored extracted text",
+        description=(
+            "Text that replaces the document's own; its summary, word count and "
+            "other analysis are made again. Left out: the stored text is indexed"
+        ),
     )
     metadata: Optional[Dict[str, Any]] = Field(None, description="Optional metadata")
     chunk_size: Optional[int] = Field(

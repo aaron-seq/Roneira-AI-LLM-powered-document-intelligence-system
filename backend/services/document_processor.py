@@ -457,7 +457,11 @@ class DocumentProcessorService:
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Re-index an owned document and synchronise vector store and SQLite."""
+        """Re-index an owned document and synchronise vector store and SQLite.
+
+        ``content`` replaces the document's text, so it is analysed like the text
+        of an upload.
+        """
         document = await self.repository.get(document_id, owner_id=owner_id)
         if document is None:
             return None
@@ -474,8 +478,24 @@ class DocumentProcessorService:
         if not text_to_index.strip():
             raise ValueError("Document has no extracted text to index.")
 
+        doc_metadata = document.doc_metadata or {}
+        analysis = None
+        replaced = text_to_index != document.extracted_text
+        if replaced:
+            # What was noted about reading the file says nothing about this text.
+            doc_metadata = {
+                name: value
+                for name, value in doc_metadata.items()
+                if not name.startswith("ocr_")
+                and name not in ("failed_pages", "pages_without_text_layer")
+            }
+            doc_metadata["word_count"] = len(text_to_index.split())
+            analysis = await self._enrich(
+                text_to_index, doc_metadata, document.processing_options or {}
+            )
+
         merged_metadata: Dict[str, Any] = {
-            **(document.doc_metadata or {}),
+            **doc_metadata,
             **(metadata or {}),
             "filename": document.filename,
             "document_id": document_id,
@@ -511,6 +531,8 @@ class DocumentProcessorService:
                 # Search skips failed documents, so indexing one has to clear that.
                 mark_completed=document.status == DocumentStatus.FAILED,
                 extracted_text=text_to_index,
+                doc_metadata=doc_metadata if replaced else None,
+                ai_analysis=analysis,
             )
         except Exception:
             await self._compensate_reindex_vectors(

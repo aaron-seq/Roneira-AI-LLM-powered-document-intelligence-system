@@ -101,6 +101,72 @@ class TestUnfinishedDocuments:
         set_status("completed")
 
 
+class TestReplacementText:
+    def test_the_document_shows_the_text_that_search_finds(self, client, auth_headers):
+        document_id = _upload(client, auth_headers)
+        before = client.get(f"/api/documents/{document_id}", headers=auth_headers).json()
+
+        text = "The walrus lease. Write to walrus@example.com about the walrus."
+        response = client.post(
+            f"/api/documents/{document_id}/index",
+            headers=auth_headers,
+            json={"content": text},
+        )
+        assert response.status_code == 200, response.text
+
+        after = client.get(f"/api/documents/{document_id}", headers=auth_headers).json()
+        assert after["result"]["original_text"] == text
+        # What is said about the text has to be about this text.
+        assert after["word_count"] == len(text.split())
+        assert "walrus" in after["ai_insights"]["summary"]
+        assert after["ai_insights"]["pii"] != before["ai_insights"]["pii"]
+        assert after["completed_at"] == before["completed_at"]
+
+    @pytest.mark.asyncio
+    async def test_text_that_was_supplied_has_no_unread_pages(self, client, app):
+        from backend.core.models import DocumentStatus
+
+        repository = app.state.container.document_repository
+        processor = app.state.container.document_processor
+        document_id = "scan-with-supplied-text"
+        await repository.create(
+            document_id=document_id,
+            owner_id="scan_owner",
+            filename="scan.pdf",
+            size_bytes=1,
+            checksum="0",
+        )
+        await repository.mark_failed(
+            document_id,
+            "No text",
+            doc_metadata={"pages": 3, "ocr_skipped_pages": [1, 2, 3]},
+        )
+        await processor.reindex_document(
+            document_id, "scan_owner", content="Typed by hand."
+        )
+        document = await repository.get(document_id, owner_id="scan_owner")
+        assert document.status is DocumentStatus.COMPLETED
+        assert document.to_status_dict()["ocr_skipped_pages"] == []
+        assert document.page_count == 3
+
+    def test_indexing_the_stored_text_keeps_the_analysis(
+        self, client, app, auth_headers, monkeypatch
+    ):
+        document_id = _upload(client, auth_headers)
+        url = f"/api/documents/{document_id}"
+        before = client.get(url, headers=auth_headers).json()
+
+        async def not_needed(*_args):
+            raise AssertionError("the text did not change")
+
+        processor = app.state.container.document_processor
+        monkeypatch.setattr(processor, "_enrich", not_needed)
+        assert client.post(f"{url}/index", headers=auth_headers, json={}).is_success
+        after = client.get(url, headers=auth_headers).json()
+        assert after["ai_insights"] == before["ai_insights"]
+        assert after["word_count"] == before["word_count"]
+
+
 class TestLateLanguageModel:
     @pytest.mark.asyncio
     async def test_an_upload_notices_a_model_that_started_late(self):

@@ -297,7 +297,10 @@ class DocumentRepository:
         ai_analysis: Optional[Dict[str, Any]] = None,
         mark_completed: bool = False,
     ) -> Optional[Document]:
-        """Atomically replace chunk rows and update document counts/completion."""
+        """Atomically replace chunk rows and update document counts/completion.
+
+        The text, metadata and analysis are kept as they are when left out.
+        """
         async with self._db.get_session() as session:
             document = await session.get(Document, document_id)
             if document is None:
@@ -312,15 +315,15 @@ class DocumentRepository:
                 document.progress = 100
                 document.message = "Processing complete"
                 document.error = None
-                if extracted_text is not None:
-                    document.extracted_text = extracted_text
-                if doc_metadata is not None:
-                    document.doc_metadata = doc_metadata
-                    document.page_count = doc_metadata.get("pages")
-                    document.word_count = doc_metadata.get("word_count")
-                if ai_analysis is not None:
-                    document.ai_analysis = ai_analysis
                 document.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            if extracted_text is not None:
+                document.extracted_text = extracted_text
+            if doc_metadata is not None:
+                document.doc_metadata = doc_metadata
+                document.page_count = doc_metadata.get("pages")
+                document.word_count = doc_metadata.get("word_count")
+            if ai_analysis is not None:
+                document.ai_analysis = ai_analysis
 
             await session.flush()
             await session.refresh(document)
