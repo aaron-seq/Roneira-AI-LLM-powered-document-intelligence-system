@@ -4,23 +4,14 @@ Tests for Data Generation Module
 Unit tests for Task 2: Training & Test Data Generation
 """
 
-import pytest
-import tempfile
 import json
-from pathlib import Path
-
-# Add src to path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from research.data_generation import (
-    SyntheticDataGenerator,
-    QAPair,
-    GenerationConfig,
-    DatasetValidator,
     DatasetSplit,
-    ValidationReport,
+    DatasetValidator,
+    GenerationConfig,
+    QAPair,
+    SyntheticDataGenerator,
 )
 from research.data_generation.synthetic_data_generator import Difficulty, QuestionType
 
@@ -107,9 +98,7 @@ class TestSyntheticDataGenerator:
             ["Document one with content.", "Document two with other content."],
             num_samples=10,
         )
-        negatives = generator.generate_negative_examples(
-            positive_pairs, num_negatives=3
-        )
+        negatives = generator.generate_negative_examples(positive_pairs, num_negatives=3)
 
         assert len(negatives) == 3
         assert all(p.is_negative for p in negatives)
@@ -379,12 +368,9 @@ class TestDatasetSplit:
         split = DatasetSplit(
             train=[QAPair("1", "q", "a", "c", Difficulty.EASY, QuestionType.FACTUAL)]
             * 70,
-            validation=[
-                QAPair("2", "q", "a", "c", Difficulty.EASY, QuestionType.FACTUAL)
-            ]
+            validation=[QAPair("2", "q", "a", "c", Difficulty.EASY, QuestionType.FACTUAL)]
             * 15,
-            test=[QAPair("3", "q", "a", "c", Difficulty.EASY, QuestionType.FACTUAL)]
-            * 15,
+            test=[QAPair("3", "q", "a", "c", Difficulty.EASY, QuestionType.FACTUAL)] * 15,
         )
 
         assert split.total_size == 100

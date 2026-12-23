@@ -4,20 +4,13 @@ Tests for Ontology Module
 Unit tests for Task 3: Prompt & Ontology Creation
 """
 
-import pytest
 import json
-from pathlib import Path
-
-# Add src to path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from research.ontology import (
     KnowledgeOntology,
+    NodeType,
     OntologyNode,
     OntologyRelation,
-    NodeType,
     RelationType,
 )
 
@@ -161,8 +154,8 @@ class TestKnowledgeOntology:
         ontology = KnowledgeOntology("test", auto_init_core=False)
 
         parent = ontology.add_category("Technology", "Tech")
-        child1 = ontology.add_concept("AI", "AI", parent_name="Technology")
-        child2 = ontology.add_concept("ML", "ML", parent_name="Technology")
+        ontology.add_concept("AI", "AI", parent_name="Technology")
+        ontology.add_concept("ML", "ML", parent_name="Technology")
 
         children = ontology.get_children(parent.node_id)
 
@@ -173,7 +166,7 @@ class TestKnowledgeOntology:
         ontology = KnowledgeOntology("test", auto_init_core=False)
 
         root = ontology.add_category("Root", "Root node")
-        child = ontology.add_node("Child", NodeType.CONCEPT, parent_id=root.node_id)
+        ontology.add_node("Child", NodeType.CONCEPT, parent_id=root.node_id)
 
         hierarchy = ontology.get_hierarchy(root.node_id)
 
@@ -215,7 +208,7 @@ class TestKnowledgeOntology:
         """Test generating RAG context."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
 
-        ml = ontology.add_entity(
+        ontology.add_entity(
             "Machine Learning",
             "ML is a subset of AI enabling systems to learn from data",
         )
@@ -292,7 +285,7 @@ class TestKnowledgeOntology:
         """Test loading from JSON."""
         # Create and export
         ontology = KnowledgeOntology("test", auto_init_core=False)
-        node = ontology.add_entity("Test", "Description")
+        ontology.add_entity("Test", "Description")
 
         output_path = str(tmp_path / "ontology.json")
         ontology.export_json(output_path)

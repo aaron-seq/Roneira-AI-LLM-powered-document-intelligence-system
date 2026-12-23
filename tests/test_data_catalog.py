@@ -4,23 +4,14 @@ Tests for Data Catalog Module
 Unit tests for Task 1: Data Source Discovery
 """
 
-import pytest
-import tempfile
 import json
 import os
-from pathlib import Path
-
-# Add src to path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from research.data_catalog import (
-    DataSourceCatalog,
-    DataSource,
-    SourceType,
     DataProfiler,
-    DataQualityReport,
+    DataSource,
+    DataSourceCatalog,
+    SourceType,
 )
 from research.data_catalog.data_source_catalog import DataFormat
 
@@ -240,9 +231,7 @@ class TestDataProfiler:
 
     def test_profile_text_file(self, tmp_path):
         """Test profiling a text file."""
-        text_content = (
-            "This is a test document.\nIt has multiple lines.\nAnd some words."
-        )
+        text_content = "This is a test document.\nIt has multiple lines.\nAnd some words."
         text_file = tmp_path / "test.txt"
         text_file.write_text(text_content)
 

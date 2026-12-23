@@ -4,23 +4,18 @@ Tests for Evaluation Module
 Unit tests for Task 6: Accuracy Evaluation
 """
 
-import pytest
 import json
 import math
-from pathlib import Path
 
-# Add src to path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
+import pytest
 
 from research.evaluation import (
-    RAGEvaluator,
-    EvaluationResult,
-    EvaluationMetrics,
     BaselineComparison,
-    MetricsDashboard,
     ChartType,
+    EvaluationMetrics,
+    EvaluationResult,
+    MetricsDashboard,
+    RAGEvaluator,
 )
 from research.evaluation.rag_evaluator import EvaluationSample
 
