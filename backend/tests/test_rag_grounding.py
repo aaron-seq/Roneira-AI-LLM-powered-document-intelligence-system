@@ -426,6 +426,27 @@ class TestChatGrounding:
         assert "Old question?" not in prompt
         assert "First answer." not in prompt
 
+    @pytest.mark.asyncio
+    async def test_only_the_passages_the_model_was_given_are_cited(self):
+        """The context has a length limit, so some matches never reach the model."""
+        given, left_out = (
+            TestContextAssembly._result("The lease ends in March."),
+            TestContextAssembly._result("The deposit is 900."),
+        )
+        service = self._chat_service()
+        service.retrieval.retrieve.return_value = SimpleNamespace(
+            results=[given, left_out],
+            context_results=[given],
+            combined_context=given.content,
+        )
+
+        answer = await service.chat("When does the lease end?", session_id="s")
+
+        previews = [source["content_preview"] for source in answer.sources]
+        assert previews == ["The lease ends in March."]
+        assert answer.usage["context_chunks"] == 1
+        assert answer.usage["grounded"] is True
+
     def test_responses_declare_the_embedding_backend(self, client, admin_headers):
         response = client.post(
             "/api/chat", headers=admin_headers, json={"message": "hello"}

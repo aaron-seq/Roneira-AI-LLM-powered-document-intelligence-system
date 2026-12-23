@@ -184,7 +184,12 @@ class ChatService:
             )
 
             context = retrieval_result.combined_context
-            grounded = bool(retrieval_result.results)
+            # Cite only what the model read: the context has a length limit, so
+            # the weakest matches may not fit in it.
+            passages = getattr(
+                retrieval_result, "context_results", retrieval_result.results
+            )
+            grounded = bool(passages)
             sources = [
                 {
                     "document_id": r.document_id,
@@ -196,7 +201,7 @@ class ChatService:
                         r.content[:200] + "..." if len(r.content) > 200 else r.content
                     ),
                 }
-                for r in retrieval_result.results
+                for r in passages
             ]
 
         chat_messages = self.prompts.build_chat_messages(
