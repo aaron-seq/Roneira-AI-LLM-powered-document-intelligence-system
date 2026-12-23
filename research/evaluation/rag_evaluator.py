@@ -14,14 +14,20 @@ This module implements Task 6 of the AI Developer Roadmap:
 import json
 import logging
 import math
+import re
 import statistics
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 logger = logging.getLogger(__name__)
+
+
+def _word_set(text: str) -> Set[str]:
+    """The distinct lower-case words of a text, without punctuation."""
+    return set(re.findall(r"\w+", text.lower()))
 
 
 class MetricType(str, Enum):
@@ -388,8 +394,11 @@ class RAGEvaluator:
         """
         Evaluate generation quality.
 
+        BLEU and ROUGE-L need an expected answer. Faithfulness and relevancy
+        do not: they compare the actual answer with its context and its query.
+
         Args:
-            samples: Evaluation samples with expected and actual answers
+            samples: Evaluation samples; those with no actual answer are skipped
 
         Returns:
             Dictionary of generation metrics
@@ -400,16 +409,16 @@ class RAGEvaluator:
         relevancy_scores = []
 
         for sample in samples:
-            if not sample.expected_answer or not sample.actual_answer:
+            if not sample.actual_answer:
                 continue
 
-            # BLEU score (simplified)
-            bleu = self._calculate_bleu(sample.expected_answer, sample.actual_answer)
-            bleu_scores.append(bleu)
-
-            # ROUGE-L score (simplified)
-            rouge = self._calculate_rouge_l(sample.expected_answer, sample.actual_answer)
-            rouge_scores.append(rouge)
+            if sample.expected_answer:
+                bleu_scores.append(
+                    self._calculate_bleu(sample.expected_answer, sample.actual_answer)
+                )
+                rouge_scores.append(
+                    self._calculate_rouge_l(sample.expected_answer, sample.actual_answer)
+                )
 
             # Faithfulness (context-based)
             faithfulness = self._calculate_faithfulness(
@@ -498,9 +507,8 @@ class RAGEvaluator:
         if not contexts or not answer:
             return 0.0
 
-        combined_context = " ".join(contexts).lower()
-        answer_words = set(answer.lower().split())
-        context_words = set(combined_context.split())
+        answer_words = _word_set(answer)
+        context_words = _word_set(" ".join(contexts))
 
         # Calculate overlap
         overlap = len(answer_words & context_words)
@@ -513,8 +521,8 @@ class RAGEvaluator:
         if not query or not answer:
             return 0.0
 
-        query_words = set(query.lower().split())
-        answer_words = set(answer.lower().split())
+        query_words = _word_set(query)
+        answer_words = _word_set(answer)
 
         # Remove common words
         stop_words = {
@@ -830,20 +838,26 @@ Return only the numeric score.
             "|--------|----------|----------|--------|",
         ]
 
+        # (row label, metric attribute, key used by `compare_systems`)
         metrics = [
-            ("MRR", "mrr"),
-            ("NDCG", "ndcg"),
-            ("Faithfulness", "faithfulness"),
-            ("Answer Relevancy", "answer_relevancy"),
-            ("Latency P50 (s)", "latency_p50"),
+            ("MRR", "mrr", "MRR"),
+            ("NDCG", "ndcg", "NDCG"),
+            ("Faithfulness", "faithfulness", "Faithfulness"),
+            ("Answer Relevancy", "answer_relevancy", "Answer Relevancy"),
+            ("Latency P50 (s)", "latency_p50", "Latency P50"),
         ]
 
-        for name, attr in metrics:
+        for label, attr, key in metrics:
             baseline = getattr(comparison.baseline_metrics, attr, 0)
             enhanced = getattr(comparison.enhanced_metrics, attr, 0)
-            change = comparison.improvement_pct.get(name, 0)
+            change = comparison.improvement_pct.get(key)
 
-            change_str = f"+{change:.1f}%" if change > 0 else f"{change:.1f}%"
-            lines.append(f"| {name} | {baseline:.3f} | {enhanced:.3f} | {change_str} |")
+            if change is None:
+                change_str = "n/a"  # no baseline to compare with
+            elif key == "Latency P50" and change != 0:
+                change_str = f"{abs(change):.1f}% {'faster' if change > 0 else 'slower'}"
+            else:
+                change_str = f"+{change:.1f}%" if change > 0 else f"{change:.1f}%"
+            lines.append(f"| {label} | {baseline:.3f} | {enhanced:.3f} | {change_str} |")
 
         return "\n".join(lines)

@@ -10,7 +10,6 @@ import math
 import pytest
 
 from research.evaluation import (
-    BaselineComparison,
     ChartType,
     EvaluationMetrics,
     EvaluationResult,
@@ -30,41 +29,38 @@ class TestRAGEvaluator:
         assert evaluator.cost_per_1k_tokens == 0.002
         assert evaluator.llm_judge is None
 
-    def test_evaluate_basic(self):
-        """Test basic evaluation."""
-        evaluator = RAGEvaluator()
+    def test_evaluate_averages_a_perfect_and_a_failed_sample(self):
+        perfect = {
+            "query": "What is AI?",
+            "expected_answer": "AI is software.",
+            "actual_answer": "AI is software.",
+            "retrieved_contexts": ["AI is software."],
+            "ground_truth_contexts": ["AI is software."],
+            "latency": 1.0,
+        }
+        failed = {
+            "query": "Who wrote Hamlet?",
+            "expected_answer": "Shakespeare did.",
+            "actual_answer": "Bananas are yellow.",
+            "retrieved_contexts": ["Trains run daily."],
+            "ground_truth_contexts": ["Shakespeare wrote Hamlet."],
+            "latency": 3.0,
+        }
 
-        samples = [
-            {
-                "query": "What is machine learning?",
-                "expected_answer": "Machine learning is a subset of AI.",
-                "actual_answer": "Machine learning is a type of AI technology.",
-                "retrieved_contexts": ["ML is AI technology.", "AI includes ML."],
-                "ground_truth_contexts": ["ML is AI technology."],
-                "relevance_scores": [0.9, 0.7],
-                "latency": 1.2,
-            },
-            {
-                "query": "What is deep learning?",
-                "expected_answer": "Deep learning uses neural networks.",
-                "actual_answer": "Deep learning is based on neural nets.",
-                "retrieved_contexts": ["DL uses neural networks."],
-                "ground_truth_contexts": ["DL uses neural networks."],
-                "relevance_scores": [0.95],
-                "latency": 1.5,
-            },
-        ]
+        result = RAGEvaluator().evaluate([perfect, failed], dataset_name="Test")
 
-        result = evaluator.evaluate(samples, dataset_name="Test")
-
+        assert result.dataset_name == "Test"
         assert result.num_samples == 2
-        assert 0 <= result.overall_score <= 1
-        assert result.grade in ["A", "B", "C", "D", "F"]
+        for name in ("mrr", "ndcg", "context_precision", "bleu", "rouge_l"):
+            assert getattr(result.metrics, name) == pytest.approx(0.5), name
+        assert result.metrics.faithfulness == pytest.approx(0.5)
+        assert result.metrics.answer_relevancy == pytest.approx(0.5)
+        # 0.5 for each quality part, 0.4 for a 3 s median against the 5 s limit.
+        assert result.overall_score == pytest.approx(0.85 * 0.5 + 0.15 * 0.4)
+        assert result.grade == "F"
 
     def test_evaluate_retrieval(self):
-        """Test retrieval metrics calculation."""
-        evaluator = RAGEvaluator()
-
+        """One relevant context, found first."""
         samples = [
             EvaluationSample(
                 query="test query",
@@ -74,12 +70,28 @@ class TestRAGEvaluator:
             ),
         ]
 
-        metrics = evaluator.evaluate_retrieval(samples)
+        metrics = RAGEvaluator().evaluate_retrieval(samples)
 
-        assert "precision_at_k" in metrics
-        assert "recall_at_k" in metrics
-        assert "mrr" in metrics
+        assert metrics["precision_at_k"] == pytest.approx(
+            {1: 1.0, 3: 1 / 3, 5: 1 / 5, 10: 1 / 10}
+        )
+        assert metrics["recall_at_k"] == {1: 1.0, 3: 1.0, 5: 1.0, 10: 1.0}
+        assert metrics["mrr"] == 1.0
         assert metrics["ndcg"] == pytest.approx(1.0)
+
+    def test_mrr_uses_the_rank_of_the_first_relevant_context(self):
+        samples = [
+            EvaluationSample(
+                query="second", retrieved_contexts=["x", "a"], ground_truth_contexts=["a"]
+            ),
+            EvaluationSample(
+                query="absent", retrieved_contexts=["x", "y"], ground_truth_contexts=["a"]
+            ),
+        ]
+
+        metrics = RAGEvaluator().evaluate_retrieval(samples)
+
+        assert metrics["mrr"] == pytest.approx((1 / 2 + 0) / 2)
 
     def test_ndcg_discounts_a_high_grade_at_a_lower_rank(self):
         sample = EvaluationSample(
@@ -118,81 +130,93 @@ class TestRAGEvaluator:
 
         assert metrics["ndcg"] == pytest.approx(1.0 / math.log2(3))
 
-    def test_evaluate_generation(self):
-        """Test generation metrics calculation."""
-        evaluator = RAGEvaluator()
+    def test_generation_scores_that_need_no_reference_answer(self):
+        """Faithfulness and relevancy compare the answer with its own inputs."""
+        sample = EvaluationSample(
+            query="What is AI?",
+            actual_answer="AI is software that learns.",
+            retrieved_contexts=["AI is software."],
+        )
 
+        metrics = RAGEvaluator().evaluate_generation([sample])
+
+        # Three of the five answer words are in the context.
+        assert metrics["faithfulness"] == pytest.approx(3 / 5)
+        # "AI" is the one query word left after the stop words, and is answered.
+        assert metrics["answer_relevancy"] == 1.0
+        assert metrics["bleu"] == 0.0
+        assert metrics["rouge_l"] == 0.0
+
+    def test_reference_scores_average_only_samples_with_a_reference(self):
         samples = [
             EvaluationSample(
-                query="What is AI?",
-                expected_answer="Artificial Intelligence is the simulation of human intelligence.",
-                actual_answer="AI is the simulation of human intelligence by machines.",
-                retrieved_contexts=["AI simulates human intelligence."],
+                query="q", expected_answer="same words", actual_answer="same words"
             ),
+            EvaluationSample(query="q", actual_answer="no reference here"),
+            EvaluationSample(query="q", expected_answer="never answered"),
         ]
 
-        metrics = evaluator.evaluate_generation(samples)
+        metrics = RAGEvaluator().evaluate_generation(samples)
 
-        assert "bleu" in metrics
-        assert "rouge_l" in metrics
-        assert "faithfulness" in metrics
-        assert "answer_relevancy" in metrics
+        assert metrics["bleu"] == 1.0
+        assert metrics["rouge_l"] == 1.0
 
     def test_calculate_bleu(self):
-        """Test BLEU score calculation."""
+        """Unigram precision with a penalty for short answers."""
         evaluator = RAGEvaluator()
-
         reference = "the cat sat on the mat"
-        hypothesis = "the cat is on the mat"
 
-        bleu = evaluator._calculate_bleu(reference, hypothesis)
-
-        assert 0 <= bleu <= 1
+        # Five of six words match; the lengths are equal, so no penalty.
+        assert evaluator._calculate_bleu(
+            reference, "the cat is on the mat"
+        ) == pytest.approx(5 / 6)
+        # Every word matches, but two words stand in for six: exp(1 - 6/2).
+        assert evaluator._calculate_bleu(reference, "the cat") == pytest.approx(
+            math.exp(-2)
+        )
 
     def test_calculate_rouge_l(self):
-        """Test ROUGE-L score calculation."""
-        evaluator = RAGEvaluator()
+        """Eight of nine words are in the same order on both sides."""
+        rouge = RAGEvaluator()._calculate_rouge_l(
+            "the quick brown fox jumps over the lazy dog",
+            "the quick brown fox leaps over the lazy dog",
+        )
 
-        reference = "the quick brown fox jumps over the lazy dog"
-        hypothesis = "the quick brown fox leaps over the lazy dog"
-
-        rouge = evaluator._calculate_rouge_l(reference, hypothesis)
-
-        assert 0 <= rouge <= 1
-        assert rouge > 0.5  # High overlap expected
+        assert rouge == pytest.approx(8 / 9)
 
     def test_calculate_faithfulness(self):
-        """Test faithfulness calculation."""
+        """Four of the eight answer words are in the context."""
+        faithfulness = RAGEvaluator()._calculate_faithfulness(
+            "Machine learning enables systems to learn from data.",
+            ["ML systems learn from data automatically."],
+        )
+
+        assert faithfulness == pytest.approx(4 / 8)
+
+    def test_punctuation_does_not_hide_a_matching_word(self):
         evaluator = RAGEvaluator()
 
-        answer = "Machine learning enables systems to learn from data."
-        contexts = ["ML systems learn from data automatically."]
-
-        faithfulness = evaluator._calculate_faithfulness(answer, contexts)
-
-        assert 0 <= faithfulness <= 1
+        assert evaluator._calculate_faithfulness("Stored data.", ["data, stored"]) == 1.0
+        assert evaluator._calculate_answer_relevancy("What is AI?", "AI is new.") == 1.0
 
     def test_evaluate_performance(self):
-        """Test performance metrics."""
-        evaluator = RAGEvaluator()
-
+        """Percentiles pick a measured latency; throughput is 1 / mean."""
         samples = [
-            EvaluationSample(query="q1", latency=1.0),
-            EvaluationSample(query="q2", latency=1.5),
-            EvaluationSample(query="q3", latency=2.0),
-            EvaluationSample(query="q4", latency=2.5),
-            EvaluationSample(query="q5", latency=3.0),
+            EvaluationSample(query="q", latency=latency)
+            for latency in (3.0, 1.0, 2.5, 1.5, 2.0)
         ]
 
-        metrics = evaluator.evaluate_performance(samples)
+        metrics = RAGEvaluator().evaluate_performance(samples)
 
-        assert metrics["latency_p50"] <= metrics["latency_p95"]
-        assert metrics["latency_p95"] <= metrics["latency_p99"]
+        assert metrics == {
+            "latency_p50": 2.0,
+            "latency_p95": 3.0,
+            "latency_p99": 3.0,
+            "throughput": 0.5,
+        }
 
     def test_evaluate_cost(self):
-        """Test cost metrics."""
-        evaluator = RAGEvaluator(cost_per_1k_tokens=0.002)
-
+        """Six words at 1.3 tokens each, at 0.002 per 1,000 tokens."""
         samples = [
             EvaluationSample(
                 query="Short query",
@@ -201,34 +225,34 @@ class TestRAGEvaluator:
             ),
         ]
 
-        metrics = evaluator.evaluate_cost(samples)
+        metrics = RAGEvaluator(cost_per_1k_tokens=0.002).evaluate_cost(samples)
 
-        assert metrics["tokens_per_query"] > 0
-        assert metrics["cost_per_query"] > 0
+        assert metrics["tokens_per_query"] == pytest.approx(7.8)
+        assert metrics["cost_per_query"] == pytest.approx(7.8 / 1000 * 0.002)
 
     def test_compare_systems(self):
-        """Test system comparison."""
-        evaluator = RAGEvaluator()
-
-        baseline_result = EvaluationResult(
+        """Changes beyond 5% are listed; a metric with no baseline is not."""
+        baseline = EvaluationResult(
             evaluation_id="baseline",
-            metrics=EvaluationMetrics(mrr=0.65, ndcg=0.72, faithfulness=0.68),
+            metrics=EvaluationMetrics(mrr=0.5, ndcg=0.8, faithfulness=0.8),
         )
-
-        enhanced_result = EvaluationResult(
+        enhanced = EvaluationResult(
             evaluation_id="enhanced",
-            metrics=EvaluationMetrics(mrr=0.82, ndcg=0.85, faithfulness=0.89),
+            metrics=EvaluationMetrics(
+                mrr=0.6, ndcg=0.82, faithfulness=0.6, answer_relevancy=0.9
+            ),
         )
 
-        comparison = evaluator.compare_systems(baseline_result, enhanced_result)
+        comparison = RAGEvaluator().compare_systems(baseline, enhanced)
 
-        assert len(comparison.significant_improvements) > 0
-        assert comparison.improvement_pct["MRR"] > 0
+        assert comparison.improvement_pct == pytest.approx(
+            {"MRR": 20.0, "NDCG": 2.5, "Faithfulness": -25.0}
+        )
+        assert comparison.significant_improvements == ["MRR: +20.0%"]
+        assert comparison.regressions == ["Faithfulness: -25.0%"]
 
     def test_evaluate_with_llm_judge_heuristic(self):
-        """Test LLM judge with heuristic fallback."""
-        evaluator = RAGEvaluator(llm_judge=None)  # No LLM, use heuristics
-
+        """Without a judge, fixed heuristics stand in for one."""
         samples = [
             EvaluationSample(
                 query="What is ML?",
@@ -238,11 +262,31 @@ class TestRAGEvaluator:
             ),
         ]
 
-        scores = evaluator.evaluate_with_llm_judge(samples)
+        scores = RAGEvaluator(llm_judge=None).evaluate_with_llm_judge(samples)
 
-        assert "relevance" in scores
-        assert "accuracy" in scores
-        assert all(0 <= v <= 1 for v in scores.values())
+        assert scores == pytest.approx(
+            {
+                "relevance": 1.0,
+                "accuracy": 1 / 7,  # one shared word in order, seven on each side
+                "completeness": 7 / 50,
+                "coherence": 0.8,
+            }
+        )
+
+    def test_evaluate_with_llm_judge_averages_its_scores(self):
+        prompts = []
+
+        def judge(prompt):
+            prompts.append(prompt)
+            return "1.0" if "Query: first" in prompt else "0.5"
+
+        scores = RAGEvaluator(llm_judge=judge).evaluate_with_llm_judge(
+            [EvaluationSample(query="first"), EvaluationSample(query="second")],
+            criteria=["accuracy"],
+        )
+
+        assert scores == {"accuracy": 0.75}
+        assert len(prompts) == 2
 
     def test_export_report(self, tmp_path):
         """Test exporting evaluation report."""
@@ -266,20 +310,43 @@ class TestRAGEvaluator:
         assert data["grade"] == "B"
 
     def test_generate_comparison_table(self):
-        """Test generating comparison table."""
+        """The table shows each change, latency included, from the comparison."""
         evaluator = RAGEvaluator()
+        comparison = evaluator.compare_systems(
+            EvaluationResult(
+                evaluation_id="baseline",
+                metrics=EvaluationMetrics(mrr=0.5, faithfulness=0.8, latency_p50=2.0),
+            ),
+            EvaluationResult(
+                evaluation_id="enhanced",
+                metrics=EvaluationMetrics(
+                    mrr=0.6, ndcg=0.7, faithfulness=0.6, latency_p50=1.5
+                ),
+            ),
+        )
 
-        comparison = BaselineComparison(
-            baseline_metrics=EvaluationMetrics(mrr=0.65, faithfulness=0.68),
-            enhanced_metrics=EvaluationMetrics(mrr=0.82, faithfulness=0.89),
-            improvement_pct={"MRR": 26.2, "Faithfulness": 30.9},
+        rows = evaluator.generate_comparison_table(comparison).splitlines()
+
+        assert rows == [
+            "| Metric | Baseline | Enhanced | Change |",
+            "|--------|----------|----------|--------|",
+            "| MRR | 0.500 | 0.600 | +20.0% |",
+            "| NDCG | 0.000 | 0.700 | n/a |",
+            "| Faithfulness | 0.800 | 0.600 | -25.0% |",
+            "| Answer Relevancy | 0.000 | 0.000 | n/a |",
+            "| Latency P50 (s) | 2.000 | 1.500 | 25.0% faster |",
+        ]
+
+    def test_comparison_table_names_a_slower_system(self):
+        evaluator = RAGEvaluator()
+        comparison = evaluator.compare_systems(
+            EvaluationResult("baseline", metrics=EvaluationMetrics(latency_p50=2.0)),
+            EvaluationResult("enhanced", metrics=EvaluationMetrics(latency_p50=3.0)),
         )
 
         table = evaluator.generate_comparison_table(comparison)
 
-        assert "MRR" in table
-        assert "Baseline" in table
-        assert "Enhanced" in table
+        assert "| Latency P50 (s) | 2.000 | 3.000 | 50.0% slower |" in table
 
     def test_score_to_grade(self):
         """Test score to grade conversion."""
@@ -427,7 +494,7 @@ class TestEvaluationMetrics:
         assert metrics.latency_p50 == 1.2
 
     def test_overall_score(self):
-        """Test overall score calculation."""
+        """0.8 in every part, latency included: 1 s of the 5 s limit."""
         metrics = EvaluationMetrics(
             mrr=0.8,
             ndcg=0.8,
@@ -437,9 +504,7 @@ class TestEvaluationMetrics:
             latency_p50=1.0,
         )
 
-        score = metrics.overall_score
-
-        assert 0 <= score <= 1
+        assert metrics.overall_score == pytest.approx(0.8)
 
     def test_to_dict(self):
         """Test converting to dictionary."""
