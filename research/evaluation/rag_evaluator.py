@@ -102,7 +102,10 @@ class EvaluationSample:
     actual_answer: Optional[str] = None
     retrieved_contexts: List[str] = field(default_factory=list)
     ground_truth_contexts: List[str] = field(default_factory=list)
-    # Optional nonnegative grades in retrieved_contexts order.
+    # Optional grades from 0 (irrelevant) to 1 (fully relevant), given by a
+    # person, in retrieved_contexts order. Not the retriever's own similarity
+    # scores: those would rate its ranking by itself. Ground truth without a
+    # grade counts as 1, so a larger grade would distort the score.
     relevance_scores: List[float] = field(default_factory=list)
     latency: float = 0.0
     metadata: Dict[str, Any] = field(default_factory=dict)
@@ -288,16 +291,19 @@ class RAGEvaluator:
         return result
 
     def _parse_sample(self, sample: Dict[str, Any]) -> EvaluationSample:
-        """Parse a raw sample dict into EvaluationSample."""
+        """Parse a raw sample dict into EvaluationSample.
+
+        A field may be missing or null: an exported dataset writes null.
+        """
         return EvaluationSample(
-            query=sample.get("query", ""),
+            query=sample.get("query") or "",
             expected_answer=sample.get("expected_answer"),
             actual_answer=sample.get("actual_answer"),
-            retrieved_contexts=sample.get("retrieved_contexts", []),
-            ground_truth_contexts=sample.get("ground_truth_contexts", []),
-            relevance_scores=sample.get("relevance_scores", []),
-            latency=sample.get("latency", 0.0),
-            metadata=sample.get("metadata", {}),
+            retrieved_contexts=sample.get("retrieved_contexts") or [],
+            ground_truth_contexts=sample.get("ground_truth_contexts") or [],
+            relevance_scores=sample.get("relevance_scores") or [],
+            latency=sample.get("latency") or 0.0,
+            metadata=sample.get("metadata") or {},
         )
 
     def evaluate_retrieval(
@@ -364,7 +370,7 @@ class RAGEvaluator:
         self,
         retrieved: List[str],
         relevant: set,
-        scores: List[float],
+        scores: Optional[List[Optional[float]]],
     ) -> float:
         """Calculate Normalized Discounted Cumulative Gain."""
         if not retrieved or not relevant:
@@ -373,19 +379,24 @@ class RAGEvaluator:
         # Use one gain per context for both rankings. Unreturned ground truth
         # remains in the ideal ranking with its binary relevance.
         gains = dict.fromkeys(relevant, 1.0)
+        scores = scores or []
         seen = set()
-        dcg = 0.0
+        discounted = []
         for i, doc in enumerate(retrieved):
             if doc in seen:
                 continue
             seen.add(doc)
-            gain = scores[i] if i < len(scores) else gains.get(doc, 0.0)
-            gains[doc] = gain
-            dcg += gain / math.log2(i + 2)
+            if i < len(scores) and scores[i] is not None:
+                gains[doc] = scores[i]
+            discounted.append(gains.setdefault(doc, 0.0) / math.log2(i + 2))
 
+        # Add up both rankings with `sum`: its rounding differs from that of
+        # `+=`, which put a perfect ranking just above or below 1. Grades that
+        # are almost equal can still round past 1, hence the `min`.
+        dcg = sum(discounted)
         ideal_gains = sorted(gains.values(), reverse=True)
         idcg = sum(gain / math.log2(i + 2) for i, gain in enumerate(ideal_gains))
-        return dcg / idcg if idcg > 0 else 0.0
+        return min(1.0, dcg / idcg) if idcg > 0 else 0.0
 
     def evaluate_generation(
         self,

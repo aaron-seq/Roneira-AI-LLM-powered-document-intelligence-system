@@ -122,15 +122,48 @@ class TestRAGEvaluator:
         assert metrics["ndcg"] == pytest.approx(1.0 / (1.0 + 1.0 / math.log2(3)))
 
     def test_ndcg_uses_binary_relevance_for_ungraded_contexts(self):
+        """No grades, a JSON null for them, or a null for one context."""
+        for scores in ([], None, [None, None]):
+            sample = EvaluationSample(
+                query="test query",
+                retrieved_contexts=["irrelevant", "relevant"],
+                ground_truth_contexts=["relevant"],
+                relevance_scores=scores,
+            )
+
+            metrics = RAGEvaluator().evaluate_retrieval([sample])
+
+            assert metrics["ndcg"] == pytest.approx(1.0 / math.log2(3)), scores
+
+    @pytest.mark.parametrize("count", range(1, 21))
+    def test_ndcg_of_a_perfect_ranking_is_exactly_one(self, count):
+        """Not a rounding error above it, whatever the number of documents."""
+        documents = [f"doc {i}" for i in range(count)]
         sample = EvaluationSample(
             query="test query",
-            retrieved_contexts=["irrelevant", "relevant"],
-            ground_truth_contexts=["relevant"],
+            retrieved_contexts=documents,
+            ground_truth_contexts=documents,
         )
 
-        metrics = RAGEvaluator().evaluate_retrieval([sample])
+        assert RAGEvaluator().evaluate_retrieval([sample])["ndcg"] == 1.0
 
-        assert metrics["ndcg"] == pytest.approx(1.0 / math.log2(3))
+    def test_evaluate_reads_a_json_null_as_not_given(self):
+        """An exported dataset writes null for a field that it does not have."""
+        fields = (
+            "expected_answer",
+            "actual_answer",
+            "retrieved_contexts",
+            "ground_truth_contexts",
+            "relevance_scores",
+            "latency",
+            "metadata",
+        )
+        evaluator = RAGEvaluator()
+
+        with_nulls = evaluator.evaluate([{"query": "q", **dict.fromkeys(fields)}])
+        without = evaluator.evaluate([{"query": "q"}])
+
+        assert with_nulls.metrics == without.metrics
 
     def test_generation_scores_that_need_no_reference_answer(self):
         """Faithfulness and relevancy compare the answer with its own inputs."""
@@ -359,6 +392,22 @@ class TestRAGEvaluator:
         assert evaluator._score_to_grade(0.75) == "C"
         assert evaluator._score_to_grade(0.65) == "D"
         assert evaluator._score_to_grade(0.55) == "F"
+
+    def test_ndcg_never_exceeds_one(self):
+        """Grades that differ only by rounding once added up to more than 1."""
+        for grades in (
+            [1.0, 0.1 * 7, 0.1 * 7, 0.1 * 7, 0.3, 0.1 + 0.2],
+            [0.3, 0.1 + 0.2, 0.1 + 0.2, 0.1 + 0.2],
+        ):
+            documents = [f"doc {i}" for i in range(len(grades))]
+            sample = EvaluationSample(
+                query="test query",
+                retrieved_contexts=documents,
+                ground_truth_contexts=documents,
+                relevance_scores=grades,
+            )
+
+            assert RAGEvaluator().evaluate_retrieval([sample])["ndcg"] <= 1.0
 
 
 class TestMetricsDashboard:
