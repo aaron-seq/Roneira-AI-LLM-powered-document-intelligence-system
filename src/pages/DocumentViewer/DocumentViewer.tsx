@@ -36,11 +36,13 @@ import toast from 'react-hot-toast';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { palette } from '../../styles/palette';
 import { extractErrorMessage } from '../../utils/errors';
+import { answerFields, CUT_OFF_NOTE } from '../AIChat/chatHelpers';
 import {
     buildDocumentChatPayload,
     formatComparisonPageLabel,
     getPiiNoticeState,
     PiiSummary,
+    withStoredHistory,
 } from './viewerHelpers';
 
 interface DocumentDetail {
@@ -82,6 +84,7 @@ interface DocumentChatEntry {
     content: string;
     grounded?: boolean;
     embeddingsAreReal?: boolean;
+    truncated?: boolean;
     sources?: ChatSource[];
     error?: string;
 }
@@ -137,21 +140,26 @@ const DocumentViewer = () => {
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
     const activeDocumentIdRef = useRef(documentId);
+    const historyRequestRef = useRef<AbortController | null>(null);
+    const questionRef = useRef<HTMLInputElement>(null);
 
+    /** Resolves to true once this document is on screen. */
     const fetchDocument = useCallback(async () => {
-        if (!documentId) return;
+        if (!documentId) return false;
         const targetId = documentId;
         setIsLoading(true);
         setLoadError(null);
         try {
             const response = await apiClient.get<DocumentDetail>(`/documents/${targetId}`);
-            if (activeDocumentIdRef.current !== targetId) return;
+            if (activeDocumentIdRef.current !== targetId) return false;
             setDocumentData(response.data);
+            return true;
         } catch (error) {
-            if (activeDocumentIdRef.current !== targetId) return;
+            if (activeDocumentIdRef.current !== targetId) return false;
             const message = extractErrorMessage(error, 'Failed to load this document.');
             setLoadError(message);
             toast.error(message);
+            return false;
         } finally {
             if (activeDocumentIdRef.current === targetId) {
                 setIsLoading(false);
@@ -163,7 +171,8 @@ const DocumentViewer = () => {
     useEffect(() => {
         activeDocumentIdRef.current = documentId;
         if (!documentId) return;
-        let cancelled = false;
+        const historyRequest = new AbortController();
+        historyRequestRef.current = historyRequest;
 
         setDocumentData(null);
         setComparison(null);
@@ -176,30 +185,18 @@ const DocumentViewer = () => {
         setDeleteOpen(false);
         setIsDeleting(false);
 
-        fetchDocument();
-
-        apiClient
-            .get<{ messages?: Array<{ role: string; content: string }> }>(
-                `/memory/doc-${documentId}`,
-            )
-            .then((response) => {
-                if (cancelled) return;
-                const serverMessages = response.data?.messages ?? [];
-                if (serverMessages.length > 0) {
-                    setChatHistory(
-                        serverMessages
-                            .filter((m) => m.role === 'user' || m.role === 'assistant')
-                            .map((m) => ({
-                                role: m.role as 'user' | 'assistant',
-                                content: m.content,
-                            })),
-                    );
-                }
-            })
-            .catch(() => undefined);
+        const loadDocumentThenHistory = async () => {
+            if (!(await fetchDocument())) return;
+            const response = await apiClient.get<{
+                messages?: Array<{ role: string; content: string }>;
+            }>(`/memory/doc-${documentId}`, { signal: historyRequest.signal });
+            // A question may have been asked while this loaded.
+            setChatHistory((prev) => withStoredHistory(response.data?.messages ?? [], prev));
+        };
+        loadDocumentThenHistory().catch(() => undefined);
 
         return () => {
-            cancelled = true;
+            historyRequest.abort();
             activeDocumentIdRef.current = undefined;
         };
     }, [documentId, fetchDocument]);
@@ -300,15 +297,21 @@ const DocumentViewer = () => {
         const targetId = documentId;
         // The session is reused, so a question asked now would be cleared with the rest.
         setIsAnswering(true);
+        // The Clear button is about to be disabled, and keyboard focus would go with it.
+        questionRef.current?.focus();
         try {
             await apiClient.delete(`/memory/doc-${targetId}`);
-        } catch {
-            // Best-effort clear on server memory.
+            if (activeDocumentIdRef.current !== targetId) return;
+            // History still on its way would bring back what was just cleared.
+            historyRequestRef.current?.abort();
+            setChatHistory([]);
+            toast.success('Document conversation cleared.');
+        } catch (error) {
+            if (activeDocumentIdRef.current !== targetId) return;
+            toast.error(extractErrorMessage(error, 'Could not clear this conversation.'));
+        } finally {
+            if (activeDocumentIdRef.current === targetId) setIsAnswering(false);
         }
-        if (activeDocumentIdRef.current !== targetId) return;
-        setIsAnswering(false);
-        setChatHistory([]);
-        toast.success('Document conversation cleared.');
     };
 
     const handleAskQuestion = async () => {
@@ -318,11 +321,8 @@ const DocumentViewer = () => {
         setIsAnswering(true);
         setQuestion('');
 
-        const newHistory: DocumentChatEntry[] = [
-            ...chatHistory,
-            { role: 'user', content: promptText },
-        ];
-        setChatHistory(newHistory);
+        const append = (entry: DocumentChatEntry) => setChatHistory((prev) => [...prev, entry]);
+        append({ role: 'user', content: promptText });
 
         try {
             const response = await apiClient.post(
@@ -336,28 +336,16 @@ const DocumentViewer = () => {
             );
             if (activeDocumentIdRef.current !== targetId) return;
 
-            setChatHistory([
-                ...newHistory,
-                {
-                    role: 'assistant',
-                    content: response.data.message,
-                    grounded: response.data.grounded,
-                    embeddingsAreReal: response.data.embeddings_are_real,
-                    sources: response.data.sources ?? [],
-                },
-            ]);
+            append({
+                role: 'assistant',
+                ...answerFields(response.data),
+                sources: response.data.sources ?? [],
+            });
         } catch (error) {
             if (activeDocumentIdRef.current !== targetId) return;
             const msg = extractErrorMessage(error, 'Failed to get an answer.');
             toast.error(msg);
-            setChatHistory([
-                ...newHistory,
-                {
-                    role: 'assistant',
-                    content: msg,
-                    error: msg,
-                },
-            ]);
+            append({ role: 'assistant', content: msg, error: msg });
         } finally {
             if (activeDocumentIdRef.current === targetId) {
                 setIsAnswering(false);
@@ -633,6 +621,15 @@ const DocumentViewer = () => {
                                     >
                                         {entry.content}
                                     </Typography>
+                                    {entry.truncated && (
+                                        <Typography
+                                            variant="caption"
+                                            color="text.secondary"
+                                            sx={{ display: 'block', mt: 0.75 }}
+                                        >
+                                            {CUT_OFF_NOTE}
+                                        </Typography>
+                                    )}
                                 </Paper>
 
                                 {entry.role === 'assistant' && !entry.error && (
@@ -738,6 +735,7 @@ const DocumentViewer = () => {
                         <TextField
                             fullWidth
                             size="small"
+                            inputRef={questionRef}
                             label="Ask a question about the document"
                             value={question}
                             onChange={(e) => setQuestion(e.target.value)}

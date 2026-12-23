@@ -4,6 +4,7 @@ import {
     buildDocumentChatPayload,
     formatComparisonPageLabel,
     getPiiNoticeState,
+    withStoredHistory,
 } from '../../src/pages/DocumentViewer/viewerHelpers.ts';
 
 test('formatComparisonPageLabel displays both left_page and right_page cleanly', () => {
@@ -37,6 +38,41 @@ test('getPiiNoticeState gates warning on confident > 0 and shows info for low-co
     assert.equal(highConfidence.kind, 'warning');
     assert.match(highConfidence.message, /2 x email/i);
     assert.match(highConfidence.message, /not redacted/i);
+});
+
+const ask = (content) => ({ role: 'user', content });
+const reply = (content) => ({ role: 'assistant', content });
+
+test('stored history goes before what was asked while it loaded', () => {
+    const stored = [ask('old Q'), reply('old A')];
+    const here = [ask('new Q'), { ...reply('new A'), grounded: true }];
+    assert.deepEqual(withStoredHistory(stored, []), stored);
+    assert.deepEqual(withStoredHistory([], here), here);
+    assert.deepEqual(withStoredHistory(stored, here), [...stored, ...here]);
+
+    // The server had already stored the new question, or the whole new turn.
+    assert.deepEqual(withStoredHistory([...stored, ask('new Q')], here), [...stored, ...here]);
+    assert.deepEqual(withStoredHistory([...stored, ask('new Q'), reply('new A')], here), [
+        ...stored,
+        ...here,
+    ]);
+    // Asking the same thing again is a second turn, not a copy of the first.
+    const again = [ask('old Q')];
+    assert.deepEqual(withStoredHistory(stored, again), [...stored, ...again]);
+});
+
+test('stored history that ends with a question says the answer had not arrived', () => {
+    const [question, note, ...rest] = withStoredHistory([ask('Q1')], []);
+    assert.deepEqual(question, ask('Q1'));
+    assert.match(note.content, /^You left before this answer arrived\./);
+    assert.equal(note.role, 'assistant');
+    assert.equal(note.error, note.content);
+    assert.deepEqual(rest, []);
+
+    // A question asked here is still being answered, so it gets no such note.
+    assert.deepEqual(withStoredHistory([ask('Q1')], [ask('Q1')]), [ask('Q1')]);
+    // Messages of other kinds are not part of the conversation.
+    assert.deepEqual(withStoredHistory([{ role: 'system', content: 'x' }], []), []);
 });
 
 test('buildDocumentChatPayload uses doc-<id> session and omits dead keys', () => {

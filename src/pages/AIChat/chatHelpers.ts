@@ -59,6 +59,8 @@ export function buildChatRequestPayload(opts: {
     return payload;
 }
 
+export const LEFT_EARLY = 'You left before this answer arrived.';
+
 export const CUT_OFF_NOTE = 'This answer was cut off at the length limit.';
 
 /** What a page shows of a `/chat` response. An older server leaves fields out. */
@@ -188,7 +190,7 @@ export function deriveModelDisplay(
     return { label: 'Checking server...', isDegraded: false };
 }
 
-const INTERRUPTED = 'You left before this answer arrived. Regenerate it to try again.';
+const INTERRUPTED = `${LEFT_EARLY} Regenerate it to try again.`;
 
 export function getChatSessionKey(userId?: string | null): string {
     return `${CHAT_SESSION_KEY_PREFIX}${userId || 'anonymous'}`;
