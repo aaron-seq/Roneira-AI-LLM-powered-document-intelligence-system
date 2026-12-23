@@ -8,6 +8,7 @@ their own history.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from uuid import uuid4
 
@@ -92,6 +93,53 @@ class TestEachUserHasTheirOwnConversation:
         _ask(client, auth_headers, session, "The rent is 900.")
         _ask(client, admin_headers, session, "Hello.", truncate_history_to=0)
         assert _history(client, auth_headers, session) == ["The rent is 900.", "Noted."]
+
+    def test_regenerating(self, client, auth_headers, admin_headers, prompts):
+        """Replacing the last answer keeps the caller's earlier turns only."""
+        session = f"doc-{uuid4()}"
+        _ask(client, auth_headers, session, "The rent is 900.")
+        _ask(client, auth_headers, session, "And the deposit?")
+        _ask(client, admin_headers, session, "Hello.", truncate_history_to=2)
+        assert "900" not in prompts[-1]
+        assert len(_history(client, auth_headers, session)) == 4
+
+        _ask(client, auth_headers, session, "And the deposit?", truncate_history_to=2)
+        assert "The rent is 900." in prompts[-1]
+        assert "Hello." not in prompts[-1]
+        assert _history(client, auth_headers, session) == [
+            "The rent is 900.",
+            "Noted.",
+            "And the deposit?",
+            "Noted.",
+        ]
+
+    def test_an_id_in_use_by_someone_else_looks_unused(
+        self, client, auth_headers, admin_headers, prompts
+    ):
+        used, unused = f"doc-{uuid4()}", f"doc-{uuid4()}"
+        _ask(client, auth_headers, used, "The rent is 900.")
+
+        def answers(session: str) -> list:
+            url = f"/api/memory/{session}"
+            body = {"message": "Hi", "session_id": session, "use_rag": False}
+            replies = [
+                client.get(url, headers=admin_headers),
+                client.delete(url, headers=admin_headers),
+                client.post(
+                    "/api/chat",
+                    headers=admin_headers,
+                    json={**body, "truncate_history_to": 0},
+                ),
+                client.get(url, headers=admin_headers),
+            ]
+            return [
+                (r.status_code, re.sub(r'"timestamp":"[^"]*"', "", r.text))
+                for r in replies
+            ]
+
+        assert [(c, t.replace(used, "ID")) for c, t in answers(used)] == [
+            (c, t.replace(unused, "ID")) for c, t in answers(unused)
+        ]
 
     def test_with_authentication_disabled(self, client, prompts, monkeypatch):
         monkeypatch.setattr(get_settings(), "require_authentication", False)
