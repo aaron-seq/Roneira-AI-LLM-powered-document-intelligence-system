@@ -5,6 +5,7 @@
     "ghcr.io/devcontainers/features/node:1": { "version": "22" }
   },
   "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr && make install",
+  "containerEnv": { "PIP_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu" },
   "remoteEnv": { "PATH": "${containerWorkspaceFolder}/.venv/bin:${containerEnv:PATH}" },
   "forwardPorts": [3000, 8000],
   "portsAttributes": {

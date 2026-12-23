@@ -29,6 +29,9 @@ jobs:
   backend-quality:
     name: Backend lint & types (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    env:
+      # The CPU build of PyTorch, without 5 GB of NVIDIA libraries.
+      PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +77,9 @@ jobs:
   backend-tests:
     name: Backend tests
     runs-on: ubuntu-latest
+    env:
+      # The CPU build of PyTorch, without 5 GB of NVIDIA libraries.
+      PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -137,6 +143,9 @@ jobs:
   smoke-test:
     name: Smoke test (app boots and serves)
     runs-on: ubuntu-latest
+    env:
+      # The CPU build of PyTorch, without 5 GB of NVIDIA libraries.
+      PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 

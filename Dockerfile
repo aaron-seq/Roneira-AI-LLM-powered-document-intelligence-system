@@ -17,10 +17,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /build
 
+# The CPU build of PyTorch. The default Linux package adds about 5 GB of NVIDIA
+# libraries. For a GPU, pass the index of a CUDA build as a build argument.
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+
 COPY requirements.txt .
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip \
-    && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+    && /opt/venv/bin/pip install torch --index-url "$TORCH_INDEX_URL" \
+    && /opt/venv/bin/pip install -r requirements.txt
 
 # ---------------------------------------------------------------- models
 # With --build-arg BAKE_MODELS=true the model weights (about 180 MB) go into the
