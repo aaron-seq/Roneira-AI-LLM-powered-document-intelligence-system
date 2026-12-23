@@ -125,7 +125,7 @@ an Alertmanager for that.
 | `RoneiraSlowRequests` | The slowest 5% of requests to an endpoint take over 10 seconds |
 | `RoneiraEmbeddingsDegraded` | Search has been keyword-only for 10 minutes |
 | `RoneiraRetrievalReturningNothing` | More than half of all searches find nothing |
-| `RoneiraDocumentProcessingFailures` | More than 6 documents of one type fail per minute |
+| `RoneiraDocumentProcessingFailures` | More than two documents of a type fail within an hour, and they are most of that type |
 
 Watch the two search alerts in particular: the service then still answers with status 200, but with worse results.
 
