@@ -20,6 +20,9 @@ from urllib.parse import parse_qsl, urlencode
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+#: Longer than either built-in default, so both are refused.
+MIN_PRODUCTION_PASSWORD_LENGTH = 12
+
 # The placeholder shipped in .env.example. Refused outside development.
 INSECURE_SECRET_KEYS = {
     "your-secret-key-change-in-production",
@@ -66,7 +69,8 @@ class Settings(BaseSettings):
     #: Useful for a local kick-the-tyres run; refused in production.
     require_authentication: bool = Field(default=True)
 
-    #: Passwords for the built-in development accounts (overridable via .env).
+    #: Passwords for the two built-in accounts. The defaults are public, so
+    #: production refuses them.
     demo_user_password: str = Field(default="demo", repr=False)
     admin_user_password: str = Field(default="admin123", repr=False)
 
@@ -88,6 +92,10 @@ class Settings(BaseSettings):
     #: ``alembic upgrade head`` in the deploy pipeline — so a schema change is
     #: never applied by whichever replica happens to boot first.
     db_auto_migrate: bool = Field(default=True)
+
+    #: Log every SQL statement. Separate from ``debug``, which is on by default
+    #: and used to print over a hundred of them on each development boot.
+    db_echo: bool = Field(default=False)
 
     # ---------------------------------------------------------------- llm
     ollama_base_url: str = Field(default="http://localhost:11434")
@@ -166,6 +174,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        # Startup errors are logged, and the input holds the secrets.
+        hide_input_in_errors=True,
     )
 
     # ---------------------------------------------------------- validators
@@ -283,11 +293,20 @@ class Settings(BaseSettings):
             )
         if "*" in self.allowed_origins:
             problems.append("ALLOWED_ORIGINS must not be '*' with credentialed CORS.")
+        if "allowed_origins" not in self.model_fields_set:
+            problems.append("ALLOWED_ORIGINS must be set to the web app's address.")
         # An empty list skips TrustedHostMiddleware exactly as "*" does.
         if not self.allowed_hosts or "*" in self.allowed_hosts:
             problems.append("ALLOWED_HOSTS must not be empty or '*' in production.")
         if self.debug:
             problems.append("DEBUG must be false in production.")
+        for name in ("demo_user_password", "admin_user_password"):
+            if len(getattr(self, name)) < MIN_PRODUCTION_PASSWORD_LENGTH:
+                problems.append(
+                    f"{name.upper()} must be set, with at least "
+                    f"{MIN_PRODUCTION_PASSWORD_LENGTH} characters. The built-in "
+                    "accounts can sign in, and their default passwords are public."
+                )
 
         if problems:
             raise ValueError(

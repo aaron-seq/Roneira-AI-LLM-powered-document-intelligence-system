@@ -15,6 +15,7 @@ from backend.services.embedding_service import (
     EmbeddingModelUnavailable,
     EmbeddingService,
 )
+from backend.services.local_llm_service import LLMReply
 from backend.services.retrieval_service import (
     RetrievalService,
     _rank_hybrid,
@@ -334,7 +335,7 @@ class TestChatGrounding:
             ),
             llm_service=SimpleNamespace(
                 settings=SimpleNamespace(ollama_model="llama3.2:3b"),
-                generate_chat_response=AsyncMock(return_value="First answer."),
+                generate_chat_response=AsyncMock(return_value=LLMReply("First answer.")),
             ),
         )
         service.is_initialized = True
@@ -363,8 +364,8 @@ class TestChatGrounding:
             if "Question one" in prompt and "Question two" not in prompt:
                 first_started.set()
                 await release_first.wait()
-                return "Answer one."
-            return "Answer two."
+                return LLMReply("Answer one.")
+            return LLMReply("Answer two.")
 
         service.llm.generate_chat_response = generate
         abandoned = asyncio.create_task(
@@ -381,7 +382,7 @@ class TestChatGrounding:
         release_first.set()
         await asyncio.gather(abandoned, follow_up)
 
-        history = await service.get_session_history("s")
+        history = await service.get_session_history("s", owner_id=None)
         assert [m["content"] for m in history] == ["Question two", "Answer two."]
         del abandoned, follow_up
         assert not service._session_locks, "locks must not pile up"
@@ -397,18 +398,18 @@ class TestChatGrounding:
         async def generate(_prompt):
             started.set()
             await release.wait()
-            return "Late answer."
+            return LLMReply("Late answer.")
 
         service.llm.generate_chat_response = generate
         answering = asyncio.create_task(
             service.chat("Question", session_id="s", use_rag=False)
         )
         await started.wait()
-        clearing = asyncio.create_task(service.clear_session("s"))
+        clearing = asyncio.create_task(service.clear_session("s", owner_id=None))
         await asyncio.sleep(0)
         release.set()
         await asyncio.gather(answering, clearing)
-        assert await service.get_session_history("s") == []
+        assert await service.get_session_history("s", owner_id=None) == []
 
     @pytest.mark.asyncio
     async def test_regenerating_the_first_answer_forgets_the_old_one(self):
@@ -424,6 +425,27 @@ class TestChatGrounding:
         assert "New question?" in prompt
         assert "Old question?" not in prompt
         assert "First answer." not in prompt
+
+    @pytest.mark.asyncio
+    async def test_only_the_passages_the_model_was_given_are_cited(self):
+        """The context has a length limit, so some matches never reach the model."""
+        given, left_out = (
+            TestContextAssembly._result("The lease ends in March."),
+            TestContextAssembly._result("The deposit is 900."),
+        )
+        service = self._chat_service()
+        service.retrieval.retrieve.return_value = SimpleNamespace(
+            results=[given, left_out],
+            context_results=[given],
+            combined_context=given.content,
+        )
+
+        answer = await service.chat("When does the lease end?", session_id="s")
+
+        previews = [source["content_preview"] for source in answer.sources]
+        assert previews == ["The lease ends in March."]
+        assert answer.usage["context_chunks"] == 1
+        assert answer.usage["grounded"] is True
 
     def test_responses_declare_the_embedding_backend(self, client, admin_headers):
         response = client.post(

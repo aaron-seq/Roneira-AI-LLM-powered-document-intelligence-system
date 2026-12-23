@@ -14,6 +14,7 @@ from backend.api.dependencies import (
     get_document_processor,
     get_feedback_repository,
     get_retrieval_service,
+    get_websocket_manager,
 )
 from backend.api.security import CurrentUser, get_current_user
 from backend.core.config import get_settings
@@ -22,6 +23,7 @@ from backend.models.responses import ComponentHealth, HealthCheckResponse
 from backend.repositories.feedback_repository import FeedbackRepository
 from backend.services.document_processor import DocumentProcessorService
 from backend.services.retrieval_service import RetrievalService
+from backend.services.websocket_manager import WebSocketManager
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -122,24 +124,19 @@ async def health_check(
         f"chunks={vector_stats.get('document_count')}",
     )
 
-    if processor.ai_enabled:
+    # Asks Ollama now, unless it was asked a few seconds ago.
+    if await processor.llm_service.check_recovery():
         components["llm"] = ComponentHealth(
             status="ok",
             detail=f"Ollama reachable (model: {settings.ollama_model})",
         )
     else:
-        llm_reason = getattr(processor.llm_service, "degraded_reason", None)
-        detail = (
-            f"{llm_reason}. Documents can be searched, but answers and generated summaries are unavailable."
-            if llm_reason
-            else (
-                f"No LLM reachable at {settings.ollama_base_url}. Documents are "
-                "searchable, but answers and generated summaries are unavailable."
-            )
-        )
         components["llm"] = ComponentHealth(
             status="degraded",
-            detail=detail,
+            detail=(
+                f"{processor.llm_service.degraded_reason}. Documents can be searched, "
+                "but answers and generated summaries are unavailable."
+            ),
         )
 
     statuses = {component.status for component in components.values()}
@@ -203,7 +200,10 @@ async def readiness(
 @router.get(
     "/metrics", tags=["System"], summary="Prometheus metrics", include_in_schema=False
 )
-async def prometheus_metrics() -> Response:
+async def prometheus_metrics(
+    processor: DocumentProcessorService = Depends(get_document_processor),
+    websocket_manager: WebSocketManager = Depends(get_websocket_manager),
+) -> Response:
     """Expose the Prometheus registry.
 
     The metrics module and a Grafana dashboard both existed already, but
@@ -218,6 +218,11 @@ async def prometheus_metrics() -> Response:
     from backend.observability.metrics import get_metrics
 
     metrics = get_metrics()
+    # Read when asked, so they always agree with /api/health and the manager.
+    metrics.set_provider_health(
+        "ollama", healthy=await processor.llm_service.check_recovery()
+    )
+    metrics.set_active_connections("websocket", websocket_manager.active_connection_count)
     return Response(content=metrics.get_metrics(), media_type=metrics.get_content_type())
 
 

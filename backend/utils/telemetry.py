@@ -64,6 +64,11 @@ def setup_telemetry(level: str = "INFO", json_logs: bool = False) -> None:
     for name, noisy_level in NOISY_LOGGERS.items():
         logging.getLogger(name).setLevel(noisy_level)
 
+    # With DB_ECHO on, SQLAlchemy adds a stdout handler of its own to this logger
+    # unless it already has one, and the root handler above prints the same
+    # statement again. A handler that does nothing leaves only ours.
+    logging.getLogger("sqlalchemy.engine.Engine").handlers[:] = [logging.NullHandler()]
+
     logging.getLogger("backend").info(
         "Logging configured (level=%s, format=%s)",
         level.upper(),

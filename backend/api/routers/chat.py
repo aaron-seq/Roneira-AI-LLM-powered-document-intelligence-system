@@ -93,6 +93,7 @@ async def chat_completion(
         sources=[ChatSource.model_validate(source) for source in response.sources],
         model=response.model,
         grounded=bool(response.usage.get("grounded")),
+        answer_truncated=bool(response.usage.get("answer_truncated")),
         embeddings_are_real=bool(response.usage.get("embeddings_are_real")),
     )
 
@@ -193,8 +194,8 @@ async def get_conversation_history(
     user: CurrentUser = Depends(get_current_user),
     chat_service: ChatService = Depends(get_chat_service),
 ) -> ConversationHistoryResponse:
-    """Return the message history for a session."""
-    history = await chat_service.get_session_history(session_id)
+    """Return your message history for a session."""
+    history = await chat_service.get_session_history(session_id, user.user_id)
     return ConversationHistoryResponse(
         session_id=session_id,
         messages=[ChatMessageModel.model_validate(m) for m in history],
@@ -210,8 +211,8 @@ async def clear_conversation(
     user: CurrentUser = Depends(get_current_user),
     chat_service: ChatService = Depends(get_chat_service),
 ) -> Dict[str, Any]:
-    """Forget a conversation."""
-    cleared = await chat_service.clear_session(session_id)
+    """Forget one of your conversations."""
+    cleared = await chat_service.clear_session(session_id, user.user_id)
     return {"session_id": session_id, "cleared": cleared}
 
 

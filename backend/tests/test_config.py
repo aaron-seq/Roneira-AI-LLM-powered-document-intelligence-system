@@ -10,6 +10,7 @@ Two classes of bug motivated these tests:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,8 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from backend.core.config import Settings
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def build(**overrides) -> Settings:
@@ -104,7 +107,7 @@ class TestListParsing:
         assert getattr(settings, name.lower()) == expected
 
     def test_the_shipped_env_example_loads(self, monkeypatch):
-        env_example = Path(__file__).resolve().parents[2] / ".env.example"
+        env_example = ROOT / ".env.example"
         # Ambient variables outrank the file and would hide a bad value in it.
         for name in dotenv_values(env_example):
             monkeypatch.delenv(name, raising=False)
@@ -115,6 +118,34 @@ class TestListParsing:
             "http://localhost:5173",
         ]
         assert settings.allowed_hosts == ["*"]
+
+    def test_the_example_lists_exactly_the_variables_that_are_read(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        listed = set(re.findall(r"^#? ?([A-Z][A-Z_]+)=", example, re.MULTILINE))
+
+        # The settings whose variable is not simply the field name.
+        renamed = {"version": "APP_VERSION", "algorithm": "JWT_ALGORITHM"}
+        read = {renamed.get(name, name.upper()) for name in Settings.model_fields}
+        for source, pattern in (
+            ("gunicorn.conf.py", r"""os\.getenv\(["'](\w+)["']"""),
+            ("backend/main.py", r"""os\.getenv\(["'](\w+)["']"""),
+            ("docker-compose.yml", r"\$\{(\w+)"),
+            ("docker-compose.production.yml", r"\$\{(\w+)"),
+        ):
+            read |= set(re.findall(pattern, (ROOT / source).read_text(encoding="utf-8")))
+
+        assert read - listed == set(), "read, but missing from .env.example"
+        assert listed - read == set(), "in .env.example, but read by nothing"
+
+    def test_a_copied_example_leaves_the_container_addresses_to_compose(self):
+        """`cp .env.example .env && docker compose up` is the documented start.
+
+        A value set here overrides the one in the compose file: localhost, where
+        the container has no Ollama, and a database outside the volume.
+        """
+        values = dotenv_values(ROOT / ".env.example")
+        assert "OLLAMA_BASE_URL" not in values
+        assert "DATABASE_URL" not in values
 
 
 class TestValidation:
@@ -135,101 +166,100 @@ class TestValidation:
             build(environment="prd")
 
 
+def build_production(**overrides) -> Settings:
+    """A production configuration that starts, with the given changes."""
+    defaults = {
+        "environment": "production",
+        "debug": False,
+        "secret_key": "x" * 48,
+        "allowed_hosts": ["api.example.com"],
+        "allowed_origins": ["https://app.example.com"],
+        "demo_user_password": "a-long-demo-password",
+        "admin_user_password": "a-long-admin-password",
+        "_env_file": None,
+    }
+    return Settings(**{**defaults, **overrides})
+
+
+def test_the_docker_image_bakes_the_default_models():
+    """Other weights would not be used, and the container would download again."""
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    baked = dict(re.findall(r"^ARG (\w+_MODEL)=(.+)$", dockerfile, re.MULTILINE))
+    assert baked == {
+        "EMBEDDING_MODEL": Settings.model_fields["embedding_model"].default,
+        "RERANK_MODEL": Settings.model_fields["rerank_model"].default,
+    }
+
+
 class TestProductionHardening:
     """Unsafe production configurations must fail at startup, not silently."""
 
-    def test_placeholder_secret_key_is_refused(self):
-        with pytest.raises(ValidationError, match="placeholder"):
-            Settings(
-                environment="production",
-                debug=False,
-                secret_key="your-secret-key-change-in-production",
-                allowed_hosts=["api.example.com"],
-                allowed_origins=["https://app.example.com"],
-                _env_file=None,
-            )
+    @pytest.mark.parametrize(
+        "overrides,problem",
+        [
+            ({"secret_key": "your-secret-key-change-in-production"}, "placeholder"),
+            ({"secret_key": "tooshort"}, "at least 32 characters"),
+            ({"require_authentication": False}, "REQUIRE_AUTHENTICATION"),
+            ({"allowed_hosts": ["*"]}, "ALLOWED_HOSTS"),
+            # An empty list disables host validation just as "*" does.
+            ({"allowed_hosts": ""}, "ALLOWED_HOSTS"),
+            ({"allowed_hosts": "[]"}, "ALLOWED_HOSTS"),
+            # "*" with allow_credentials=True is the classic CORS mistake.
+            ({"allowed_origins": ["*"]}, "ALLOWED_ORIGINS"),
+            ({"debug": True}, "DEBUG"),
+            # The built-in accounts exist in production too.
+            ({"demo_user_password": "demo"}, "DEMO_USER_PASSWORD"),
+            ({"demo_user_password": ""}, "DEMO_USER_PASSWORD"),
+            ({"admin_user_password": "admin123"}, "ADMIN_USER_PASSWORD"),
+            ({"admin_user_password": "short"}, "ADMIN_USER_PASSWORD"),
+        ],
+    )
+    def test_an_unsafe_value_is_refused_by_name(self, overrides, problem):
+        with pytest.raises(ValidationError, match=problem) as refused:
+            build_production(**overrides)
 
-    def test_short_secret_key_is_refused(self):
-        with pytest.raises(ValidationError, match="at least 32 characters"):
-            Settings(
-                environment="production",
-                debug=False,
-                secret_key="tooshort",
-                allowed_hosts=["api.example.com"],
-                allowed_origins=["https://app.example.com"],
-                _env_file=None,
-            )
+        # Only the changed value is named, so the operator is sent to the right one.
+        assert str(refused.value).count("\n  - ") == 1
 
-    def test_disabling_authentication_is_refused(self):
-        with pytest.raises(ValidationError, match="REQUIRE_AUTHENTICATION"):
-            Settings(
-                environment="production",
-                debug=False,
-                secret_key="x" * 48,
-                require_authentication=False,
-                allowed_hosts=["api.example.com"],
-                allowed_origins=["https://app.example.com"],
-                _env_file=None,
-            )
+    @pytest.mark.parametrize(
+        "name", ["ALLOWED_ORIGINS", "DEMO_USER_PASSWORD", "ADMIN_USER_PASSWORD"]
+    )
+    def test_a_value_left_at_its_development_default_is_refused(self, monkeypatch, name):
+        values = {
+            "ENVIRONMENT": "production",
+            "DEBUG": "false",
+            "SECRET_KEY": "x" * 48,
+            "ALLOWED_HOSTS": "api.example.com",
+            "ALLOWED_ORIGINS": "https://app.example.com",
+            "DEMO_USER_PASSWORD": "a-long-demo-password",
+            "ADMIN_USER_PASSWORD": "a-long-admin-password",
+        }
+        for key, value in values.items():
+            monkeypatch.setenv(key, value)
+        assert Settings(_env_file=None).is_production
 
-    def test_wildcard_hosts_are_refused(self):
-        with pytest.raises(ValidationError, match="ALLOWED_HOSTS"):
-            Settings(
-                environment="production",
-                debug=False,
-                secret_key="x" * 48,
-                allowed_hosts=["*"],
-                allowed_origins=["https://app.example.com"],
-                _env_file=None,
-            )
+        monkeypatch.delenv(name)
+        with pytest.raises(ValidationError, match=name):
+            Settings(_env_file=None)
 
-    @pytest.mark.parametrize("raw", ["", "[]"])
-    def test_empty_hosts_are_refused(self, monkeypatch, raw):
-        """An empty list disables host validation just as '*' does."""
-        monkeypatch.setenv("ALLOWED_HOSTS", raw)
-        with pytest.raises(ValidationError, match="ALLOWED_HOSTS"):
-            Settings(
-                environment="production",
-                debug=False,
-                secret_key="x" * 48,
-                allowed_origins=["https://app.example.com"],
-                _env_file=None,
-            )
+    @pytest.mark.parametrize(
+        "name", ["secret_key", "demo_user_password", "admin_user_password"]
+    )
+    def test_a_refused_secret_is_not_printed(self, name):
+        """The error ends up in the start-up log."""
+        with pytest.raises(ValidationError) as refused:
+            Settings(environment="production", _env_file=None, **{name: "hunter2"})
 
-    def test_wildcard_origins_are_refused(self):
-        """'*' with allow_credentials=True is the classic CORS mistake."""
-        with pytest.raises(ValidationError, match="ALLOWED_ORIGINS"):
-            Settings(
-                environment="production",
-                debug=False,
-                secret_key="x" * 48,
-                allowed_hosts=["api.example.com"],
-                allowed_origins=["*"],
-                _env_file=None,
-            )
-
-    def test_debug_mode_is_refused(self):
-        with pytest.raises(ValidationError, match="DEBUG"):
-            Settings(
-                environment="production",
-                debug=True,
-                secret_key="x" * 48,
-                allowed_hosts=["api.example.com"],
-                allowed_origins=["https://app.example.com"],
-                _env_file=None,
-            )
+        assert name.upper() in str(refused.value)
+        assert "hunter2" not in str(refused.value)
 
     def test_a_correct_production_config_starts(self):
-        settings = Settings(
-            environment="production",
-            debug=False,
-            secret_key="x" * 48,
-            allowed_hosts=["api.example.com"],
-            allowed_origins=["https://app.example.com"],
-            _env_file=None,
-        )
+        settings = build_production()
         assert settings.is_production
         assert settings.docs_enabled is False
+
+    def test_development_keeps_the_built_in_passwords(self):
+        assert build().demo_user_password == "demo"
 
     def test_development_tolerates_the_example_secret(self):
         """Local runs must not require ceremony."""

@@ -6,16 +6,20 @@ Getting this into production without the surprises.
 
 ## Pre-flight checklist
 
-Work through this before exposing the service. Items marked **required** will
-prevent startup if missed — that is deliberate.
+Work through this before exposing the service. Set `ENVIRONMENT=production`
+first: the service runs in development mode without it, and none of the checks
+below apply. With it, the items marked **required** stop startup if missed.
 
+- [ ] `ENVIRONMENT=production`
+- [ ] **Required.** `DEBUG=false`
 - [ ] **Required.** `SECRET_KEY` set to ≥32 random characters
       (`python -c "import secrets; print(secrets.token_urlsafe(48))"`)
-- [ ] **Required.** `ENVIRONMENT=production` and `DEBUG=false`
 - [ ] **Required.** `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` set to real domains
       (not `*`)
-- [ ] **Required.** `REQUIRE_AUTHENTICATION=true`
-- [ ] Replace the built-in demo accounts — see [SECURITY.md](SECURITY.md)
+- [ ] **Required.** `REQUIRE_AUTHENTICATION` left at `true`
+- [ ] **Required.** `DEMO_USER_PASSWORD` and `ADMIN_USER_PASSWORD` set, with at
+      least 12 characters each. The two built-in accounts exist in production
+      too. They are not user management: see [SECURITY.md](SECURITY.md)
 - [ ] `WORKERS` unset or `1`; startup refuses anything higher
 - [ ] `REQUIRE_REAL_EMBEDDINGS=true` so a missing model fails loudly rather
       than silently degrading every search to keyword matching
@@ -25,9 +29,7 @@ prevent startup if missed — that is deliberate.
 - [ ] Prometheus scraping `/api/metrics`
 - [ ] A scheduled call to source-retention purging (see below)
 
-With `ENVIRONMENT=production`, the settings validator refuses to start on a
-placeholder key, a short key, disabled auth, wildcard CORS/hosts, an empty host
-list, or debug mode. Read the startup error — it names every problem at once.
+The startup error names every problem at once, and never prints the values.
 
 ---
 
@@ -52,6 +54,16 @@ whether to restart the container.
 Readiness resolves either way. A model that cannot be downloaded at all leaves
 the service keyword-only and **ready** rather than failing readiness forever,
 so a deployment with no model access still passes its health check.
+
+A new container downloads the model weights (about 180 MB) before it is ready.
+To put them in the image instead, so it needs no download and no network:
+
+```bash
+docker build --target production --build-arg BAKE_MODELS=true -t roneira:latest .
+```
+
+The build then needs `huggingface.co`. If you change `EMBEDDING_MODEL` or
+`RERANK_MODEL`, pass the same names as build arguments.
 
 `/api/health` reporting `degraded` is a real signal, not noise. It means the
 service is answering requests while something is wrong — usually a missing
@@ -118,6 +130,8 @@ docker run -d -p 8000:8000 \
   -e DATABASE_URL="postgresql+asyncpg://user:pass@db:5432/roneira" \
   -e ALLOWED_ORIGINS="https://app.example.com" \
   -e ALLOWED_HOSTS="api.example.com" \
+  -e DEMO_USER_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')" \
+  -e ADMIN_USER_PASSWORD="$ADMIN_PASSWORD" \
   -e REQUIRE_REAL_EMBEDDINGS=true \
   -v roneira-uploads:/app/uploads \
   -v roneira-vectors:/app/chroma_db \
@@ -216,21 +230,33 @@ re-indexing means calling `POST /api/documents/{id}/index` per document.
 ### Retention
 
 `SOURCE_RETENTION_DAYS` bounds how long original files are kept, but **nothing
-calls the purge automatically**. Schedule it:
+calls the purge automatically**. Schedule this, from the directory the service
+runs in and with the same environment:
 
 ```bash
 python -c "
 import asyncio
-from backend.api.dependencies import initialize_services
+from backend.core.database import DatabaseManager
+from backend.repositories.document_repository import DocumentRepository
+from backend.services.document_processor import DocumentProcessorService
+from backend.services.retrieval_service import RetrievalService
 
 async def main():
-    container = await initialize_services()
-    removed = await container.document_processor.purge_expired_sources()
-    print(f'removed {removed} expired source files')
+    database = DatabaseManager()
+    await database.initialize()
+    try:
+        processor = DocumentProcessorService(DocumentRepository(database), RetrievalService())
+        removed = await processor.purge_expired_sources()
+        print(f'removed {removed} expired source files')
+    finally:
+        await database.close()
 
 asyncio.run(main())
 "
 ```
+
+It is safe while the service is running: it uses the database and the upload
+directory, and never opens the vector store, which only one process may use.
 
 ---
 
@@ -254,17 +280,25 @@ alembic upgrade head
 
 A schema change is then a visible, ordered action with a log and an exit code,
 rather than something applied by whichever replica happens to boot first. With
-`DB_AUTO_MIGRATE=false`, startup checks that the tables exist and refuses to
-start if they do not — naming the missing ones — instead of failing later
-inside a request.
+`DB_AUTO_MIGRATE=false`, startup refuses a database that is missing tables or is
+not at this version's latest migration, and says which, instead of failing later
+inside a request. A replica still on the old version therefore cannot restart
+once the new migration has run, so finish the rollout, or run `alembic downgrade`
+before rolling back.
 
 ### Upgrading from a release before migrations existed
 
-Nothing to do. The schema used to be created with `Base.metadata.create_all()`,
-which leaves a database with all the tables and no `alembic_version` row.
-Startup detects exactly that and stamps it at the baseline revision rather than
-replaying the baseline against tables that already exist. Your data is
-untouched.
+The schema used to be created with `Base.metadata.create_all()`, which leaves a
+database with all the tables and no `alembic_version` row. Startup detects
+exactly that and stamps it at the baseline revision rather than replaying the
+baseline against tables that already exist. Your data is untouched, and there is
+nothing to do.
+
+With `DB_AUTO_MIGRATE=false`, stamp it yourself, once, before the first upgrade:
+
+```bash
+alembic stamp 0001_baseline
+```
 
 ### Reviewing a migration before it runs
 

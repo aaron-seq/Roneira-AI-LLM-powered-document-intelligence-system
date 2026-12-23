@@ -19,8 +19,9 @@ Before this handles documents you would not publish:
    ```bash
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
-2. Set `ENVIRONMENT=production`. The service will then **refuse to start** with
-   a placeholder key, disabled authentication, or wildcard CORS.
+2. Set `ENVIRONMENT=production`. The service then **refuses to start** with
+   unsafe settings, including the public default passwords of the two built-in
+   accounts. [DEPLOYMENT.md](DEPLOYMENT.md#pre-flight-checklist) lists them all.
 3. Replace `AuthService._build_default_users` with a real user store, or put
    the API behind an identity-aware proxy that authenticates before traffic
    arrives.

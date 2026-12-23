@@ -32,9 +32,7 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: process.env.VITE_API_BASE_URL || 'http://localhost:8000',
           changeOrigin: true,
-        },
-        '/ws': {
-          target: process.env.VITE_WS_BASE_URL || 'ws://localhost:8000',
+          // Document progress is a WebSocket under /api/documents/ws.
           ws: true,
         },
       },
