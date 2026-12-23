@@ -302,16 +302,21 @@ Respond ONLY with valid JSON, no additional text.
                 else None
             )
 
-            # Validate required fields and add defaults
+            # The model may return any type for any field, so a value of the
+            # wrong type counts as missing.
+            def field(name: str, default: Any) -> Any:
+                value = parsed_response.get(name)
+                return value if isinstance(value, type(default)) else default
+
             enhanced_data = {
                 "enhanced_text": original_text,
-                "summary": parsed_response.get("summary", ""),
-                "key_points": parsed_response.get("key_points", []),
-                "document_type": parsed_response.get("document_type", "Unknown"),
-                "entities": parsed_response.get("entities", []),
-                "sentiment": parsed_response.get("sentiment", "neutral"),
-                "urgency": parsed_response.get("urgency", "medium"),
-                "action_items": parsed_response.get("action_items", []),
+                "summary": field("summary", ""),
+                "key_points": field("key_points", []),
+                "document_type": field("document_type", "Unknown"),
+                "entities": field("entities", []),
+                "sentiment": field("sentiment", "neutral"),
+                "urgency": field("urgency", "medium"),
+                "action_items": field("action_items", []),
                 "confidence": confidence,
                 "word_count": len(original_text.split()),
                 "processing_notes": "Enhanced with local LLM analysis",

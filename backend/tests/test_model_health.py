@@ -162,6 +162,21 @@ class TestRepliesThatAreNotAnswers:
         result = await (await _started()).enhance_document_data("Text.", {})
         assert (result["summary"], result["confidence"]) == ("ok", None)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("summary", ['["a", "b"]', '{"text": "a"}', "7", "null"])
+    async def test_a_summary_that_is_not_text_does_not_fail_the_document(
+        self, app, client, ollama, monkeypatch, summary
+    ):
+        """The document gets the summary it would have without a model."""
+        ollama.reply = {"response": '{"summary": %s, "key_points": "a"}' % summary}
+        processor = app.state.container.document_processor
+        monkeypatch.setattr(processor, "llm_service", await _started())
+        result = await processor._enrich(
+            "The lease ends on 4 March 2027.", {}, {"enhance_with_ai": True}
+        )
+        assert result["summary"] == "The lease ends on 4 March 2027."
+        assert result["key_points"] == []
+
 
 class TestAvailabilityFollowsOllama:
     @pytest.mark.asyncio
