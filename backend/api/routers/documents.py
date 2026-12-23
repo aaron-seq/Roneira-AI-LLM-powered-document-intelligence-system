@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -296,12 +297,19 @@ async def export_document(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
 
-    filename = os.path.basename(document.get("filename") or document_id)
+    filename = os.path.basename(document.get("filename") or document_id) + ".md"
+    # A header holds plain text only, so the real name is sent percent-encoded.
+    plain_name = "".join(
+        c if c.isascii() and c.isprintable() and c not in '"\\' else "_" for c in filename
+    )
     return PlainTextResponse(
         render_markdown(document),
         media_type="text/markdown; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}.md"',
+            "Content-Disposition": (
+                f'attachment; filename="{plain_name}"; '
+                f"filename*=utf-8''{quote(filename, safe='')}"
+            ),
         },
     )
 

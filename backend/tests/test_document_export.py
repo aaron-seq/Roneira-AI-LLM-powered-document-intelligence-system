@@ -201,6 +201,48 @@ class TestExportEndpoint:
         assert "attachment" in response.headers["content-disposition"]
         assert response.text.startswith("# export_me.txt")
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "契約書.txt",
+            "Q3 \u2013 report.txt",
+            'a "quoted" name.txt',
+            "two\r\nX-Injected: 1.txt",
+        ],
+    )
+    def test_any_filename_can_be_exported(self, client, app, auth_headers, name):
+        from urllib.parse import unquote
+
+        document_id = _upload(client, auth_headers, "plain.txt", self.BODY)
+
+        async def rename():
+            from sqlalchemy import update
+
+            from backend.core.models import Document
+
+            async with app.state.container.db_manager.get_session() as session:
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == document_id)
+                    .values(filename=name)
+                )
+
+        client.portal.call(rename)
+        response = client.get(
+            f"/api/documents/{document_id}/export", headers=auth_headers
+        )
+
+        assert response.status_code == 200
+        assert "x-injected" not in response.headers
+        plain, encoded = (
+            response.headers["content-disposition"]
+            .removeprefix("attachment; filename=")
+            .split("; filename*=utf-8''")
+        )
+        assert unquote(encoded) == f"{name}.md"
+        assert plain.startswith('"') and plain.endswith('.md"')
+        assert plain.count('"') == 2 and plain.isascii()
+
     def test_another_users_document_cannot_be_exported(
         self, client, admin_headers, auth_headers
     ):
