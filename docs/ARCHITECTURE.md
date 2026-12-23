@@ -372,9 +372,8 @@ Environment names that differ from the field name need an explicit
 `validation_alias`. `JWT_ALGORITHM` and `APP_VERSION` silently did nothing for
 exactly this reason.
 
-Setting `ENVIRONMENT=production` runs a validator that refuses to start with a
-placeholder secret key, a key under 32 characters, `REQUIRE_AUTHENTICATION=false`,
-wildcard CORS or hosts, or `DEBUG=true`.
+Setting `ENVIRONMENT=production` runs a validator that refuses unsafe settings at
+startup. [DEPLOYMENT.md](DEPLOYMENT.md#pre-flight-checklist) lists them.
 
 ---
 

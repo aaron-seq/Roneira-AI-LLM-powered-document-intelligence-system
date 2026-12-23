@@ -66,6 +66,8 @@ async def test_db_echo_never_prints_values_in_production(boot):
         SECRET_KEY="k" * 48,
         ALLOWED_HOSTS="api.example.com",
         ALLOWED_ORIGINS="https://app.example.com",
+        DEMO_USER_PASSWORD="a-long-demo-password",
+        ADMIN_USER_PASSWORD="a-long-admin-password",
     )
 
     assert any("INSERT INTO alembic_version" in line for line in lines)

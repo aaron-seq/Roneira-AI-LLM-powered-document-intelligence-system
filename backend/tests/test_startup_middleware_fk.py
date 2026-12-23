@@ -270,6 +270,8 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
         monkeypatch.setenv("ENVIRONMENT", "production")
         monkeypatch.setenv("ALLOWED_HOSTS", "api.example.com")
         monkeypatch.setenv("ALLOWED_ORIGINS", "https://app.example.com")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "a-long-demo-password")
+        monkeypatch.setenv("ADMIN_USER_PASSWORD", "a-long-admin-password")
         reload_settings()
 
         # What the image and Compose healthchecks send.
@@ -368,6 +370,8 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
 
         monkeypatch.setenv("ALLOWED_HOSTS", "api.example.com")
         monkeypatch.setenv("ALLOWED_ORIGINS", "https://app.example.com")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "a-long-demo-password")
+        monkeypatch.setenv("ADMIN_USER_PASSWORD", "a-long-admin-password")
         monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "1")
         monkeypatch.setenv("RATE_LIMIT_EXPENSIVE_PER_MINUTE", "1")
         reload_settings()

@@ -6,16 +6,20 @@ Getting this into production without the surprises.
 
 ## Pre-flight checklist
 
-Work through this before exposing the service. Items marked **required** will
-prevent startup if missed — that is deliberate.
+Work through this before exposing the service. Set `ENVIRONMENT=production`
+first: the service runs in development mode without it, and none of the checks
+below apply. With it, the items marked **required** stop startup if missed.
 
+- [ ] `ENVIRONMENT=production`
+- [ ] **Required.** `DEBUG=false`
 - [ ] **Required.** `SECRET_KEY` set to ≥32 random characters
       (`python -c "import secrets; print(secrets.token_urlsafe(48))"`)
-- [ ] **Required.** `ENVIRONMENT=production` and `DEBUG=false`
 - [ ] **Required.** `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` set to real domains
       (not `*`)
-- [ ] **Required.** `REQUIRE_AUTHENTICATION=true`
-- [ ] Replace the built-in demo accounts — see [SECURITY.md](SECURITY.md)
+- [ ] **Required.** `REQUIRE_AUTHENTICATION` left at `true`
+- [ ] **Required.** `DEMO_USER_PASSWORD` and `ADMIN_USER_PASSWORD` set, with at
+      least 12 characters each. The two built-in accounts exist in production
+      too. They are not user management: see [SECURITY.md](SECURITY.md)
 - [ ] `WORKERS` unset or `1`; startup refuses anything higher
 - [ ] `REQUIRE_REAL_EMBEDDINGS=true` so a missing model fails loudly rather
       than silently degrading every search to keyword matching
@@ -25,9 +29,7 @@ prevent startup if missed — that is deliberate.
 - [ ] Prometheus scraping `/api/metrics`
 - [ ] A scheduled call to source-retention purging (see below)
 
-With `ENVIRONMENT=production`, the settings validator refuses to start on a
-placeholder key, a short key, disabled auth, wildcard CORS/hosts, an empty host
-list, or debug mode. Read the startup error — it names every problem at once.
+The startup error names every problem at once, and never prints the values.
 
 ---
 
@@ -118,6 +120,8 @@ docker run -d -p 8000:8000 \
   -e DATABASE_URL="postgresql+asyncpg://user:pass@db:5432/roneira" \
   -e ALLOWED_ORIGINS="https://app.example.com" \
   -e ALLOWED_HOSTS="api.example.com" \
+  -e DEMO_USER_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')" \
+  -e ADMIN_USER_PASSWORD="$ADMIN_PASSWORD" \
   -e REQUIRE_REAL_EMBEDDINGS=true \
   -v roneira-uploads:/app/uploads \
   -v roneira-vectors:/app/chroma_db \
