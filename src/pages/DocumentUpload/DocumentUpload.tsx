@@ -26,6 +26,7 @@ import {
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
 import { extractErrorMessage, isUnauthorized, normalizeApiError } from '../../utils/errors';
+import { newId } from '../../utils/newId';
 import {
     buildDropzoneAccept,
     canRetryUpload,
@@ -193,7 +194,7 @@ const DocumentUpload = () => {
     const onDrop = useCallback((acceptedFiles: FileWithPath[]) => {
         setDropRejectionErrors([]);
         const newFiles: FileWithStatus[] = acceptedFiles.map((file) => ({
-            localId: crypto.randomUUID(),
+            localId: newId(),
             file: file as File,
             uploadStatus: 'idle',
             uploadProgress: 0,

@@ -41,6 +41,7 @@ import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { palette } from '../../styles/palette';
 import { extractErrorMessage } from '../../utils/errors';
+import { newId } from '../../utils/newId';
 import {
     buildChatRequestPayload,
     clearChatSession,
@@ -102,7 +103,7 @@ const AIChat = () => {
 
     const [sessionId, setSessionId] = useState<string>(() => {
         const persisted = loadChatSession(getSafeSessionStorage(), userId);
-        return persisted?.sessionId || crypto.randomUUID();
+        return persisted?.sessionId || newId();
     });
     const [messages, setMessages] = useState<ChatMessage[]>(() => {
         const persisted = loadChatSession(getSafeSessionStorage(), userId);
@@ -132,7 +133,7 @@ const AIChat = () => {
             setSessionId(persisted.sessionId);
             setMessages(persisted.messages as ChatMessage[]);
         } else {
-            setSessionId(crypto.randomUUID());
+            setSessionId(newId());
             setMessages([createWelcomeMessage()]);
         }
     }, [userId]);
@@ -258,14 +259,14 @@ const AIChat = () => {
         const promptText = inputValue.trim();
 
         const userMessage: ChatMessage = {
-            id: crypto.randomUUID(),
+            id: newId(),
             role: 'user',
             content: promptText,
             timestamp: new Date(),
         };
 
         const assistantMessage: ChatMessage = {
-            id: crypto.randomUUID(),
+            id: newId(),
             role: 'assistant',
             content: '',
             timestamp: new Date(),
@@ -392,7 +393,7 @@ const AIChat = () => {
         apiClient.delete(`/memory/${sessionId}`).catch(() => undefined);
         clearChatSession(getSafeSessionStorage(), userId);
         setExpandedRefs([]);
-        setSessionId(crypto.randomUUID());
+        setSessionId(newId());
         setMessages([createWelcomeMessage()]);
         toast.success('Conversation cleared');
     };

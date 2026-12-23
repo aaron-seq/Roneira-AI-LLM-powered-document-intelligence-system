@@ -1,10 +1,11 @@
 import axios, { AxiosError } from 'axios';
-import { ApiError, normalizeApiError, UNAUTHORIZED_EVENT } from '../utils/errors.ts';
+import { normalizeApiError, UNAUTHORIZED_EVENT } from '../utils/errors.ts';
+import { newId } from '../utils/newId.ts';
 
 // Environment variable input (same-origin '/api' proxy by default)
 const API_BASE_URL = import.meta.env?.VITE_API_URL || '/api';
 
-export { ApiError, UNAUTHORIZED_EVENT };
+export { UNAUTHORIZED_EVENT };
 
 /**
  * As long as nginx waits. The model alone may take OLLAMA_TIMEOUT (120s), and
@@ -32,9 +33,7 @@ apiClient.interceptors.request.use((config) => {
     // 2. Correlation ID for Telemetry
     // WHY: Propagating a request ID allows us to trace a specific user action
     // from the frontend button click all the way to the backend database query.
-    // crypto.randomUUID is native in every browser this app supports, so the
-    // `uuid` package earned nothing but an install and a CVE.
-    const requestId = crypto.randomUUID();
+    const requestId = newId();
     config.headers['X-Request-ID'] = requestId;
     config.headers['X-Correlation-ID'] = requestId;
 
