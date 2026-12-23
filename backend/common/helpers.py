@@ -300,7 +300,12 @@ async def _extract_from_image(file_path: str) -> Tuple[str, Dict[str, Any]]:
         )
 
     text = await ocr_image_file(file_path)
-    if not text or not text.strip():
+    if text is None:
+        raise TextExtractionError(
+            "OCR could not read this image. The file may be damaged, or the text "
+            "took too long to read."
+        )
+    if not text.strip():
         raise TextExtractionError(
             "OCR ran on this image but found no readable text. It may be a "
             "photo without writing, or too low-resolution to read."

@@ -9,6 +9,7 @@ document content. A failure must fail.
 
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -700,6 +701,80 @@ class TestPagesThatWereNotRead:
         path = self._pdf(monkeypatch, tmp_path, {1: self.BODY}, [])
         _text, metadata = await extract_text_from_file(path)
         assert "ocr_skipped_pages" not in metadata
+
+    @pytest.mark.asyncio
+    async def test_an_image_ocr_fails_on_is_not_called_empty(self, tmp_path, monkeypatch):
+        image_module = pytest.importorskip("PIL.Image")
+        import backend.common.helpers as helpers_mod
+        import backend.common.ocr as ocr_mod
+
+        path = tmp_path / "scan.png"
+        image_module.new("L", (50, 50), 255).save(path)
+        monkeypatch.setattr(helpers_mod, "ocr_availability", lambda: (True, "tesseract"))
+        monkeypatch.setattr(ocr_mod, "ocr_is_available", lambda: True)
+
+        def time_out(_image):
+            raise RuntimeError("Tesseract process timeout")
+
+        monkeypatch.setattr(ocr_mod, "_image_to_text", time_out)
+        with pytest.raises(TextExtractionError, match="could not read this image"):
+            await extract_text_from_file(str(path))
+
+        monkeypatch.setattr(ocr_mod, "_image_to_text", lambda _image: "")
+        with pytest.raises(TextExtractionError, match="found no readable text"):
+            await extract_text_from_file(str(path))
+
+    @staticmethod
+    def _blank_pdf(tmp_path, sides):
+        """A PDF with one empty square page per entry of ``sides``, in points."""
+        pdfium = pytest.importorskip("pypdfium2")
+        document = pdfium.PdfDocument.new()
+        for side in sides:
+            document.new_page(side, side)
+        path = tmp_path / "pages.pdf"
+        document.save(str(path))
+        return str(path)
+
+    @pytest.mark.asyncio
+    async def test_a_page_is_rendered_within_the_pixel_limit_or_not_at_all(
+        self, tmp_path, monkeypatch
+    ):
+        import backend.common.ocr as ocr_mod
+
+        monkeypatch.setattr(ocr_mod, "ocr_is_available", lambda: True)
+        monkeypatch.setattr(ocr_mod, "MAX_IMAGE_PIXELS", 1_000_000)
+        rendered = []
+
+        def read(image):
+            rendered.append(image.size)
+            return "text"
+
+        monkeypatch.setattr(ocr_mod, "_image_to_text", read)
+        # At 300 DPI: within the limit, over it, and too large for 100 DPI.
+        path = self._blank_pdf(tmp_path, [144, 432, 1440])
+        assert set(await ocr_mod.ocr_pdf_pages(path, [1, 2, 3])) == {1, 2}
+
+        assert rendered[0] == (600, 600), "a normal page keeps its full quality"
+        assert rendered[1][0] * rendered[1][1] <= 1_010_000
+        assert len(rendered) == 2
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="runs a script by its first line")
+    @pytest.mark.asyncio
+    async def test_a_page_that_takes_too_long_is_given_up(self, tmp_path, monkeypatch):
+        pytesseract = pytest.importorskip("pytesseract")
+        import backend.common.ocr as ocr_mod
+
+        slow = tmp_path / "tesseract"
+        slow.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
+        slow.chmod(0o755)
+
+        monkeypatch.setattr(ocr_mod, "ocr_is_available", lambda: True)
+        monkeypatch.setattr(ocr_mod, "OCR_TIMEOUT_SECONDS", 1, raising=False)
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", str(slow))
+        path = self._blank_pdf(tmp_path, [100])
+        started = time.monotonic()
+        assert await ocr_mod.ocr_pdf_pages(path, [1]) == {}
+        assert time.monotonic() - started < 20
 
     @pytest.mark.asyncio
     async def test_ocr_tells_a_blank_page_from_one_that_failed(

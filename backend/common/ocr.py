@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 import os
 from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
@@ -60,6 +61,13 @@ MIN_CHARS_FOR_TEXT_LAYER = 24
 
 #: Rendering scale. Tesseract wants roughly 300 DPI; PDF user space is 72 DPI.
 _RENDER_SCALE = 300 / 72
+
+#: A page too large to render at 100 DPI is reported as unread: at less than
+#: that, normal print is too small to read.
+_MIN_RENDER_SCALE = 100 / 72
+
+#: Longest time tesseract may take for one page or image.
+OCR_TIMEOUT_SECONDS = 120
 
 #: Cap on pages rasterised for one document. Rendering and OCR are the most
 #: expensive things this service does, and an unbounded loop over a 900-page
@@ -116,7 +124,16 @@ def ocr_is_available() -> bool:
 
 def _image_to_text(image) -> str:
     """Run tesseract over one PIL image."""
-    return pytesseract.image_to_string(image) or ""
+    return pytesseract.image_to_string(image, timeout=OCR_TIMEOUT_SECONDS) or ""
+
+
+def _render_scale(width: float, height: float) -> float:
+    """Return the best scale that keeps a page within ``MAX_IMAGE_PIXELS``."""
+    pixels = max(width * _RENDER_SCALE, 1) * max(height * _RENDER_SCALE, 1)
+    scale = _RENDER_SCALE * min(1.0, math.sqrt(MAX_IMAGE_PIXELS / pixels))
+    if scale < _MIN_RENDER_SCALE:
+        raise ValueError(f"the page is too large ({width:.0f} x {height:.0f} points)")
+    return scale
 
 
 def _ocr_image_bytes_sync(data: bytes) -> str:
@@ -141,7 +158,9 @@ def _ocr_pdf_pages_sync(file_path: str, page_numbers: List[int]) -> Dict[int, st
                 continue
             page = pdf[page_number - 1]
             try:
-                bitmap = page.render(scale=_RENDER_SCALE, grayscale=True)
+                bitmap = page.render(
+                    scale=_render_scale(*page.get_size()), grayscale=True
+                )
                 image = bitmap.to_pil()
                 try:
                     text = _image_to_text(image)
@@ -173,7 +192,7 @@ async def ocr_pdf_pages(file_path: str, page_numbers: List[int]) -> Dict[int, st
 
 
 async def ocr_image_file(file_path: str) -> Optional[str]:
-    """OCR a standalone image upload. ``None`` when OCR is unavailable."""
+    """OCR a standalone image upload. ``None`` when OCR is unavailable or failed."""
     if not ocr_is_available():
         return None
 
