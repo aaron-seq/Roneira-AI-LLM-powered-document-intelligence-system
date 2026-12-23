@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import { AxiosError } from 'axios';
 import { apiClient, UNAUTHORIZED_EVENT } from '../../src/api/client.ts';
+import { deleteDocument, uploadDocument } from '../../src/api/documents.ts';
 
 let token;
 let expiredEvents;
@@ -89,4 +90,33 @@ test('#86 the server detail survives when the error body arrives as a Blob', asy
         statusCode: 502,
         message: 'Server error occurred. Please try again.',
     });
+});
+
+test('an upload has no time limit, which would end a slow but working transfer', async () => {
+    let sent;
+    apiClient.defaults.adapter = async (config) => {
+        sent = config;
+        config.onUploadProgress({ loaded: 1, total: 3 });
+        config.onUploadProgress({ loaded: 5 });
+        return { status: 202, data: { document_id: 'd1' }, headers: {}, config, statusText: '' };
+    };
+    const progress = [];
+    const file = new File(['text'], 'scan.pdf');
+    assert.equal(await uploadDocument(file, (percent) => progress.push(percent)), 'd1');
+    assert.equal(sent.timeout, 0);
+    assert.equal(sent.data.get('file').name, 'scan.pdf');
+    assert.deepEqual(progress, [33], 'an unknown total gives no percentage');
+
+    respondWith(200, {});
+    const { config } = await apiClient.get('/documents');
+    assert.ok(config.timeout > 0, 'other requests keep their limit');
+});
+
+test('#85 deleting a document that is already gone succeeds, other failures do not', async () => {
+    respondWith(200, { deleted: true });
+    assert.deepEqual(await deleteDocument('d1'), { alreadyGone: false });
+    respondWith(404, { detail: 'Document not found' });
+    assert.deepEqual(await deleteDocument('d1'), { alreadyGone: true });
+    respondWith(503, { detail: 'Database unavailable' });
+    await assert.rejects(deleteDocument('d1'), { statusCode: 503 });
 });

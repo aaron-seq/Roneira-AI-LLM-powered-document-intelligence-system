@@ -18,7 +18,7 @@ export const apiClient = axios.create({
     headers: {
         'Content-Type': 'application/json',
     },
-    // Room for large multi-page uploads.
+    // Chat waits longer and uploads have no limit: see CHAT_TIMEOUT_MS, uploadDocument.
     timeout: 120000,
 });
 
@@ -30,9 +30,7 @@ apiClient.interceptors.request.use((config) => {
         config.headers.Authorization = `Bearer ${token}`;
     }
 
-    // 2. Correlation ID for Telemetry
-    // WHY: Propagating a request ID allows us to trace a specific user action
-    // from the frontend button click all the way to the backend database query.
+    // 2. Correlation ID, which the server writes in its log lines for this request.
     const requestId = newId();
     config.headers['X-Request-ID'] = requestId;
     config.headers['X-Correlation-ID'] = requestId;

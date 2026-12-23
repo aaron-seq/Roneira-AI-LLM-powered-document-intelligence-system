@@ -51,8 +51,12 @@ export function formatAllowedExtensionsLabel(extensions: string[]): string {
     return extensions.map((ext) => ext.replace(/^\./, '').toUpperCase()).join(', ');
 }
 
-export function canRetryUpload(item: { uploadStatus: string }): boolean {
-    return item.uploadStatus === 'error';
+/** The upload failed, or it arrived and the server could not process it. */
+export function canRetryUpload(item: { uploadStatus: string }, processingStatus?: string): boolean {
+    return (
+        item.uploadStatus === 'error' ||
+        (item.uploadStatus === 'uploaded' && processingStatus === 'failed')
+    );
 }
 
 export function countPendingUploads(items: Array<{ uploadStatus: string }>): number {

@@ -49,6 +49,16 @@ test('retry helpers allow retrying error items and count idle + error as uploada
     );
 });
 
+test('a file that was uploaded but not processed can be retried, not one still in work', () => {
+    const uploaded = { uploadStatus: 'uploaded' };
+    assert.equal(canRetryUpload(uploaded, 'failed'), true);
+    for (const status of ['queued', 'processing', 'completed', undefined]) {
+        assert.equal(canRetryUpload(uploaded, status), false);
+    }
+    // Sending it again makes a second document, so the button for all files leaves it out.
+    assert.equal(countPendingUploads([uploaded]), 0);
+});
+
 test('runBoundedUploadQueue caps concurrency at maxConcurrent=2 for 25 files', async () => {
     const items = Array.from({ length: 25 }, (_, idx) => idx);
     let active = 0;

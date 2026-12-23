@@ -78,8 +78,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         let cancelled = false;
         setIsLoading(true);
         apiClient
-            // The client's 120s default is for model calls; nobody should watch
-            // a spinner that long to learn the server is unreachable.
+            // Far below the client's default: nobody should watch a spinner for
+            // two minutes to learn the server is unreachable.
             .get<User>('/auth/me', { timeout: 15000 })
             .then((response) => {
                 if (!cancelled) setUser(response.data);

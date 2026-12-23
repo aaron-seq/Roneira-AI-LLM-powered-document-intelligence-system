@@ -188,6 +188,10 @@ export function isUnauthorized(error: unknown): boolean {
     return normalizeApiError(error).statusCode === 401;
 }
 
+export function isNotFound(error: unknown): boolean {
+    return normalizeApiError(error).statusCode === 404;
+}
+
 export function signInErrorMessage(error: unknown): string {
     // Deliberately generic for a 401: the API does not reveal whether it was the
     // username or the password that was wrong, and neither should we.
