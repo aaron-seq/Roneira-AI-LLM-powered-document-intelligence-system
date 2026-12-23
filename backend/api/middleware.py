@@ -85,29 +85,28 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
         started = time.perf_counter()
         try:
             response = await call_next(request)
+
+            duration_ms = (time.perf_counter() - started) * 1000
+            response.headers[CORRELATION_HEADER] = correlation_id
+            response.headers["X-Response-Time-ms"] = f"{duration_ms:.1f}"
+
+            logger.info(
+                "%s %s -> %s (%.1fms)",
+                request.method,
+                request.url.path,
+                response.status_code,
+                duration_ms,
+                extra={
+                    "http_method": request.method,
+                    "http_path": request.url.path,
+                    "http_status": response.status_code,
+                    "duration_ms": round(duration_ms, 2),
+                },
+            )
+            return response
         finally:
             correlation_id_var.reset(correlation_token)
             request_path_var.reset(path_token)
-
-        duration_ms = (time.perf_counter() - started) * 1000
-        response.headers[CORRELATION_HEADER] = correlation_id
-        response.headers["X-Response-Time-ms"] = f"{duration_ms:.1f}"
-
-        logger.info(
-            "%s %s -> %s (%.1fms)",
-            request.method,
-            request.url.path,
-            response.status_code,
-            duration_ms,
-            extra={
-                "correlation_id": correlation_id,
-                "http_method": request.method,
-                "http_path": request.url.path,
-                "http_status": response.status_code,
-                "duration_ms": round(duration_ms, 2),
-            },
-        )
-        return response
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):

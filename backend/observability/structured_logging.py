@@ -54,6 +54,28 @@ class LogContext:
         return result
 
 
+#: What ``logging`` itself puts on a record. Anything else came from ``extra``.
+_STANDARD_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {
+    "message",
+    "asctime",
+    "extra_fields",
+}
+
+
+def _record_correlation_id(record: logging.LogRecord) -> str:
+    """Prefer the ID on the record: its line may be written after the request."""
+    return getattr(record, "correlation_id", "") or correlation_id_var.get()
+
+
+class TextFormatter(logging.Formatter):
+    """Plain-text formatter that ends each request's lines with its correlation ID."""
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        line = super().formatMessage(record)
+        correlation_id = _record_correlation_id(record)
+        return f"{line} [{correlation_id}]" if correlation_id else line
+
+
 class StructuredFormatter(logging.Formatter):
     """JSON formatter for structured logging.
 
@@ -96,8 +118,7 @@ class StructuredFormatter(logging.Formatter):
             "service": self.service_name,
         }
 
-        # Add correlation ID from context
-        correlation_id = correlation_id_var.get()
+        correlation_id = _record_correlation_id(record)
         if correlation_id:
             log_entry["correlation_id"] = correlation_id
 
@@ -127,9 +148,17 @@ class StructuredFormatter(logging.Formatter):
                 "traceback": self.formatException(record.exc_info),
             }
 
-        # Add any extra fields from the record
-        if hasattr(record, "extra_fields"):
-            log_entry["extra"] = record.extra_fields
+        extra = dict(getattr(record, "extra_fields", {}))
+        # Only the application's own fields. A library may attach a request, and
+        # with it a header or a URL that holds a credential.
+        if record.name.split(".")[0] == "backend":
+            extra.update(
+                (key, value)
+                for key, value in vars(record).items()
+                if key not in _STANDARD_RECORD_FIELDS and key != "correlation_id"
+            )
+        if extra:
+            log_entry["extra"] = extra
 
         return json.dumps(log_entry, default=str)
 
