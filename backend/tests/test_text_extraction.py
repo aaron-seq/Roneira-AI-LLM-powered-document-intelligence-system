@@ -1,10 +1,7 @@
 """Text extraction, and what happens when it fails.
 
-Extraction errors used to be *returned as the document's text*: a corrupt or
-unsupported file was recorded as `completed` with the body
-"Error extracting text: ...". That string was then chunked, embedded, indexed,
-and would surface as a search hit and be cited in an answer as though it were
-document content. A failure must fail.
+An error returned as the document's text would be indexed, found by a search and
+cited in an answer as though it were content. A failure must fail.
 """
 
 from __future__ import annotations
@@ -159,12 +156,7 @@ class TestInlineMarkupIsStripped:
 
 
 class TestOCR:
-    """Scanned documents must become searchable, and say that they were OCR'd.
-
-    Before this, an image-only PDF produced no text and was rejected, and an
-    image upload was refused outright — the largest gap between what the
-    README promised and what the pipeline did.
-    """
+    """Scanned documents must become searchable, and say that they were OCR'd."""
 
     def test_availability_is_reported_with_a_reason(self):
         """Degraded modes are explicit here, as with embeddings and the LLM."""
@@ -252,7 +244,7 @@ class TestExtractionFailsLoudly:
 
     @pytest.mark.asyncio
     async def test_an_unreadable_image_is_rejected_rather_than_faked(self, tmp_path):
-        """The old code returned a placeholder string and indexed it.
+        """A placeholder must never be indexed as the text of the document.
 
         This file is not a decodable image, so it fails whether or not OCR is
         installed — but it must fail with a reason, never as empty content.
@@ -284,7 +276,7 @@ class TestExtractionFailsLoudly:
 
     @pytest.mark.asyncio
     async def test_failure_messages_never_masquerade_as_content(self, tmp_path):
-        """The regression itself: no error text may be returned as document text."""
+        """No error text may be returned as document text."""
         path = tmp_path / "archive.zip"
         path.write_bytes(b"PK\x03\x04")
 

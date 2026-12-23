@@ -113,12 +113,7 @@ async def semantic_search(
     chat_service: ChatService = Depends(get_chat_service),
     repository: DocumentRepository = Depends(get_document_repository),
 ) -> SearchResponse:
-    """Search indexed chunks and return them with their citation metadata.
-
-    ``document_id`` and ``min_score`` from the request are applied here; they
-    were previously accepted by the schema and then ignored, so a
-    document-scoped search silently searched everything.
-    """
+    """Search indexed chunks and return them with their citation metadata."""
     allowed_ids = await repository.owned_document_ids(user.user_id)
 
     try:

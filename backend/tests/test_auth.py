@@ -1,7 +1,6 @@
 """Authentication and authorization.
 
-These tests exist because every one of these endpoints was previously
-reachable with no credentials at all.
+Every endpoint that touches documents must refuse a caller without credentials.
 """
 
 from __future__ import annotations

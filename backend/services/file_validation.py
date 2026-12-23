@@ -1,10 +1,7 @@
 """Upload validation.
 
-The previous upload path trusted the filename extension, then read the whole
-file into memory *before* checking its size. That accepts a renamed executable
-as a "PDF" and lets an unauthenticated caller allocate arbitrary memory.
-
-This module validates in the order that actually protects the server:
+The order protects the server from a renamed executable and from a file larger
+than memory:
 
 1. Extension is on the allow-list (cheap reject).
 2. Bytes are streamed to disk with a hard cap, aborting mid-transfer.

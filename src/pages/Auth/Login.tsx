@@ -17,12 +17,6 @@ interface LocationState {
     from?: { pathname: string };
 }
 
-/**
- * Sign-in page.
- *
- * The previous version rendered a form that submitted nowhere and asked for
- * an email address the API has never accepted — the credential is a username.
- */
 const Login = () => {
     const { login, error, isAuthenticated, isLoading: isRestoringSession } = useAuth();
     const navigate = useNavigate();

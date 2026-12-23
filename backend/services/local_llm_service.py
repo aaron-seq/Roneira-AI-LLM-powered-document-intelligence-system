@@ -368,10 +368,8 @@ Respond ONLY with valid JSON, no additional text.
 
         Raises:
             LLMUnavailableError: the model is not reachable, generation failed,
-                or the reply was empty. Signalled rather than returned so the
-                caller can tell a failure from an answer; previously both were
-                plain strings, so an apology was cited as a grounded,
-                document-backed answer.
+                or the reply was empty. Raised, so that a failure is never
+                shown and cited as an answer.
         """
         if not self.is_initialized and not await self.check_recovery():
             raise LLMUnavailableError(

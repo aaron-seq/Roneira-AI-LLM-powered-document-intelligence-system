@@ -4,13 +4,7 @@ import { Alert, AlertTitle, Box, Button, CircularProgress, Container } from '@mu
 
 import { useAuth } from '@/contexts/AuthContext';
 
-/**
- * Gate a route behind a valid session.
- *
- * Previously this hard-coded `isAuthenticated = true`, so protected pages
- * rendered for signed-out visitors and then filled with failed requests once
- * the API began enforcing authentication.
- */
+/** Gate a route behind a valid session. */
 const ProtectedRoute = ({ children }: { children: ReactNode }) => {
     const { isAuthenticated, isLoading, sessionError, retrySession, logout } = useAuth();
     const location = useLocation();
