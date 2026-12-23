@@ -216,21 +216,33 @@ re-indexing means calling `POST /api/documents/{id}/index` per document.
 ### Retention
 
 `SOURCE_RETENTION_DAYS` bounds how long original files are kept, but **nothing
-calls the purge automatically**. Schedule it:
+calls the purge automatically**. Schedule this, from the directory the service
+runs in and with the same environment:
 
 ```bash
 python -c "
 import asyncio
-from backend.api.dependencies import initialize_services
+from backend.core.database import DatabaseManager
+from backend.repositories.document_repository import DocumentRepository
+from backend.services.document_processor import DocumentProcessorService
+from backend.services.retrieval_service import RetrievalService
 
 async def main():
-    container = await initialize_services()
-    removed = await container.document_processor.purge_expired_sources()
-    print(f'removed {removed} expired source files')
+    database = DatabaseManager()
+    await database.initialize()
+    try:
+        processor = DocumentProcessorService(DocumentRepository(database), RetrievalService())
+        removed = await processor.purge_expired_sources()
+        print(f'removed {removed} expired source files')
+    finally:
+        await database.close()
 
 asyncio.run(main())
 "
 ```
+
+It is safe while the service is running: it uses the database and the upload
+directory, and never opens the vector store, which only one process may use.
 
 ---
 
@@ -254,17 +266,25 @@ alembic upgrade head
 
 A schema change is then a visible, ordered action with a log and an exit code,
 rather than something applied by whichever replica happens to boot first. With
-`DB_AUTO_MIGRATE=false`, startup checks that the tables exist and refuses to
-start if they do not — naming the missing ones — instead of failing later
-inside a request.
+`DB_AUTO_MIGRATE=false`, startup refuses a database that is missing tables or is
+not at this version's latest migration, and says which, instead of failing later
+inside a request. A replica still on the old version therefore cannot restart
+once the new migration has run, so finish the rollout, or run `alembic downgrade`
+before rolling back.
 
 ### Upgrading from a release before migrations existed
 
-Nothing to do. The schema used to be created with `Base.metadata.create_all()`,
-which leaves a database with all the tables and no `alembic_version` row.
-Startup detects exactly that and stamps it at the baseline revision rather than
-replaying the baseline against tables that already exist. Your data is
-untouched.
+The schema used to be created with `Base.metadata.create_all()`, which leaves a
+database with all the tables and no `alembic_version` row. Startup detects
+exactly that and stamps it at the baseline revision rather than replaying the
+baseline against tables that already exist. Your data is untouched, and there is
+nothing to do.
+
+With `DB_AUTO_MIGRATE=false`, stamp it yourself, once, before the first upgrade:
+
+```bash
+alembic stamp 0001_baseline
+```
 
 ### Reviewing a migration before it runs
 
