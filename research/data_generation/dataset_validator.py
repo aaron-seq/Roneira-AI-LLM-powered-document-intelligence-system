@@ -300,53 +300,38 @@ class DatasetValidator:
         """
         report = LeakageReport()
 
-        # Collect hashes for each split
-        train_questions = {self._hash_text(p.question): p.id for p in dataset.train}
-        train_contexts = {self._hash_text(p.context): p.id for p in dataset.train}
+        # A validation or test sample must not repeat one of an earlier split.
+        # Test is also checked against validation: a model tuned on validation
+        # has already seen what they share.
+        for name, others in (
+            ("validation", ("train",)),
+            ("test", ("train", "validation")),
+        ):
+            for other in others:
+                other_pairs = dataset.get_split(other)
+                questions = {self._hash_text(p.question): p.id for p in other_pairs}
+                contexts = {self._hash_text(p.context): p.id for p in other_pairs}
 
-        # Check validation split
-        for pair in dataset.validation:
-            q_hash = self._hash_text(pair.question)
-            c_hash = self._hash_text(pair.context)
+                for pair in dataset.get_split(name):
+                    q_hash = self._hash_text(pair.question)
+                    c_hash = self._hash_text(pair.context)
 
-            if q_hash in train_questions:
-                report.duplicate_questions.append(
-                    {
-                        "validation_id": pair.id,
-                        "train_id": train_questions[q_hash],
-                        "question": pair.question[:100],
-                    }
-                )
+                    if q_hash in questions:
+                        report.duplicate_questions.append(
+                            {
+                                f"{name}_id": pair.id,
+                                f"{other}_id": questions[q_hash],
+                                "question": pair.question[:100],
+                            }
+                        )
 
-            if c_hash in train_contexts:
-                report.duplicate_contexts.append(
-                    {
-                        "validation_id": pair.id,
-                        "train_id": train_contexts[c_hash],
-                    }
-                )
-
-        # Check test split
-        for pair in dataset.test:
-            q_hash = self._hash_text(pair.question)
-            c_hash = self._hash_text(pair.context)
-
-            if q_hash in train_questions:
-                report.duplicate_questions.append(
-                    {
-                        "test_id": pair.id,
-                        "train_id": train_questions[q_hash],
-                        "question": pair.question[:100],
-                    }
-                )
-
-            if c_hash in train_contexts:
-                report.duplicate_contexts.append(
-                    {
-                        "test_id": pair.id,
-                        "train_id": train_contexts[c_hash],
-                    }
-                )
+                    if c_hash in contexts:
+                        report.duplicate_contexts.append(
+                            {
+                                f"{name}_id": pair.id,
+                                f"{other}_id": contexts[c_hash],
+                            }
+                        )
 
         # Calculate leakage score
         total_val_test = len(dataset.validation) + len(dataset.test)
