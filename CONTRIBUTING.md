@@ -11,13 +11,16 @@ virtual environments, and build output outside version control.
 ```bash
 pytest
 pytest tests/ --no-cov
-ruff check backend/ research/ migrations/
-ruff format --check backend/ research/ migrations/
+ruff check backend/ research/ migrations/ tests/ scripts/
+ruff format --check backend/ research/ migrations/ tests/ scripts/
 mypy backend/core backend/api backend/repositories --ignore-missing-imports --no-strict-optional --follow-imports=silent
 alembic upgrade head
 alembic check
 npm test && npm run type-check && npm run lint && npm run build
 ```
+
+On Linux and macOS, `make check` runs all of these and uses a temporary database
+for the migration check; `make help` lists the other shortcuts.
 
 Run migration commands against a disposable `DATABASE_URL`, never a shared
 database. CI uses Python 3.11/3.12/3.13 for lint/types, exercises backend and
@@ -97,10 +100,13 @@ extraction, PII flags, summaries, and OCR are already active; see
 
 ## Reporting things
 
-For bugs, include steps, expected/actual behavior, revision, safe logs, and the
-`X-Correlation-ID` if available. For security concerns, follow
+Use the issue forms for bugs and feature requests. They ask for steps,
+expected/actual behavior, revision, safe logs, and the `X-Correlation-ID` if
+available. For security concerns, follow
 [SECURITY.md](docs/SECURITY.md#reporting-a-vulnerability); do not publish
 vulnerability details in public issues.
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Reviews
 

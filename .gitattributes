@@ -1,0 +1,2 @@
+# Make and the dev container read this file on Linux, where a CRLF checkout breaks it.
+Makefile text eol=lf
