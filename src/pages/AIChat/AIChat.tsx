@@ -54,6 +54,7 @@ import {
     prepareRegenerate,
     saveChatSession,
 } from './chatHelpers';
+import { searchIndexNotice } from '../Dashboard/indicators';
 
 interface DocumentReference {
     document_id: string;
@@ -78,7 +79,7 @@ interface ChatMessage {
     forgotten?: boolean;
 }
 
-interface LlmHealthComponent {
+interface HealthComponent {
     status?: string;
     detail?: string;
 }
@@ -122,7 +123,7 @@ const AIChat = () => {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [ragEnabled, setRagEnabled] = useState(true);
     const [activeModel, setActiveModel] = useState<string | null>(null);
-    const [llmHealth, setLlmHealth] = useState<LlmHealthComponent | null>(null);
+    const [components, setComponents] = useState<Record<string, HealthComponent>>({});
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const questionRef = useRef<HTMLTextAreaElement>(null);
@@ -193,21 +194,21 @@ const AIChat = () => {
         }
     }, []);
 
-    const fetchLlmHealth = useCallback(async () => {
+    const fetchHealth = useCallback(async () => {
         try {
-            const response = await apiClient.get<{ components?: { llm?: LlmHealthComponent } }>(
-                '/health',
-            );
-            setLlmHealth(response.data?.components?.llm ?? null);
+            const response = await apiClient.get<{
+                components?: Record<string, HealthComponent>;
+            }>('/health');
+            setComponents(response.data?.components ?? {});
         } catch {
-            setLlmHealth(null);
+            setComponents({});
         }
     }, []);
 
     useEffect(() => {
         fetchDocuments();
-        fetchLlmHealth();
-    }, [fetchDocuments, fetchLlmHealth]);
+        fetchHealth();
+    }, [fetchDocuments, fetchHealth]);
 
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -418,7 +419,8 @@ const AIChat = () => {
         toast('Upload documents here to chat with them.');
     };
 
-    const modelDisplay = deriveModelDisplay(activeModel, llmHealth);
+    const modelDisplay = deriveModelDisplay(activeModel, components.llm);
+    const indexNotice = searchIndexNotice(components);
 
     return (
         <Box
@@ -507,6 +509,12 @@ const AIChat = () => {
                     <Alert severity="warning" sx={{ mt: 1.5, py: 0.25 }}>
                         {modelDisplay.detail ||
                             'The language model service is currently degraded or unavailable.'}
+                    </Alert>
+                )}
+
+                {indexNotice && (
+                    <Alert severity="warning" sx={{ mt: 1.5, py: 0.25 }}>
+                        {indexNotice}
                     </Alert>
                 )}
 
