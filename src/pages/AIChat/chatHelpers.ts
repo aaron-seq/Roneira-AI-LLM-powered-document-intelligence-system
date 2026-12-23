@@ -18,6 +18,8 @@ export interface ChatMessageLike {
     references?: unknown[];
     grounded?: boolean;
     embeddingsAreReal?: boolean;
+    /** The model stopped at its length limit. */
+    truncated?: boolean;
     error?: string;
     /** An answer the server held once but no longer does, e.g. after a restart. */
     forgotten?: boolean;
@@ -55,6 +57,23 @@ export function buildChatRequestPayload(opts: {
         payload.truncate_history_to = opts.truncateHistoryTo;
     }
     return payload;
+}
+
+export const CUT_OFF_NOTE = 'This answer was cut off at the length limit.';
+
+/** What a page shows of a `/chat` response. An older server leaves fields out. */
+export function answerFields(reply: {
+    message: string;
+    grounded?: boolean;
+    embeddings_are_real?: boolean;
+    answer_truncated?: boolean;
+}) {
+    return {
+        content: reply.message,
+        grounded: reply.grounded,
+        embeddingsAreReal: reply.embeddings_are_real,
+        truncated: reply.answer_truncated === true,
+    };
 }
 
 function isStoredAnswer(messages: ChatMessageLike[], index: number): boolean {
@@ -136,6 +155,7 @@ export function prepareRegenerate<T extends ChatMessageLike>(
                   references: undefined,
                   grounded: undefined,
                   embeddingsAreReal: undefined,
+                  truncated: undefined,
                   error: undefined,
                   forgotten: undefined,
               }

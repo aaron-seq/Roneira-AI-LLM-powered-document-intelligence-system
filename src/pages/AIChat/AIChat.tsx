@@ -43,9 +43,11 @@ import { palette } from '../../styles/palette';
 import { extractErrorMessage } from '../../utils/errors';
 import { newId } from '../../utils/newId';
 import {
+    answerFields,
     buildChatRequestPayload,
     clearChatSession,
     countStoredMessages,
+    CUT_OFF_NOTE,
     deriveModelDisplay,
     findForgottenAnswerIds,
     loadChatSession,
@@ -71,6 +73,7 @@ interface ChatMessage {
     isLoading?: boolean;
     grounded?: boolean;
     embeddingsAreReal?: boolean;
+    truncated?: boolean;
     error?: string;
     forgotten?: boolean;
 }
@@ -122,6 +125,7 @@ const AIChat = () => {
     const [llmHealth, setLlmHealth] = useState<LlmHealthComponent | null>(null);
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
+    const questionRef = useRef<HTMLTextAreaElement>(null);
     const hydratedUserRef = useRef<string | undefined>(userId);
 
     // Re-hydrate if user identity resolves after mount (e.g. /auth/me check completes).
@@ -288,11 +292,9 @@ const AIChat = () => {
                     msg.id === assistantMessage.id
                         ? {
                               ...msg,
-                              content: data.message,
+                              ...answerFields(data),
                               isLoading: false,
                               references: data.sources,
-                              grounded: data.grounded,
-                              embeddingsAreReal: data.embeddings_are_real,
                               error: undefined,
                           }
                         : msg,
@@ -345,6 +347,8 @@ const AIChat = () => {
         }
 
         setIsLoading(true);
+        // The button goes away while the answer is written, and keyboard focus with it.
+        questionRef.current?.focus();
         const current = await markForgotten(messages, sessionId);
         const prepared = prepareRegenerate(current, messageId);
         if (!prepared) {
@@ -364,11 +368,9 @@ const AIChat = () => {
                     msg.id === messageId
                         ? {
                               ...msg,
-                              content: data.message,
+                              ...answerFields(data),
                               isLoading: false,
                               references: data.sources,
-                              grounded: data.grounded,
-                              embeddingsAreReal: data.embeddings_are_real,
                               error: undefined,
                           }
                         : msg,
@@ -576,6 +578,19 @@ const AIChat = () => {
                                         >
                                             {message.content}
                                         </Typography>
+
+                                        {message.truncated && (
+                                            <Typography
+                                                variant="caption"
+                                                sx={{
+                                                    display: 'block',
+                                                    mt: 1,
+                                                    color: 'text.secondary',
+                                                }}
+                                            >
+                                                {CUT_OFF_NOTE}
+                                            </Typography>
+                                        )}
 
                                         {message.role === 'assistant' &&
                                             !message.error &&
@@ -926,6 +941,7 @@ const AIChat = () => {
                 >
                     <TextField
                         fullWidth
+                        inputRef={questionRef}
                         placeholder="Ask about your documents..."
                         value={inputValue}
                         onChange={(e) => setInputValue(e.target.value)}
