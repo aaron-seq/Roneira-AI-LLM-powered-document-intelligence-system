@@ -1,0 +1,53 @@
+name: Community
+
+# pull_request_target, so that a first pull request from a fork can be answered.
+# It must never check out or run code from the pull request.
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions: {}
+
+jobs:
+  greet:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3.1.0
+        with:
+          issue_message: |
+            Thanks for opening your first issue here. If this is a bug, the version, the steps and the output of `/api/health` help most. Please remove tokens and anything from real documents. The [troubleshooting table](https://github.com/${{ github.repository }}/blob/main/CONTRIBUTING.md#troubleshooting) covers common setup problems.
+          pr_message: |
+            Thanks for your first pull request here. [CONTRIBUTING.md](https://github.com/${{ github.repository }}/blob/main/CONTRIBUTING.md) lists the checks that CI runs, and `make check` runs most of them locally. A maintainer may need to approve the first CI run.
+
+  # Only issues that wait for an answer from the person who reported them.
+  stale:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          only-issue-labels: needs-info
+          exempt-issue-labels: security,bug,good first issue,help wanted
+          exempt-all-issue-milestones: true
+          days-before-issue-stale: 60
+          days-before-issue-close: 30
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          stale-issue-label: stale
+          stale-issue-message: >-
+            This issue has waited 60 days for more information. It will be closed in
+            30 days unless there is a reply. Any comment keeps it open.
+          close-issue-message: >-
+            Closed because the requested information did not arrive. Comment with it
+            and the issue can be reopened.

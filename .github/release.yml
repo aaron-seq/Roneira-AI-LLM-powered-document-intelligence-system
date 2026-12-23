@@ -1,0 +1,11 @@
+# Groups pull requests in GitHub's generated release notes.
+changelog:
+  categories:
+    - title: Added
+      labels: [enhancement]
+    - title: Fixed
+      labels: [bug]
+    - title: Dependencies
+      labels: [dependencies]
+    - title: Other changes
+      labels: ["*"]
