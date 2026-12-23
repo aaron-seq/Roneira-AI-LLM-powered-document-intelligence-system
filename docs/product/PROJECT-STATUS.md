@@ -1,31 +1,28 @@
-# Project status and continuation
+# Project status
 
-Last updated 2026-12-23. Work and decisions live in [GitHub issues](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues), [milestones](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestones) and [pull requests](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pulls). [Product requirements](PRD.md) holds the reasons.
+Last updated 2026-12-23. Work and decisions live in [issues](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues), [milestones](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestones) and [pull requests](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pulls); the reasons are in the [product requirements](PRD.md).
 
 ## Where things stand
 
-- `main` is at `ef80325`. Milestones 1 and 2 are implemented on `feat/v8-milestone1-2-stabilization` and not merged.
-- Not in this branch: [#49](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/49) (models in the Docker image), [#75](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/75) (WebSocket timestamps, held for a separate change) and Milestone 3, apart from the npm updates and two CI checks of [#90](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/90).
-- Issues stay open until the pull request is merged.
+- [Pull request 100](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/100) (`claude/epic-bell-bhg4kt`) holds the work of Milestones 1, 2 and 3. It is not merged, and `main` is still at `ef80325`.
+- Issues stay open until it is merged.
+- [Issue 56](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/56) needs the owner: turn on private vulnerability reporting in the repository settings.
 
 ## Last full check
 
-Windows 11, Python 3.13, at `8b3ca92`, on 2026-12-23.
+Linux, Python 3.13, at `5dab1fe`, on 2026-12-23.
 
 | Check | Result |
 |---|---|
-| Backend tests | 437 passed, 5 skipped (no Tesseract or cross-encoder here) |
-| Research tests | 130 passed |
-| Frontend tests, types, lint, build | 81 passed; types clean; 0 lint errors, 1 warning; build has no `localhost:8000` |
-| Ruff, mypy, Alembic upgrade and drift, `npm audit` (production) | Clean |
+| Backend tests | 718 passed, 2 skipped (no cross-encoder here) |
+| Research tests | 195 passed |
+| Frontend tests, types, lint | 107 passed, clean |
+| Ruff, mypy | Clean |
 
-Not checked on this machine: Docker images, nginx and Gunicorn at runtime, PostgreSQL, OCR with Tesseract, answers from a language model, search with a real embedding model, and screen readers. CI covers the backend image, OCR and a real embedding model.
+Not checked on this machine: search with the real models, and screen readers.
 
 ## To continue
 
-1. Fetch, then compare the branch and its pull request with the commits above.
-2. Read the pull request's CI result and review comments first.
-3. After the merge, close the issues it fixes and record one clean-machine start for Milestone 1.
-4. Answer the owner questions in [section 8 of the requirements](PRD.md#8-success-measures-and-open-questions). They decide what Milestone 2 still needs.
-
-[CONTRIBUTING.md](../../CONTRIBUTING.md) lists the validation commands.
+1. Read the pull request's CI result and review comments.
+2. After the merge, close the issues it fixes, and record one start on a clean machine for Milestone 1.
+3. Answer the [owner questions](PRD.md#8-success-measures-and-open-questions).
