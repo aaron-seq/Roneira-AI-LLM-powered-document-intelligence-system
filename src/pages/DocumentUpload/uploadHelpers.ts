@@ -1,4 +1,5 @@
-import { isUnauthorized, normalizeApiError } from '../../utils/errors.ts';
+import { type ApiError, isUnauthorized, normalizeApiError } from '../../utils/errors.ts';
+import type { DocumentStatus } from '../../utils/documentStatus.ts';
 
 export interface SupportedFormatsConfig {
     extensions: string[];
@@ -51,8 +52,12 @@ export function formatAllowedExtensionsLabel(extensions: string[]): string {
     return extensions.map((ext) => ext.replace(/^\./, '').toUpperCase()).join(', ');
 }
 
-export function canRetryUpload(item: { uploadStatus: string }): boolean {
-    return item.uploadStatus === 'error';
+/** The upload failed, or it arrived and the server could not process it. */
+export function canRetryUpload(item: { uploadStatus: string }, processingStatus?: DocumentStatus): boolean {
+    return (
+        item.uploadStatus === 'error' ||
+        (item.uploadStatus === 'uploaded' && processingStatus === 'failed')
+    );
 }
 
 export function countPendingUploads(items: Array<{ uploadStatus: string }>): number {
@@ -91,16 +96,16 @@ export interface BoundedQueueOptions<T, R> {
     maxRetriesOn429?: number;
     sleep?: (ms: number) => Promise<void>;
     /** Called as soon as an item succeeds or finally fails. */
-    onItemSettled?: (result: QueueResult<T, R>) => void;
+    onItemSettled?: (result: SettledResult<T, R>) => void;
     shouldContinue?: () => boolean;
 }
 
-export interface QueueResult<T, R> {
-    item: T;
-    status: 'fulfilled' | 'rejected';
-    value?: R;
-    error?: unknown;
-}
+type SettledResult<T, R> =
+    | { item: T; status: 'fulfilled'; value: R }
+    | { item: T; status: 'rejected'; error: ApiError };
+
+/** An expired session or a closed page leaves the rest of the queue not started. */
+export type QueueResult<T, R> = SettledResult<T, R> | { item: T; status: 'not-started' };
 
 export async function runBoundedUploadQueue<T, R>(
     items: T[],
@@ -114,7 +119,10 @@ export async function runBoundedUploadQueue<T, R>(
     const sleepFn =
         options?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
-    const results: Array<QueueResult<T, R>> = new Array(items.length);
+    const results: Array<QueueResult<T, R>> = items.map((item) => ({
+        item,
+        status: 'not-started',
+    }));
     let nextIndex = 0;
     let activeCooldown: Promise<void> | null = null;
     // After a 401 every further upload would fail the same way.
@@ -167,9 +175,8 @@ export async function runBoundedUploadQueue<T, R>(
                     break;
                 }
             }
-            if (results[currentIndex]) {
-                options?.onItemSettled?.(results[currentIndex]);
-            }
+            const result = results[currentIndex];
+            if (result.status !== 'not-started') options?.onItemSettled?.(result);
         }
     };
 

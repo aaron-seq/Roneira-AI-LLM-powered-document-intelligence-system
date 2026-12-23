@@ -2,27 +2,63 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
     describeHealth,
+    filterByName,
     formatFeedback,
     formatFileSize,
     getStatusMeta,
-    lastPageIfEmptied,
-    listQuery,
+    listQueries,
+    mergeListings,
+    PAGE_SIZE,
     rangeLabel,
+    searchIndexNotice,
 } from '../../src/pages/Dashboard/indicators.ts';
 
-test('#85 the list pages through every document and filters by status', () => {
-    assert.deepEqual(listQuery(0, 'all'), { limit: 10, offset: 0 });
-    assert.deepEqual(listQuery(2, 'failed'), { limit: 10, offset: 20, status_filter: 'failed' });
-    assert.equal(rangeLabel(0, 0, 0), '0 documents');
-    assert.equal(rangeLabel(2, 5, 25), 'Showing 21–25 of 25');
+test('#85 loading more asks for every row on screen again, from the first', () => {
+    assert.deepEqual(listQueries(PAGE_SIZE, 'all'), [{ limit: 10, offset: 0 }]);
+    assert.deepEqual(listQueries(30, 'failed'), [{ limit: 30, offset: 0, status_filter: 'failed' }]);
+    // The API returns at most 100 rows at a time.
+    assert.deepEqual(listQueries(230, 'all'), [
+        { limit: 100, offset: 0 },
+        { limit: 100, offset: 100 },
+        { limit: 30, offset: 200 },
+    ]);
 });
 
-test('#85 deleting the last row of a page moves to the last page that has rows', () => {
-    assert.equal(lastPageIfEmptied(2, 0, 20), 1);
-    assert.equal(lastPageIfEmptied(5, 0, 11), 1);
-    assert.equal(lastPageIfEmptied(2, 1, 21), null, 'the page still has rows');
-    assert.equal(lastPageIfEmptied(0, 0, 3), null, 'already on the first page');
-    assert.equal(lastPageIfEmptied(1, 0, 0), null, 'nothing left to show');
+test('#85 rows that move between two requests are listed once', () => {
+    const rows = (...ids) => ids.map((document_id) => ({ document_id }));
+    const listing = mergeListings([
+        { documents: rows('a', 'b'), total: 4 },
+        { documents: rows('b', 'c', 'd'), total: 5 },
+    ]);
+    assert.deepEqual(listing, { documents: rows('a', 'b', 'c', 'd'), total: 5 });
+    assert.deepEqual(mergeListings([{}]), { documents: [], total: 0 });
+});
+
+test('#85 the name filter looks at the loaded documents only, and says so', () => {
+    const documents = [
+        { document_id: 'd1', filename: 'Invoice March.pdf' },
+        { document_id: 'd2', filename: 'notes.txt' },
+        { document_id: 'invoice-id', filename: null },
+    ];
+    const names = (text) => filterByName(documents, text).map((d) => d.document_id);
+    assert.deepEqual(names(' invoice '), ['d1', 'invoice-id']);
+    assert.deepEqual(names(''), ['d1', 'd2', 'invoice-id']);
+    assert.deepEqual(names('missing'), []);
+
+    assert.equal(rangeLabel(0, 0), '0 documents');
+    assert.equal(rangeLabel(20, 25), 'Showing 20 of 25');
+    assert.equal(rangeLabel(20, 25, 1), '1 match in the first 20 of 25');
+    assert.equal(rangeLabel(20, 25, 0), '0 matches in the first 20 of 25');
+});
+
+test('a search index that needs work is reported in the words of the server', () => {
+    const index = (component) => searchIndexNotice({ vector_store: component });
+    const detail = 'Some documents are missing from the index. Index them again.';
+    assert.equal(index({ status: 'degraded', detail }), detail);
+    assert.match(index({ status: 'degraded' }), /search index/i);
+    // When it works, the detail is internal: "backend=faiss, chunks=12".
+    assert.equal(index({ status: 'ok', detail: 'backend=faiss, chunks=12' }), null);
+    assert.equal(searchIndexNotice(undefined), null);
 });
 
 for (const [name, input, expected] of [
@@ -60,4 +96,5 @@ test('getStatusMeta distinguishes failed (error) from processing (warning) and c
     assert.equal(getStatusMeta('processing').tone, 'warning');
     assert.equal(getStatusMeta('queued').tone, 'info');
     assert.equal(getStatusMeta('completed').tone, 'success');
+    assert.deepEqual(getStatusMeta('archived'), { label: 'ARCHIVED', tone: 'default' });
 });

@@ -9,7 +9,7 @@
     "lint": "eslint src tests/frontend --ext ts,tsx,mjs",
     "lint:fix": "eslint src tests/frontend --ext ts,tsx,mjs --fix",
     "type-check": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/frontend/dashboard-indicators.test.mjs tests/frontend/errors.test.mjs tests/frontend/theme-contrast.test.mjs tests/frontend/upload-helpers.test.mjs tests/frontend/chat-helpers.test.mjs tests/frontend/viewer-helpers.test.mjs tests/frontend/client.test.mjs tests/frontend/dev-proxy.test.mjs"
+    "test": "node --experimental-strip-types --test \"tests/frontend/*.test.mjs\""
   },
   "dependencies": {
     "@emotion/react": "^11.11.1",

@@ -25,7 +25,13 @@ before(async () => {
     await once(api, 'listening');
 
     process.env.VITE_API_BASE_URL = `http://127.0.0.1:${api.address().port}`;
-    dev = await createServer({ cacheDir, logLevel: 'silent', server: { port: 0 } });
+    dev = await createServer({
+        cacheDir,
+        logLevel: 'silent',
+        server: { port: 0 },
+        // No pages are served, and closing while Vite bundles them can hang.
+        optimizeDeps: { noDiscovery: true, include: [] },
+    });
     await dev.listen();
     port = dev.httpServer.address().port;
 });

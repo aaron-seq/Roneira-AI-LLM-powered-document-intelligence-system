@@ -1,4 +1,4 @@
-export const CHAT_SESSION_KEY_PREFIX = 'roneira.chat.session.';
+const CHAT_SESSION_KEY_PREFIX = 'roneira.chat.session.';
 
 export interface ChatRequestPayload {
     message: string;
@@ -18,6 +18,8 @@ export interface ChatMessageLike {
     references?: unknown[];
     grounded?: boolean;
     embeddingsAreReal?: boolean;
+    /** The model stopped at its length limit. */
+    truncated?: boolean;
     error?: string;
     /** An answer the server held once but no longer does, e.g. after a restart. */
     forgotten?: boolean;
@@ -55,6 +57,33 @@ export function buildChatRequestPayload(opts: {
         payload.truncate_history_to = opts.truncateHistoryTo;
     }
     return payload;
+}
+
+export const LEFT_EARLY = 'You left before this answer arrived.';
+
+export const CUT_OFF_NOTE = 'This answer was cut off at the length limit.';
+
+/**
+ * What a page shows of a `/chat` response. An older server leaves fields out.
+ *
+ * Without a search the documents had no part in the answer, so it carries no
+ * label that says they do or do not support it.
+ */
+export function answerFields(
+    reply: {
+        message: string;
+        grounded?: boolean;
+        embeddings_are_real?: boolean;
+        answer_truncated?: boolean;
+    },
+    { searched } = { searched: true },
+) {
+    return {
+        content: reply.message,
+        grounded: searched ? reply.grounded : undefined,
+        embeddingsAreReal: searched ? reply.embeddings_are_real : undefined,
+        truncated: reply.answer_truncated === true,
+    };
 }
 
 function isStoredAnswer(messages: ChatMessageLike[], index: number): boolean {
@@ -136,6 +165,7 @@ export function prepareRegenerate<T extends ChatMessageLike>(
                   references: undefined,
                   grounded: undefined,
                   embeddingsAreReal: undefined,
+                  truncated: undefined,
                   error: undefined,
                   forgotten: undefined,
               }
@@ -168,7 +198,7 @@ export function deriveModelDisplay(
     return { label: 'Checking server...', isDegraded: false };
 }
 
-const INTERRUPTED = 'You left before this answer arrived. Regenerate it to try again.';
+const INTERRUPTED = `${LEFT_EARLY} Regenerate it to try again.`;
 
 export function getChatSessionKey(userId?: string | null): string {
     return `${CHAT_SESSION_KEY_PREFIX}${userId || 'anonymous'}`;
@@ -263,14 +293,19 @@ export function clearChatSession(
     }
 }
 
-export function clearAllChatSessions(storage: StorageLike | undefined): void {
+/** Remove every stored conversation, or everyone's but `keepUserId`'s. */
+export function clearAllChatSessions(
+    storage: StorageLike | undefined,
+    keepUserId?: string,
+): void {
     if (!storage) return;
     try {
         if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+            const keep = keepUserId ? getChatSessionKey(keepUserId) : null;
             const keysToRemove: string[] = [];
             for (let i = 0; i < storage.length; i += 1) {
                 const key = storage.key(i);
-                if (key && key.startsWith(CHAT_SESSION_KEY_PREFIX)) {
+                if (key && key !== keep && key.startsWith(CHAT_SESSION_KEY_PREFIX)) {
                     keysToRemove.push(key);
                 }
             }

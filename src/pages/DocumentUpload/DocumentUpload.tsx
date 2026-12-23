@@ -25,7 +25,11 @@ import {
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
-import { extractErrorMessage, isUnauthorized, normalizeApiError } from '../../utils/errors';
+import { uploadDocument } from '../../api/documents';
+import { DocumentStatus, isInProgress } from '../../utils/documentStatus';
+import { extractErrorMessage, isNotFound, isUnauthorized } from '../../utils/errors';
+import { newId } from '../../utils/newId';
+import { unreadPagesNotice } from '../DocumentViewer/viewerHelpers';
 import {
     buildDropzoneAccept,
     canRetryUpload,
@@ -41,7 +45,7 @@ import {
 
 interface ProcessingStatus {
     document_id: string;
-    status: 'queued' | 'processing' | 'completed' | 'failed';
+    status: DocumentStatus;
     progress: number;
     message?: string | null;
     error?: string | null;
@@ -58,9 +62,6 @@ interface FileWithStatus {
 }
 
 const MAX_CONCURRENT_UPLOADS = 2;
-
-const isUnfinished = ({ status }: ProcessingStatus) =>
-    status !== 'completed' && status !== 'failed';
 
 const DocumentUpload = () => {
     const navigate = useNavigate();
@@ -127,10 +128,10 @@ const DocumentUpload = () => {
 
     const statusesRef = useRef(processingStatuses);
     statusesRef.current = processingStatuses;
-    const hasUnfinished = Object.values(processingStatuses).some(isUnfinished);
+    const hasUnfinished = Object.values(processingStatuses).some((s) => isInProgress(s.status));
 
-    // One listing covers every document here. A request per document used up the
-    // user's request limit after two or three uploads.
+    // One listing covers every document here. A request for each document would
+    // use up the user's request limit after two or three uploads.
     useEffect(() => {
         if (!hasUnfinished) return;
         return startPolling(async (stopped) => {
@@ -141,7 +142,7 @@ const DocumentUpload = () => {
                     { params: { limit: 100 } },
                 );
                 const latest = new Map(listing.data.documents.map((d) => [d.document_id, d]));
-                const watched = Object.values(statusesRef.current).filter(isUnfinished);
+                const watched = Object.values(statusesRef.current).filter((s) => isInProgress(s.status));
 
                 // Deleted elsewhere, or older than the newest 100: ask about one.
                 const unlisted = watched.find((s) => !latest.has(s.document_id))?.document_id;
@@ -153,7 +154,7 @@ const DocumentUpload = () => {
                         latest.set(unlisted, single.data);
                     } catch (error) {
                         if (isUnauthorized(error)) return null;
-                        if (normalizeApiError(error).statusCode === 404) {
+                        if (isNotFound(error)) {
                             latest.set(unlisted, {
                                 document_id: unlisted,
                                 status: 'failed',
@@ -193,7 +194,7 @@ const DocumentUpload = () => {
     const onDrop = useCallback((acceptedFiles: FileWithPath[]) => {
         setDropRejectionErrors([]);
         const newFiles: FileWithStatus[] = acceptedFiles.map((file) => ({
-            localId: crypto.randomUUID(),
+            localId: newId(),
             file: file as File,
             uploadStatus: 'idle',
             uploadProgress: 0,
@@ -245,11 +246,11 @@ const DocumentUpload = () => {
     };
 
     const uploadFiles = async (targetLocalIds?: string[]) => {
-        const targets = files.filter((f) => {
-            const isUploadable = f.uploadStatus === 'idle' || f.uploadStatus === 'error';
-            if (!isUploadable) return false;
-            return targetLocalIds ? targetLocalIds.includes(f.localId) : true;
-        });
+        const targets = files.filter((f) =>
+            targetLocalIds
+                ? targetLocalIds.includes(f.localId)
+                : f.uploadStatus === 'idle' || f.uploadStatus === 'error',
+        );
         if (targets.length === 0) return;
 
         setIsUploading(true);
@@ -258,28 +259,16 @@ const DocumentUpload = () => {
             targets,
             async (fileWrapper) => {
                 updateFileState(fileWrapper.localId, {
+                    id: undefined,
                     uploadStatus: 'uploading',
                     uploadProgress: 0,
                     errorMessage: undefined,
                 });
 
-                const formData = new FormData();
-                formData.append('file', fileWrapper.file);
-
-                const response = await apiClient.post('/documents/upload', formData, {
-                    onUploadProgress: (progressEvent) => {
-                        if (!isMountedRef.current) return;
-                        if (progressEvent.total) {
-                            const percent = Math.round(
-                                (progressEvent.loaded * 100) / progressEvent.total,
-                            );
-                            updateFileState(fileWrapper.localId, { uploadProgress: percent });
-                        }
-                    },
-                    headers: { 'Content-Type': 'multipart/form-data' },
+                const document_id = await uploadDocument(fileWrapper.file, (percent) => {
+                    if (!isMountedRef.current) return;
+                    updateFileState(fileWrapper.localId, { uploadProgress: percent });
                 });
-
-                const { document_id } = response.data;
                 if (!isMountedRef.current) {
                     return document_id;
                 }
@@ -406,9 +395,7 @@ const DocumentUpload = () => {
                                 fileWrapper.uploadStatus === 'error' ||
                                 procStatus?.status === 'failed';
                             const isDone = procStatus?.status === 'completed';
-                            const skippedPages = procStatus
-                                ? (procStatus.ocr_skipped_pages ?? [])
-                                : [];
+                            const unreadNotice = unreadPagesNotice(procStatus?.ocr_skipped_pages);
 
                             return (
                                 <ListItem key={fileWrapper.localId} divider alignItems="flex-start">
@@ -476,13 +463,23 @@ const DocumentUpload = () => {
                                                                         'Document processing failed'}
                                                                 </Typography>
                                                             )}
-                                                            {skippedPages.length > 0 && (
+                                                            {procStatus.status === 'failed' && (
+                                                                <Typography
+                                                                    variant="caption"
+                                                                    color="text.secondary"
+                                                                    sx={{ display: 'block' }}
+                                                                >
+                                                                    Retry uploads the file again as a
+                                                                    new document. It does not replace
+                                                                    the failed one.
+                                                                </Typography>
+                                                            )}
+                                                            {unreadNotice && (
                                                                 <Alert
                                                                     severity="warning"
                                                                     sx={{ mt: 1, py: 0.25 }}
                                                                 >
-                                                                    OCR skipped page(s):{' '}
-                                                                    {skippedPages.join(', ')}
+                                                                    {unreadNotice}
                                                                 </Alert>
                                                             )}
                                                         </>
@@ -508,7 +505,7 @@ const DocumentUpload = () => {
                                         }
                                     />
                                     <Stack direction="row" spacing={1} alignItems="center" sx={{ ml: 1 }}>
-                                        {canRetryUpload(fileWrapper) && !isUploading && (
+                                        {canRetryUpload(fileWrapper, procStatus?.status) && !isUploading && (
                                             <Button
                                                 size="small"
                                                 variant="outlined"

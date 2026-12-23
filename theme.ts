@@ -50,20 +50,6 @@ const MONO = [
   'monospace',
 ].join(',');
 
-export const evidenceFont = MONO;
-
-/** Verbatim document text. The signature treatment — use it for anything the
- *  document said, never for anything the interface says. */
-export const evidence = {
-  fontFamily: MONO,
-  fontSize: '0.8125rem',
-  lineHeight: 1.65,
-  color: palette.vellum,
-  borderLeft: `2px solid ${palette.ochreDim}`,
-  paddingLeft: 12,
-  whiteSpace: 'pre-wrap' as const,
-};
-
 /** Small uppercase label. Archival vernacular: wide tracking, low contrast. */
 export const microLabel = {
   fontFamily: SANS,
@@ -72,13 +58,6 @@ export const microLabel = {
   letterSpacing: '0.09em',
   textTransform: 'uppercase' as const,
   color: palette.graphite,
-};
-
-/** Panels are defined by a hairline rule, not by a shadow or a blur. */
-export const panel = {
-  background: palette.inkRaised,
-  border: `1px solid ${palette.rule}`,
-  borderRadius: 6,
 };
 
 export const theme = createTheme({
@@ -266,6 +245,3 @@ export const theme = createTheme({
     MuiDivider: { styleOverrides: { root: { borderColor: palette.rule } } },
   },
 });
-
-export { palette };
-export default theme;

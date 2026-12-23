@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+    answerFields,
     buildChatRequestPayload,
     clearAllChatSessions,
     clearChatSession,
@@ -142,6 +143,52 @@ test('#87 stored conversations are kept per user and clear cleanly', () => {
 
     clearAllChatSessions(storage);
     assert.equal(loadChatSession(storage, 'user-2'), null);
+});
+
+test('an answer cut off at the length limit is marked, and regenerating clears the mark', () => {
+    const reply = { message: 'The total is', grounded: true, embeddings_are_real: false };
+    const cutOff = answerFields({ ...reply, answer_truncated: true });
+    assert.deepEqual(cutOff, {
+        content: 'The total is',
+        grounded: true,
+        embeddingsAreReal: false,
+        truncated: true,
+    });
+    // An older server does not send the field.
+    assert.equal(answerFields(reply).truncated, false);
+    assert.equal(answerFields({ ...reply, answer_truncated: false }).truncated, false);
+
+    const asked = [
+        { id: 'u1', role: 'user', content: 'Total?', timestamp: new Date(1) },
+        { id: 'a1', role: 'assistant', timestamp: new Date(2), ...cutOff },
+    ];
+    assert.equal(prepareRegenerate(asked, 'a1').nextMessages[1].truncated, undefined);
+});
+
+test('an answer given without searching makes no claim about the documents', () => {
+    const reply = { message: 'Hello', grounded: false, embeddings_are_real: false };
+    const chatted = answerFields(reply, { searched: false });
+    assert.equal(chatted.content, 'Hello');
+    assert.equal(chatted.grounded, undefined);
+    assert.equal(chatted.embeddingsAreReal, undefined);
+    assert.equal(answerFields(reply, { searched: true }).grounded, false);
+});
+
+test('signing in removes the conversations of everyone else, not your own', () => {
+    const storage = createMemoryStorage();
+    storage.setItem('unrelated', 'kept');
+    for (const user of ['user-1', 'user-2', 'user-3']) {
+        saveChatSession(storage, user, {
+            sessionId: `sess-${user}`,
+            messages: [{ id: 'u1', role: 'user', content: 'Hi', timestamp: new Date() }],
+        });
+    }
+
+    clearAllChatSessions(storage, 'user-2');
+    assert.equal(loadChatSession(storage, 'user-1'), null);
+    assert.equal(loadChatSession(storage, 'user-3'), null);
+    assert.equal(loadChatSession(storage, 'user-2').sessionId, 'sess-user-2');
+    assert.equal(storage.getItem('unrelated'), 'kept');
 });
 
 /** [question, answer, extra answer fields] tuples as the page would hold them. */

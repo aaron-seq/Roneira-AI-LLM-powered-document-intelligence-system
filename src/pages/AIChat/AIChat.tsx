@@ -41,16 +41,20 @@ import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { palette } from '../../styles/palette';
 import { extractErrorMessage } from '../../utils/errors';
+import { newId } from '../../utils/newId';
 import {
+    answerFields,
     buildChatRequestPayload,
     clearChatSession,
     countStoredMessages,
+    CUT_OFF_NOTE,
     deriveModelDisplay,
     findForgottenAnswerIds,
     loadChatSession,
     prepareRegenerate,
     saveChatSession,
 } from './chatHelpers';
+import { searchIndexNotice } from '../Dashboard/indicators';
 
 interface DocumentReference {
     document_id: string;
@@ -70,11 +74,12 @@ interface ChatMessage {
     isLoading?: boolean;
     grounded?: boolean;
     embeddingsAreReal?: boolean;
+    truncated?: boolean;
     error?: string;
     forgotten?: boolean;
 }
 
-interface LlmHealthComponent {
+interface HealthComponent {
     status?: string;
     detail?: string;
 }
@@ -102,7 +107,7 @@ const AIChat = () => {
 
     const [sessionId, setSessionId] = useState<string>(() => {
         const persisted = loadChatSession(getSafeSessionStorage(), userId);
-        return persisted?.sessionId || crypto.randomUUID();
+        return persisted?.sessionId || newId();
     });
     const [messages, setMessages] = useState<ChatMessage[]>(() => {
         const persisted = loadChatSession(getSafeSessionStorage(), userId);
@@ -118,9 +123,10 @@ const AIChat = () => {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [ragEnabled, setRagEnabled] = useState(true);
     const [activeModel, setActiveModel] = useState<string | null>(null);
-    const [llmHealth, setLlmHealth] = useState<LlmHealthComponent | null>(null);
+    const [components, setComponents] = useState<Record<string, HealthComponent>>({});
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
+    const questionRef = useRef<HTMLTextAreaElement>(null);
     const hydratedUserRef = useRef<string | undefined>(userId);
 
     // Re-hydrate if user identity resolves after mount (e.g. /auth/me check completes).
@@ -132,7 +138,7 @@ const AIChat = () => {
             setSessionId(persisted.sessionId);
             setMessages(persisted.messages as ChatMessage[]);
         } else {
-            setSessionId(crypto.randomUUID());
+            setSessionId(newId());
             setMessages([createWelcomeMessage()]);
         }
     }, [userId]);
@@ -188,21 +194,21 @@ const AIChat = () => {
         }
     }, []);
 
-    const fetchLlmHealth = useCallback(async () => {
+    const fetchHealth = useCallback(async () => {
         try {
-            const response = await apiClient.get<{ components?: { llm?: LlmHealthComponent } }>(
-                '/health',
-            );
-            setLlmHealth(response.data?.components?.llm ?? null);
+            const response = await apiClient.get<{
+                components?: Record<string, HealthComponent>;
+            }>('/health');
+            setComponents(response.data?.components ?? {});
         } catch {
-            setLlmHealth(null);
+            setComponents({});
         }
     }, []);
 
     useEffect(() => {
         fetchDocuments();
-        fetchLlmHealth();
-    }, [fetchDocuments, fetchLlmHealth]);
+        fetchHealth();
+    }, [fetchDocuments, fetchHealth]);
 
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -258,14 +264,14 @@ const AIChat = () => {
         const promptText = inputValue.trim();
 
         const userMessage: ChatMessage = {
-            id: crypto.randomUUID(),
+            id: newId(),
             role: 'user',
             content: promptText,
             timestamp: new Date(),
         };
 
         const assistantMessage: ChatMessage = {
-            id: crypto.randomUUID(),
+            id: newId(),
             role: 'assistant',
             content: '',
             timestamp: new Date(),
@@ -287,11 +293,9 @@ const AIChat = () => {
                     msg.id === assistantMessage.id
                         ? {
                               ...msg,
-                              content: data.message,
+                              ...answerFields(data, { searched: ragEnabled }),
                               isLoading: false,
                               references: data.sources,
-                              grounded: data.grounded,
-                              embeddingsAreReal: data.embeddings_are_real,
                               error: undefined,
                           }
                         : msg,
@@ -344,6 +348,8 @@ const AIChat = () => {
         }
 
         setIsLoading(true);
+        // The button goes away while the answer is written, and keyboard focus with it.
+        questionRef.current?.focus();
         const current = await markForgotten(messages, sessionId);
         const prepared = prepareRegenerate(current, messageId);
         if (!prepared) {
@@ -363,11 +369,9 @@ const AIChat = () => {
                     msg.id === messageId
                         ? {
                               ...msg,
-                              content: data.message,
+                              ...answerFields(data, { searched: ragEnabled }),
                               isLoading: false,
                               references: data.sources,
-                              grounded: data.grounded,
-                              embeddingsAreReal: data.embeddings_are_real,
                               error: undefined,
                           }
                         : msg,
@@ -392,7 +396,7 @@ const AIChat = () => {
         apiClient.delete(`/memory/${sessionId}`).catch(() => undefined);
         clearChatSession(getSafeSessionStorage(), userId);
         setExpandedRefs([]);
-        setSessionId(crypto.randomUUID());
+        setSessionId(newId());
         setMessages([createWelcomeMessage()]);
         toast.success('Conversation cleared');
     };
@@ -415,7 +419,8 @@ const AIChat = () => {
         toast('Upload documents here to chat with them.');
     };
 
-    const modelDisplay = deriveModelDisplay(activeModel, llmHealth);
+    const modelDisplay = deriveModelDisplay(activeModel, components.llm);
+    const indexNotice = searchIndexNotice(components);
 
     return (
         <Box
@@ -507,6 +512,12 @@ const AIChat = () => {
                     </Alert>
                 )}
 
+                {indexNotice && (
+                    <Alert severity="warning" sx={{ mt: 1.5, py: 0.25 }}>
+                        {indexNotice}
+                    </Alert>
+                )}
+
                 {messages.some((msg) => msg.forgotten) && (
                     <Alert severity="info" sx={{ mt: 1.5, py: 0.25 }}>
                         The server no longer has the earlier messages in this conversation, most
@@ -575,6 +586,19 @@ const AIChat = () => {
                                         >
                                             {message.content}
                                         </Typography>
+
+                                        {message.truncated && (
+                                            <Typography
+                                                variant="caption"
+                                                sx={{
+                                                    display: 'block',
+                                                    mt: 1,
+                                                    color: 'text.secondary',
+                                                }}
+                                            >
+                                                {CUT_OFF_NOTE}
+                                            </Typography>
+                                        )}
 
                                         {message.role === 'assistant' &&
                                             !message.error &&
@@ -925,6 +949,7 @@ const AIChat = () => {
                 >
                     <TextField
                         fullWidth
+                        inputRef={questionRef}
                         placeholder="Ask about your documents..."
                         value={inputValue}
                         onChange={(e) => setInputValue(e.target.value)}

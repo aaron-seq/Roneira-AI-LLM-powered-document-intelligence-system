@@ -19,6 +19,7 @@ import {
     ListItemButton,
     Skeleton,
     Stack,
+    TextField,
     Tooltip,
     Typography,
 } from '@mui/material';
@@ -41,24 +42,29 @@ import {
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
+import { deleteDocument } from '../../api/documents';
 import { palette } from '../../styles/palette';
+import type { DocumentStatus } from '../../utils/documentStatus';
 import { extractErrorMessage } from '../../utils/errors';
 import {
     describeHealth,
+    filterByName,
     formatFeedback,
     formatFileSize,
     getStatusMeta,
-    lastPageIfEmptied,
-    listQuery,
+    listQueries,
+    mergeListings,
+    PAGE_SIZE,
     rangeLabel,
+    searchIndexNotice,
 } from './indicators';
 
 
-type StatusFilter = 'all' | 'completed' | 'processing' | 'queued' | 'failed';
+type StatusFilter = 'all' | DocumentStatus;
 
 interface DocumentListItem {
     document_id: string;
-    status: string;
+    status: DocumentStatus;
     progress?: number;
     message?: string | null;
     filename?: string | null;
@@ -219,10 +225,14 @@ const STATUS_FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
 
 const Dashboard = () => {
     const navigate = useNavigate();
-    const [documents, setDocuments] = useState<DocumentListItem[]>([]);
-    const [totalDocs, setTotalDocs] = useState(0);
-    const [hasMore, setHasMore] = useState(false);
-    const [page, setPage] = useState(0);
+    /** Null until the first answer for the chosen status. */
+    const [listing, setListing] = useState<{
+        documents: DocumentListItem[];
+        total: number;
+    } | null>(null);
+    const [rowCount, setRowCount] = useState(PAGE_SIZE);
+    const [isLoadingMore, setIsLoadingMore] = useState(false);
+    const [nameFilter, setNameFilter] = useState('');
     const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
     const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -235,6 +245,8 @@ const Dashboard = () => {
     const fetchSeqRef = useRef(0);
     const isFetchingRef = useRef(false);
     const listHeadingRef = useRef<HTMLHeadingElement>(null);
+    const loadMoreRef = useRef<HTMLButtonElement>(null);
+    const rangeRef = useRef<HTMLSpanElement>(null);
 
     const fetchData = useCallback(async () => {
         const seq = fetchSeqRef.current + 1;
@@ -242,25 +254,28 @@ const Dashboard = () => {
         isFetchingRef.current = true;
         try {
             // apiClient sends the bearer token; /health stays readable even when unauthenticated.
-            const params = listQuery(page, statusFilter);
             const [docsRes, healthRes, metricsRes] = await Promise.allSettled([
-                apiClient.get('/documents', { params }),
+                Promise.all(
+                    listQueries(rowCount, statusFilter).map((params) =>
+                        apiClient.get<{ documents?: DocumentListItem[]; total?: number }>(
+                            '/documents',
+                            { params },
+                        ),
+                    ),
+                ),
                 apiClient.get('/health'),
                 apiClient.get('/dashboard/metrics'),
             ]);
             if (seq !== fetchSeqRef.current) return;
 
             if (docsRes.status === 'fulfilled') {
-                const listed = docsRes.value.data?.documents ?? [];
-                const listedTotal = docsRes.value.data?.total ?? 0;
-                const lastPage = lastPageIfEmptied(page, listed.length, listedTotal);
-                if (lastPage !== null) {
-                    setPage(lastPage);
-                    return;
+                const listed = mergeListings(docsRes.value.map((response) => response.data));
+                const isComplete = listed.documents.length >= listed.total;
+                if (isComplete && document.activeElement === loadMoreRef.current) {
+                    // The last rows take the button away, and keyboard focus with it.
+                    rangeRef.current?.focus();
                 }
-                setDocuments(listed);
-                setTotalDocs(listedTotal);
-                setHasMore(Boolean(docsRes.value.data?.has_more));
+                setListing(listed);
                 setLoadError(null);
             } else {
                 setLoadError(extractErrorMessage(docsRes.reason, 'Failed to load documents.'));
@@ -276,9 +291,10 @@ const Dashboard = () => {
             if (seq === fetchSeqRef.current) {
                 isFetchingRef.current = false;
                 setLoading(false);
+                setIsLoadingMore(false);
             }
         }
-    }, [page, statusFilter]);
+    }, [rowCount, statusFilter]);
 
     useEffect(() => {
         fetchData();
@@ -289,12 +305,27 @@ const Dashboard = () => {
         return () => clearInterval(intervalId);
     }, [fetchData]);
 
+    const showStatus = (status: StatusFilter) => {
+        if (status === statusFilter) return;
+        // Rows of the previous status must not stand under the new one.
+        setListing(null);
+        setLoadError(null);
+        setRowCount(PAGE_SIZE);
+        setStatusFilter(status);
+    };
+
+    const loadMore = () => {
+        setIsLoadingMore(true);
+        setRowCount((count) => count + PAGE_SIZE);
+    };
+
     const handleConfirmDelete = async () => {
         if (!deleteTarget) return;
         setIsDeleting(true);
         try {
-            await apiClient.delete(`/documents/${deleteTarget.document_id}`);
-            toast.success(`Deleted ${deleteTarget.filename || deleteTarget.document_id}`);
+            const { alreadyGone } = await deleteDocument(deleteTarget.document_id);
+            const name = deleteTarget.filename || deleteTarget.document_id;
+            toast.success(alreadyGone ? `${name} was already deleted` : `Deleted ${name}`);
             setDeleteTarget(null);
             await fetchData();
             // The button that opened the dialog went with its row.
@@ -306,7 +337,14 @@ const Dashboard = () => {
         }
     };
 
-    const total = metrics?.total_documents ?? totalDocs;
+    const loaded = listing?.documents ?? [];
+    const documents = filterByName(loaded, nameFilter);
+    const listedTotal = listing?.total ?? 0;
+    const hasMore = loaded.length < listedTotal;
+    const hasNoDocuments = listing !== null && listedTotal === 0 && statusFilter === 'all';
+    const indexNotice = searchIndexNotice(health?.components);
+
+    const total = metrics?.total_documents ?? listedTotal;
     const byStatus = metrics?.documents_by_status ?? {};
     const completedCount = byStatus.completed ?? 0;
     const processingCount = byStatus.processing ?? 0;
@@ -316,19 +354,15 @@ const Dashboard = () => {
     const feedbackRating = formatFeedback(metrics);
     const healthColor = health?.status === 'healthy' ? palette.moss : palette.oxide;
 
-
-    const renderStatusIcon = (status: string) => {
-        switch (status.toLowerCase()) {
+    const renderStatusIcon = (status: DocumentStatus) => {
+        switch (status) {
             case 'completed':
                 return <CheckCircle fontSize="small" color="success" />;
             case 'failed':
                 return <ErrorOutline fontSize="small" color="error" />;
             case 'processing':
-            case 'analyzing':
-            case 'enhancing':
                 return <HourglassTop fontSize="small" color="warning" />;
             case 'queued':
-            case 'pending':
                 return <Schedule fontSize="small" color="info" />;
             default:
                 return <Article fontSize="small" color="primary" />;
@@ -429,9 +463,7 @@ const Dashboard = () => {
                 </Grid>
             </Grid>
 
-            {/* Main Visualizations & Document List */}
             <Grid container spacing={3}>
-                {/* Document Status Breakdown */}
                 <Grid item xs={12} md={4}>
                     <Card sx={{ height: '100%' }}>
                         <CardContent sx={{ p: 3 }}>
@@ -495,7 +527,6 @@ const Dashboard = () => {
                     </Card>
                 </Grid>
 
-                {/* System Health & Paginated Documents */}
                 <Grid item xs={12} md={8}>
                     <Grid container spacing={3}>
                         {/* System Status */}
@@ -566,10 +597,14 @@ const Dashboard = () => {
                                         </Box>
                                     </Box>
                                 </CardContent>
+                                {indexNotice && (
+                                    <Alert severity="warning" sx={{ mx: 3, mb: 3 }}>
+                                        {indexNotice}
+                                    </Alert>
+                                )}
                             </Card>
                         </Grid>
 
-                        {/* Paginated Documents List */}
                         <Grid item xs={12}>
                             <Card>
                                 <CardContent sx={{ p: 3 }}>
@@ -604,10 +639,7 @@ const Dashboard = () => {
                                                     aria-pressed={statusFilter === option.value}
                                                     color={statusFilter === option.value ? 'primary' : 'default'}
                                                     variant={statusFilter === option.value ? 'filled' : 'outlined'}
-                                                    onClick={() => {
-                                                        setStatusFilter(option.value);
-                                                        setPage(0);
-                                                    }}
+                                                    onClick={() => showStatus(option.value)}
                                                     sx={
                                                         statusFilter === option.value
                                                             ? { color: 'primary.contrastText', fontWeight: 700 }
@@ -618,13 +650,36 @@ const Dashboard = () => {
                                         </Stack>
                                     </Box>
 
-                                    {loading ? (
+                                    {!hasNoDocuments && (
+                                        <TextField
+                                            fullWidth
+                                            size="small"
+                                            type="search"
+                                            label="Filter the loaded documents by name"
+                                            value={nameFilter}
+                                            onChange={(e) => setNameFilter(e.target.value)}
+                                            sx={{ mb: 2 }}
+                                        />
+                                    )}
+
+                                    {listing === null && !loadError ? (
                                         <Stack spacing={1.5}>
                                             <Skeleton variant="rounded" height={56} />
                                             <Skeleton variant="rounded" height={56} />
                                             <Skeleton variant="rounded" height={56} />
                                         </Stack>
-                                    ) : loadError && documents.length === 0 ? null : documents.length === 0 ? (
+                                    ) : listing === null ? null : loaded.length > 0 &&
+                                      documents.length === 0 ? (
+                                        <Typography
+                                            variant="body2"
+                                            color="text.secondary"
+                                            sx={{ py: 4, textAlign: 'center' }}
+                                        >
+                                            None of the {loaded.length} loaded documents has this in
+                                            its name.
+                                            {hasMore && ' Load more to look further.'}
+                                        </Typography>
+                                    ) : documents.length === 0 ? (
                                         <Box sx={{ py: 4, textAlign: 'center' }}>
                                             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
                                                 {statusFilter === 'all'
@@ -738,7 +793,6 @@ const Dashboard = () => {
                                         </List>
                                     )}
 
-                                    {/* Server-backed Pagination Controls */}
                                     <Box
                                         sx={{
                                             display: 'flex',
@@ -749,27 +803,29 @@ const Dashboard = () => {
                                             borderTop: `1px solid ${palette.rule}`,
                                         }}
                                     >
-                                        <Typography variant="caption" color="text.secondary">
-                                            {rangeLabel(page, documents.length, totalDocs)}
+                                        <Typography
+                                            ref={rangeRef}
+                                            tabIndex={-1}
+                                            variant="caption"
+                                            color="text.secondary"
+                                        >
+                                            {listing &&
+                                                rangeLabel(
+                                                    loaded.length,
+                                                    listedTotal,
+                                                    nameFilter.trim() ? documents.length : undefined,
+                                                )}
                                         </Typography>
-                                        <Box sx={{ display: 'flex', gap: 1 }}>
+                                        {hasMore && (
                                             <Button
+                                                ref={loadMoreRef}
                                                 size="small"
                                                 variant="outlined"
-                                                disabled={page === 0 || loading}
-                                                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                                                onClick={loadMore}
                                             >
-                                                Previous
+                                                {isLoadingMore ? 'Loading...' : 'Load more'}
                                             </Button>
-                                            <Button
-                                                size="small"
-                                                variant="outlined"
-                                                disabled={!hasMore || loading}
-                                                onClick={() => setPage((p) => p + 1)}
-                                            >
-                                                Next
-                                            </Button>
-                                        </Box>
+                                        )}
                                     </Box>
                                 </CardContent>
                             </Card>
@@ -778,7 +834,6 @@ const Dashboard = () => {
                 </Grid>
             </Grid>
 
-            {/* Accessible Delete Confirmation Dialog */}
             <Dialog
                 open={Boolean(deleteTarget)}
                 onClose={() => !isDeleting && setDeleteTarget(null)}

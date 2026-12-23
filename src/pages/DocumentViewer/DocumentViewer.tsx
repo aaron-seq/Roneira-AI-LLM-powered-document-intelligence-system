@@ -34,24 +34,34 @@ import {
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
+import { deleteDocument } from '../../api/documents';
 import { palette } from '../../styles/palette';
-import { extractErrorMessage } from '../../utils/errors';
+import { DocumentStatus, isInProgress } from '../../utils/documentStatus';
+import { extractErrorMessage, isNotFound, isUnauthorized } from '../../utils/errors';
+import { answerFields, CUT_OFF_NOTE } from '../AIChat/chatHelpers';
+import { POLL_INTERVAL_MS, pollDelayAfterError, startPolling } from '../DocumentUpload/uploadHelpers';
 import {
     buildDocumentChatPayload,
+    ComparisonOutcome,
+    describeComparison,
     formatComparisonPageLabel,
     getPiiNoticeState,
+    isKeywordOnly,
     PiiSummary,
+    unreadPagesNotice,
+    withStoredHistory,
 } from './viewerHelpers';
 
 interface DocumentDetail {
     document_id: string;
-    status: string;
+    status: DocumentStatus;
     filename?: string | null;
     error?: string | null;
     page_count?: number | null;
     word_count?: number | null;
     chunk_count?: number;
     embeddings_are_real?: boolean;
+    ocr_skipped_pages?: number[];
     ai_insights?: {
         summary?: string;
         summary_source?: string;
@@ -62,7 +72,6 @@ interface DocumentDetail {
         original_text?: string;
         metadata?: {
             ocr_pages?: number[];
-            ocr_skipped_pages?: number[];
             [key: string]: unknown;
         };
     } | null;
@@ -82,6 +91,7 @@ interface DocumentChatEntry {
     content: string;
     grounded?: boolean;
     embeddingsAreReal?: boolean;
+    truncated?: boolean;
     sources?: ChatSource[];
     error?: string;
 }
@@ -94,14 +104,13 @@ interface ComparisonChange {
     right_page?: number | null;
 }
 
-interface DocumentComparisonResult {
+interface DocumentComparisonResult extends ComparisonOutcome {
     left_document_id: string;
     right_document_id: string;
     changes: ComparisonChange[];
     added: number;
     removed: number;
     changed: number;
-    similarity: number;
     truncated: boolean;
 }
 
@@ -137,21 +146,26 @@ const DocumentViewer = () => {
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
     const activeDocumentIdRef = useRef(documentId);
+    const historyRequestRef = useRef<AbortController | null>(null);
+    const questionRef = useRef<HTMLInputElement>(null);
 
+    /** Resolves to true once this document is on screen. */
     const fetchDocument = useCallback(async () => {
-        if (!documentId) return;
+        if (!documentId) return false;
         const targetId = documentId;
         setIsLoading(true);
         setLoadError(null);
         try {
             const response = await apiClient.get<DocumentDetail>(`/documents/${targetId}`);
-            if (activeDocumentIdRef.current !== targetId) return;
+            if (activeDocumentIdRef.current !== targetId) return false;
             setDocumentData(response.data);
+            return true;
         } catch (error) {
-            if (activeDocumentIdRef.current !== targetId) return;
+            if (activeDocumentIdRef.current !== targetId) return false;
             const message = extractErrorMessage(error, 'Failed to load this document.');
             setLoadError(message);
             toast.error(message);
+            return false;
         } finally {
             if (activeDocumentIdRef.current === targetId) {
                 setIsLoading(false);
@@ -163,7 +177,8 @@ const DocumentViewer = () => {
     useEffect(() => {
         activeDocumentIdRef.current = documentId;
         if (!documentId) return;
-        let cancelled = false;
+        const historyRequest = new AbortController();
+        historyRequestRef.current = historyRequest;
 
         setDocumentData(null);
         setComparison(null);
@@ -176,33 +191,42 @@ const DocumentViewer = () => {
         setDeleteOpen(false);
         setIsDeleting(false);
 
-        fetchDocument();
-
-        apiClient
-            .get<{ messages?: Array<{ role: string; content: string }> }>(
-                `/memory/doc-${documentId}`,
-            )
-            .then((response) => {
-                if (cancelled) return;
-                const serverMessages = response.data?.messages ?? [];
-                if (serverMessages.length > 0) {
-                    setChatHistory(
-                        serverMessages
-                            .filter((m) => m.role === 'user' || m.role === 'assistant')
-                            .map((m) => ({
-                                role: m.role as 'user' | 'assistant',
-                                content: m.content,
-                            })),
-                    );
-                }
-            })
-            .catch(() => undefined);
+        const loadDocumentThenHistory = async () => {
+            if (!(await fetchDocument())) return;
+            const response = await apiClient.get<{
+                messages?: Array<{ role: string; content: string }>;
+            }>(`/memory/doc-${documentId}`, { signal: historyRequest.signal });
+            // A question may have been asked while this loaded.
+            setChatHistory((prev) => withStoredHistory(response.data?.messages ?? [], prev));
+        };
+        loadDocumentThenHistory().catch(() => undefined);
 
         return () => {
-            cancelled = true;
+            historyRequest.abort();
             activeDocumentIdRef.current = undefined;
         };
     }, [documentId, fetchDocument]);
+
+    const stillProcessing = isInProgress(documentData?.status);
+    useEffect(() => {
+        if (!documentId || !stillProcessing) return;
+        return startPolling(async (stopped) => {
+            try {
+                const response = await apiClient.get<DocumentDetail>(`/documents/${documentId}`);
+                if (!stopped()) setDocumentData(response.data);
+                return POLL_INTERVAL_MS;
+            } catch (error) {
+                if (isUnauthorized(error)) return null;
+                if (!isNotFound(error)) return pollDelayAfterError(error);
+                // Deleted elsewhere while this page waited for it.
+                if (!stopped()) {
+                    setDocumentData(null);
+                    setLoadError(extractErrorMessage(error));
+                }
+                return null;
+            }
+        });
+    }, [documentId, stillProcessing]);
 
     useEffect(() => {
         let cancelled = false;
@@ -283,11 +307,13 @@ const DocumentViewer = () => {
     };
 
     const handleConfirmDelete = async () => {
+        if (!documentId) return;
         const targetId = documentId;
         setIsDeleting(true);
         try {
-            await apiClient.delete(`/documents/${targetId}`);
-            toast.success(`Deleted ${documentData?.filename || targetId}`);
+            const { alreadyGone } = await deleteDocument(targetId);
+            const name = documentData?.filename || targetId;
+            toast.success(alreadyGone ? `${name} was already deleted` : `Deleted ${name}`);
             if (activeDocumentIdRef.current === targetId) navigate('/dashboard');
         } catch (error) {
             toast.error(extractErrorMessage(error, 'Could not delete this document.'));
@@ -300,15 +326,21 @@ const DocumentViewer = () => {
         const targetId = documentId;
         // The session is reused, so a question asked now would be cleared with the rest.
         setIsAnswering(true);
+        // The Clear button is about to be disabled, and keyboard focus would go with it.
+        questionRef.current?.focus();
         try {
             await apiClient.delete(`/memory/doc-${targetId}`);
-        } catch {
-            // Best-effort clear on server memory.
+            if (activeDocumentIdRef.current !== targetId) return;
+            // History still on its way would bring back what was just cleared.
+            historyRequestRef.current?.abort();
+            setChatHistory([]);
+            toast.success('Document conversation cleared.');
+        } catch (error) {
+            if (activeDocumentIdRef.current !== targetId) return;
+            toast.error(extractErrorMessage(error, 'Could not clear this conversation.'));
+        } finally {
+            if (activeDocumentIdRef.current === targetId) setIsAnswering(false);
         }
-        if (activeDocumentIdRef.current !== targetId) return;
-        setIsAnswering(false);
-        setChatHistory([]);
-        toast.success('Document conversation cleared.');
     };
 
     const handleAskQuestion = async () => {
@@ -318,11 +350,8 @@ const DocumentViewer = () => {
         setIsAnswering(true);
         setQuestion('');
 
-        const newHistory: DocumentChatEntry[] = [
-            ...chatHistory,
-            { role: 'user', content: promptText },
-        ];
-        setChatHistory(newHistory);
+        const append = (entry: DocumentChatEntry) => setChatHistory((prev) => [...prev, entry]);
+        append({ role: 'user', content: promptText });
 
         try {
             const response = await apiClient.post(
@@ -336,28 +365,16 @@ const DocumentViewer = () => {
             );
             if (activeDocumentIdRef.current !== targetId) return;
 
-            setChatHistory([
-                ...newHistory,
-                {
-                    role: 'assistant',
-                    content: response.data.message,
-                    grounded: response.data.grounded,
-                    embeddingsAreReal: response.data.embeddings_are_real,
-                    sources: response.data.sources ?? [],
-                },
-            ]);
+            append({
+                role: 'assistant',
+                ...answerFields(response.data),
+                sources: response.data.sources ?? [],
+            });
         } catch (error) {
             if (activeDocumentIdRef.current !== targetId) return;
             const msg = extractErrorMessage(error, 'Failed to get an answer.');
             toast.error(msg);
-            setChatHistory([
-                ...newHistory,
-                {
-                    role: 'assistant',
-                    content: msg,
-                    error: msg,
-                },
-            ]);
+            append({ role: 'assistant', content: msg, error: msg });
         } finally {
             if (activeDocumentIdRef.current === targetId) {
                 setIsAnswering(false);
@@ -378,9 +395,8 @@ const DocumentViewer = () => {
     const metadata = documentData.result?.metadata ?? {};
     const insights = documentData.ai_insights ?? {};
     const ocrPages: number[] = Array.isArray(metadata.ocr_pages) ? metadata.ocr_pages : [];
-    const ocrSkippedPages: number[] = Array.isArray(metadata.ocr_skipped_pages)
-        ? metadata.ocr_skipped_pages
-        : [];
+    const unreadNotice = unreadPagesNotice(documentData.ocr_skipped_pages);
+    const outcome = comparison && describeComparison(comparison);
     const pii = insights.pii;
     const piiNotice = getPiiNoticeState(pii);
     const entities = insights.entities ?? {};
@@ -435,19 +451,19 @@ const DocumentViewer = () => {
                         </Tooltip>
                     )}
 
-                    {ocrSkippedPages.length > 0 && (
-                        <Tooltip title="OCR could not recover text on these pages.">
+                    {unreadNotice && (
+                        <Tooltip title="Searches, answers and comparisons leave out what is on these pages.">
                             <Chip
                                 size="small"
                                 color="warning"
                                 variant="outlined"
                                 icon={<WarningAmber sx={{ fontSize: 16 }} />}
-                                label={`OCR skipped: ${ocrSkippedPages.join(', ')}`}
+                                label={unreadNotice}
                             />
                         </Tooltip>
                     )}
 
-                    {documentData.embeddings_are_real === false && (
+                    {isKeywordOnly(documentData) && (
                         <Tooltip title="No embedding model was loaded when this document was indexed, so it is matched on keywords rather than meaning.">
                             <Chip
                                 size="small"
@@ -479,6 +495,13 @@ const DocumentViewer = () => {
                         Delete
                     </Button>
                 </Stack>
+
+                {stillProcessing && (
+                    <Alert severity="info" role="status" sx={{ mt: 2 }}>
+                        Still processing. This page updates by itself when the document is ready;
+                        until then, questions about it cannot be answered.
+                    </Alert>
+                )}
 
                 {documentData.error && (
                     <Alert severity="error" role="alert" sx={{ mt: 2 }}>
@@ -552,7 +575,9 @@ const DocumentViewer = () => {
                     >
                         {text && text.trim()
                             ? text
-                            : 'No text was extracted from this document.'}
+                            : stillProcessing
+                              ? 'Still processing. The text appears here when it is ready.'
+                              : 'No text was extracted from this document.'}
                     </Typography>
                 </Paper>
             </Grid>
@@ -633,6 +658,15 @@ const DocumentViewer = () => {
                                     >
                                         {entry.content}
                                     </Typography>
+                                    {entry.truncated && (
+                                        <Typography
+                                            variant="caption"
+                                            color="text.secondary"
+                                            sx={{ display: 'block', mt: 0.75 }}
+                                        >
+                                            {CUT_OFF_NOTE}
+                                        </Typography>
+                                    )}
                                 </Paper>
 
                                 {entry.role === 'assistant' && !entry.error && (
@@ -738,6 +772,7 @@ const DocumentViewer = () => {
                         <TextField
                             fullWidth
                             size="small"
+                            inputRef={questionRef}
                             label="Ask a question about the document"
                             value={question}
                             onChange={(e) => setQuestion(e.target.value)}
@@ -808,25 +843,28 @@ const DocumentViewer = () => {
                         </Typography>
                     )}
 
-                    {comparison && (
+                    {comparison && outcome && (
                         <Box sx={{ mt: 2 }}>
                             <Stack
                                 direction="row"
                                 spacing={1}
                                 sx={{ mb: 2, flexWrap: 'wrap', gap: 1 }}
                             >
-                                <Chip
-                                    size="small"
-                                    label={`${Math.round(comparison.similarity * 100)}% unchanged`}
-                                />
+                                <Chip size="small" label={outcome.unchangedLabel} />
                                 <Chip size="small" label={`${comparison.changed} changed`} />
                                 <Chip size="small" label={`${comparison.added} added`} />
                                 <Chip size="small" label={`${comparison.removed} removed`} />
                             </Stack>
 
-                            {comparison.changes.length === 0 && (
-                                <Alert severity="success">
-                                    These documents are identical, paragraph for paragraph.
+                            {outcome.unread && (
+                                <Alert severity="warning" sx={{ mb: 2 }}>
+                                    {outcome.unread}
+                                </Alert>
+                            )}
+
+                            {outcome.noChanges && (
+                                <Alert severity={outcome.unread ? 'info' : 'success'}>
+                                    {outcome.noChanges}
                                 </Alert>
                             )}
 
