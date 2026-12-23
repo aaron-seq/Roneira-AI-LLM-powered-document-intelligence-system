@@ -20,6 +20,9 @@ os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("DEBUG", "true")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-not-used-in-production-abcdef123456")
 os.environ.setdefault("REQUIRE_REAL_EMBEDDINGS", "false")
+# A port where nothing answers. An Ollama on this machine would make the tests
+# slow, and their results depend on its model.
+os.environ["OLLAMA_BASE_URL"] = "http://127.0.0.1:9"
 # Rate limits high enough that ordinary test traffic never trips them; the
 # limiter has its own dedicated test that sets them low.
 os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "10000")
