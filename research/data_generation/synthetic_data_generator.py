@@ -52,9 +52,7 @@ class GenerationConfig:
     question_types: List[str] = field(
         default_factory=lambda: ["factual", "inferential", "analytical"]
     )
-    include_negative_examples: bool = True
     negative_ratio: float = 0.2
-    include_edge_cases: bool = True
     seed: Optional[int] = None
 
     def __post_init__(self):

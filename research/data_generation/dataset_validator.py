@@ -65,7 +65,6 @@ class LeakageReport:
     has_leakage: bool = False
     duplicate_questions: List[Dict[str, Any]] = field(default_factory=list)
     duplicate_contexts: List[Dict[str, Any]] = field(default_factory=list)
-    similar_pairs: List[Dict[str, Any]] = field(default_factory=list)
     leakage_score: float = 0.0  # 0 = no leakage, 1 = severe leakage
 
     def to_dict(self) -> Dict[str, Any]:

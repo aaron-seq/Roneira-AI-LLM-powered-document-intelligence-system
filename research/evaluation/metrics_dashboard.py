@@ -34,8 +34,6 @@ class ChartType(str, Enum):
     BAR = "bar"
     LINE = "line"
     PIE = "pie"
-    RADAR = "radar"
-    HEATMAP = "heatmap"
 
 
 @dataclass
@@ -198,17 +196,6 @@ class MetricsDashboard:
             return "D"
         else:
             return "F"
-
-    def _grade_to_color(self, grade: str) -> str:
-        """Get color for grade."""
-        colors = {
-            "A": "#28a745",  # Green
-            "B": "#17a2b8",  # Cyan
-            "C": "#ffc107",  # Yellow
-            "D": "#fd7e14",  # Orange
-            "F": "#dc3545",  # Red
-        }
-        return colors.get(grade, "#6c757d")
 
     def export_to_html(self, output_path: str) -> str:
         """
