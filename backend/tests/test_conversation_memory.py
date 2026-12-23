@@ -8,6 +8,7 @@ their own history.
 from __future__ import annotations
 
 import asyncio
+import time
 from uuid import uuid4
 
 import pytest
@@ -146,3 +147,61 @@ class TestEachUserHasTheirOwnConversation:
             conversation_key("None", "ann"),
         }
         assert len(keys) == 5
+
+
+class TestDeletingADocumentForgetsItsConversation:
+    @staticmethod
+    def _upload(client, headers) -> str:
+        document_id = client.post(
+            "/api/documents/upload",
+            headers=headers,
+            files={"file": ("lease.txt", b"The rent is 900 dollars a month.")},
+            data={"enhance_with_ai": "false"},
+        ).json()["document_id"]
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            body = client.get(
+                f"/api/documents/{document_id}/status", headers=headers
+            ).json()
+            if body["status"] in ("completed", "failed"):
+                return document_id
+            time.sleep(0.05)
+        raise AssertionError("the document never finished")
+
+    def test_only_the_owners_conversation_goes(
+        self, client, auth_headers, admin_headers, prompts
+    ):
+        document_id = self._upload(client, auth_headers)
+        session = f"doc-{document_id}"
+        _ask(client, auth_headers, session, "The rent is 900.")
+        _ask(client, admin_headers, session, "Hello.")
+
+        refused = client.delete(f"/api/documents/{document_id}", headers=admin_headers)
+        assert refused.status_code == 404
+        assert len(_history(client, auth_headers, session)) == 2
+
+        deleted = client.delete(f"/api/documents/{document_id}", headers=auth_headers)
+        assert deleted.json() == {"document_id": document_id, "deleted": True}
+        assert _history(client, auth_headers, session) == []
+        assert len(_history(client, admin_headers, session)) == 2
+
+    def test_a_failure_to_clear_does_not_fail_the_delete(
+        self, client, app, auth_headers, monkeypatch, caplog
+    ):
+        document_id = self._upload(client, auth_headers)
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("memory store is gone")
+
+        monkeypatch.setattr(app.state.container.chat_service, "clear_session", broken)
+        with caplog.at_level("WARNING", logger="backend.services.chat_service"):
+            response = client.delete(
+                f"/api/documents/{document_id}", headers=auth_headers
+            )
+        assert response.status_code == 200
+        assert response.json()["deleted"] is True
+        assert any(
+            document_id in r.getMessage()
+            for r in caplog.records
+            if r.name == "backend.services.chat_service" and r.levelname == "ERROR"
+        )

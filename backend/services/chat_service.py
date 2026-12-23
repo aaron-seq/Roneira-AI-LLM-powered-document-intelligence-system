@@ -292,6 +292,19 @@ class ChatService:
         async with self._session_lock(key):
             return await self.memory.clear_session(key)
 
+    async def forget_document(self, document_id: str, owner_id: Optional[str]) -> None:
+        """Clear the conversation the document viewer keeps for a document.
+
+        It quotes a document that has just been deleted. Never raises: the
+        delete has already succeeded.
+        """
+        try:
+            await self.clear_session(f"doc-{document_id}", owner_id)
+        except Exception:
+            logger.exception(
+                "Could not clear the conversation of deleted document %s", document_id
+            )
+
     async def search_documents(
         self,
         query: str,
