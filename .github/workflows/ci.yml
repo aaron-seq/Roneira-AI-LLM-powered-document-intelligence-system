@@ -1,9 +1,4 @@
-# Continuous integration for the code that actually ships.
-#
-# The previous pipeline linted, type-checked and tested `app/` — a legacy tree
-# the running service does not import — while `backend/`, which uvicorn
-# serves, was never checked. CI was green while the application could not even
-# be imported. Every job below targets `backend/` and the frontend.
+# Continuous integration for the service in backend/ and the web app in src/.
 
 name: CI
 
@@ -329,54 +324,59 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Verify the image serves health
+      - name: The container becomes live, then ready
         run: |
           docker run -d --name roneira-ci -p 8000:8000 \
             -e SECRET_KEY=docker-ci-secret-key-0123456789abcdefghij \
             -e ENVIRONMENT=development \
             roneira-document-intelligence:ci
-          # Two probes, two very different budgets — which is the point of
-          # having both.
-          #
-          # Liveness no longer waits on the model downloads: they run in a
-          # background task, so the server accepts connections as soon as the
-          # database and vector store are up. This loop used to need 180
-          # attempts because ~170MB of models were fetched inside the lifespan
-          # before anything was served at all.
-          #
-          # Readiness does wait for them, so it keeps a generous budget. A run
-          # where liveness takes more than a few seconds means something has
-          # moved back into the startup path.
-          fail() {
-            echo "$1"
+
+          # Liveness must not wait for the model download, so it gets a short
+          # limit. Readiness does wait for it.
+          wait_for() {
+            for second in $(seq 1 "$2"); do
+              if curl -fsS "http://127.0.0.1:8000/api/health/$1" > /dev/null 2>&1; then
+                echo "$1 after ${second}s"
+                return 0
+              fi
+              docker ps -q --filter name=roneira-ci | grep -q . || break
+              sleep 1
+            done
+            echo "Not $1 within $2 s"
             docker logs roneira-ci
-            docker rm -f roneira-ci
-            exit 1
+            return 1
           }
+          wait_for live 30
+          wait_for ready 180
+          docker rm -f roneira-ci
 
-          running() {
-            docker ps -q --filter name=roneira-ci --filter status=running | grep -q .
-          }
+      - name: Build the image with the models inside
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          target: production
+          build-args: BAKE_MODELS=true
+          push: false
+          load: true
+          tags: roneira-document-intelligence:baked
+          cache-from: type=gha
 
-          live=""
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8000/api/health/live > /dev/null; then
-              echo "Container is live after ${attempt}s"
-              live=yes
-              break
-            fi
-            running || fail "Container exited during startup."
-            sleep 1
-          done
-          [ -n "$live" ] || fail "Container never became live within 30s."
-
-          for attempt in $(seq 1 180); do
-            if curl -fsS http://127.0.0.1:8000/api/health/ready > /dev/null; then
-              echo "Container is ready after ${attempt}s"
-              docker rm -f roneira-ci
+      - name: With the models inside, it becomes ready without a network
+        run: |
+          docker run -d --name roneira-baked --network none \
+            -e SECRET_KEY=docker-ci-secret-key-0123456789abcdefghij \
+            -e ENVIRONMENT=development \
+            -e REQUIRE_REAL_EMBEDDINGS=true \
+            roneira-document-intelligence:baked
+          for second in $(seq 1 60); do
+            if docker exec roneira-baked \
+              curl -fsS http://127.0.0.1:8000/api/health/ready > /dev/null 2>&1; then
+              echo "ready after ${second}s"
+              docker exec roneira-baked curl -fsS http://127.0.0.1:8000/api/health
+              docker image ls roneira-document-intelligence
               exit 0
             fi
-            running || fail "Container exited while loading models."
             sleep 1
           done
-          fail "Container never became ready."
+          docker logs roneira-baked
+          exit 1

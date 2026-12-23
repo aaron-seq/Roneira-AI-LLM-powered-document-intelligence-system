@@ -181,6 +181,16 @@ def build_production(**overrides) -> Settings:
     return Settings(**{**defaults, **overrides})
 
 
+def test_the_docker_image_bakes_the_default_models():
+    """Other weights would not be used, and the container would download again."""
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    baked = dict(re.findall(r"^ARG (\w+_MODEL)=(.+)$", dockerfile, re.MULTILINE))
+    assert baked == {
+        "EMBEDDING_MODEL": Settings.model_fields["embedding_model"].default,
+        "RERANK_MODEL": Settings.model_fields["rerank_model"].default,
+    }
+
+
 class TestProductionHardening:
     """Unsafe production configurations must fail at startup, not silently."""
 

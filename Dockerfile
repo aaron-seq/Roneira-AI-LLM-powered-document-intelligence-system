@@ -1,9 +1,5 @@
-# Container image for the Document Intelligence API.
-#
-# The previous file's `production` stage ran `app.main:app` and copied only
-# `app/` and `config.py` — a tree the service does not use — while the
-# `development` stage ran `backend.main:app`. Production and development were
-# two different applications. Both stages now build and run the same code.
+# Container image for the Document Intelligence API. The production and
+# development stages run the same application.
 
 # ---------------------------------------------------------------- builder
 FROM python:3.11-slim AS builder
@@ -26,6 +22,24 @@ RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip \
     && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
 
+# ---------------------------------------------------------------- models
+# With --build-arg BAKE_MODELS=true the model weights (about 180 MB) go into the
+# image, and a container needs no download and no network to become ready. Off by
+# default, because the build then needs huggingface.co. Without it, or for any
+# other model, the service downloads what it needs when it starts.
+#
+# A stage of its own, so a change to the application does not download them again.
+FROM builder AS models
+
+ARG BAKE_MODELS=false
+ARG EMBEDDING_MODEL=all-MiniLM-L6-v2
+ARG RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
+ENV HF_HOME=/opt/models
+RUN mkdir -p "$HF_HOME" \
+    && if [ "$BAKE_MODELS" = "true" ]; then \
+        /opt/venv/bin/python -c "from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer('$EMBEDDING_MODEL'); CrossEncoder('$RERANK_MODEL')"; \
+    fi
+
 # ------------------------------------------------------------------- base
 # Shared runtime layer: interpreter, OS packages, user, directories.
 FROM python:3.11-slim AS base
@@ -33,6 +47,7 @@ FROM python:3.11-slim AS base
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app \
+    HF_HOME=/opt/models \
     PATH="/opt/venv/bin:$PATH"
 
 # curl for the healthcheck; libmagic for content-type sniffing on upload;
@@ -46,6 +61,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd --create-home --shell /bin/bash --uid 1000 app
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=models --chown=app:app /opt/models /opt/models
 
 WORKDIR /app
 
@@ -59,8 +75,7 @@ FROM base AS production
 COPY --chown=app:app backend/ ./backend/
 COPY --chown=app:app gunicorn.conf.py ./
 # Migrations are applied at startup (DB_AUTO_MIGRATE, default on), so the
-# revision scripts have to be in the image. Without these two lines the
-# container starts, fails to find alembic.ini, and never serves.
+# revision scripts have to be in the image.
 COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app migrations/ ./migrations/
 
@@ -70,8 +85,7 @@ EXPOSE 8000
 
 # Liveness must not depend on the database: a transient DB outage should not
 # make the orchestrator kill an otherwise healthy container. It does not
-# depend on the embedding model either — that loads in a background task, so
-# the start period covers process start rather than a ~170MB download. Gate
+# depend on the embedding model either, which loads in the background. Gate
 # *traffic* on /api/health/ready, which does wait for the model.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/api/health/live || exit 1

@@ -55,6 +55,16 @@ Readiness resolves either way. A model that cannot be downloaded at all leaves
 the service keyword-only and **ready** rather than failing readiness forever,
 so a deployment with no model access still passes its health check.
 
+A new container downloads the model weights (about 180 MB) before it is ready.
+To put them in the image instead, so it needs no download and no network:
+
+```bash
+docker build --target production --build-arg BAKE_MODELS=true -t roneira:latest .
+```
+
+The build then needs `huggingface.co`. If you change `EMBEDDING_MODEL` or
+`RERANK_MODEL`, pass the same names as build arguments.
+
 `/api/health` reporting `degraded` is a real signal, not noise. It means the
 service is answering requests while something is wrong — usually a missing
 embedding model (search is keyword-only) or an unreachable LLM (no summaries).
