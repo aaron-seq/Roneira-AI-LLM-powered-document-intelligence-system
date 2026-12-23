@@ -273,6 +273,11 @@ class TestChatGrounding:
         # them directly — but they must not be presented as a cited answer.
         assert response.sources, "relevant passages should still be surfaced"
         assert "unavailable" in response.message.lower()
+        assert "sources below" in response.message
+
+        unsearched = await service.chat("What is the invoice total?", use_rag=False)
+        assert unsearched.sources == []
+        assert "sources below" not in unsearched.message
 
     @pytest.mark.asyncio
     async def test_llm_failure_does_not_leak_internals_into_the_answer(self):
