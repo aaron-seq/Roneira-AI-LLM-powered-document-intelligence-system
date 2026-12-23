@@ -1,9 +1,6 @@
-"""HTTP middleware: request correlation, security headers, and metrics.
+"""HTTP middleware: correlation IDs, security headers, metrics, and request limits.
 
-The frontend already sent ``X-Correlation-ID`` on every request and the global
-exception handler already read ``request.state.correlation_id`` — but nothing
-populated it, so every error log said ``correlation_id: unknown``. This closes
-that loop and adds the response hardening a browser-facing API needs.
+``create_application`` in ``backend.main`` decides the order.
 """
 
 from __future__ import annotations
@@ -11,13 +8,14 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from typing import Callable
+from typing import Callable, Optional
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
+from backend.api.security import verified_subject
 from backend.observability.structured_logging import (
     correlation_id_var,
     request_path_var,
@@ -45,10 +43,8 @@ SECURITY_HEADERS = {
 }
 
 #: The one exception to "never its own HTML". FastAPI serves Swagger UI and
-#: ReDoc as HTML that pulls its script and stylesheet from jsdelivr, so the
-#: blanket ``default-src 'none'`` above blocked both and ``/api/docs`` — the
-#: first thing the README tells you to open — rendered as an empty page.
-#: These two paths get a CSP scoped to exactly what those pages load.
+#: ReDoc as HTML that pulls its script and stylesheet from jsdelivr, so these
+#: pages get a CSP scoped to exactly what they load.
 _DOCS_CSP = (
     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
     "script-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; "
@@ -168,8 +164,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     """Fixed-window per-client rate limiting.
 
     Document processing and LLM inference are the most expensive things this
-    service does and both were previously reachable without any budget: one
-    client could saturate the worker pool indefinitely.
+    service does, and one client must not be able to occupy the worker.
 
     Scope: counters live in this process, so with N replicas the effective
     limit is N x the configured value. That is the same guarantee slowapi's
@@ -194,18 +189,21 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._buckets: dict = {}
 
     def _client_key(self, request: Request) -> str:
-        """Identify the caller, preferring the authenticated subject.
+        """Identify the caller by verified subject, otherwise by peer address.
 
-        Falls back to the peer address. ``X-Forwarded-For`` is deliberately
-        NOT trusted: unless the proxy is known to overwrite it, any client can
-        set it and reset its own budget.
+        Sign-in always counts against the address: whoever is guessing a
+        password must not get a second budget from an account they hold.
+
+        ``X-Forwarded-For`` is not read here, because any client can send it.
+        Behind a proxy, set ``FORWARDED_ALLOW_IPS`` to the proxy's address: the
+        ASGI server then replaces the peer address with the forwarded one.
         """
-        auth = request.headers.get("authorization", "")
-        if auth.startswith("Bearer "):
-            # Hash so tokens never become dictionary keys or appear in a dump.
-            return "t:" + str(hash(auth[7:]))
-        client = request.client
-        return f"ip:{client.host}" if client else "ip:unknown"
+        subject: Optional[str] = None
+        if not request.url.path.startswith("/api/auth/"):
+            subject = verified_subject(request)
+        if subject is not None:
+            return f"user:{subject}"
+        return f"ip:{request.client.host if request.client else 'unknown'}"
 
     def _limit_for(self, path: str) -> int:
         if any(path.startswith(prefix) for prefix in self.expensive_paths):
@@ -238,8 +236,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             logger.warning(
                 "Rate limit exceeded for %s on %s (%s/%s)", key, path, count, limit
             )
-            from starlette.responses import JSONResponse
-
             return JSONResponse(
                 status_code=429,
                 content={
