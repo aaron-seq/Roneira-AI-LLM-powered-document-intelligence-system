@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from backend.observability.structured_logging import StructuredFormatter
+from backend.observability.structured_logging import StructuredFormatter, TextFormatter
 
 #: Libraries that log at INFO on every request and drown out our own output.
 NOISY_LOGGERS = {
@@ -54,7 +54,7 @@ def setup_telemetry(level: str = "INFO", json_logs: bool = False) -> None:
         handler.setFormatter(StructuredFormatter(service_name="roneira"))
     else:
         handler.setFormatter(
-            logging.Formatter(
+            TextFormatter(
                 fmt="%(asctime)s %(levelname)-8s %(name)s | %(message)s",
                 datefmt="%H:%M:%S",
             )
