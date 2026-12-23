@@ -75,6 +75,11 @@ class TestMarkdownExport:
         assert "Nothing is redacted" in markdown
         assert "123-45-6789" in markdown
 
+    def test_pages_that_were_not_read_are_named(self):
+        document = {**DOCUMENT, "ocr_skipped_pages": [3, 7]}
+        assert "Page(s) 3, 7 could not be read" in render_markdown(document)
+        assert "could not be read" not in render_markdown(DOCUMENT)
+
     def test_a_keyword_only_index_is_disclosed(self):
         markdown = render_markdown({**DOCUMENT, "embeddings_are_real": False})
 
@@ -132,6 +137,18 @@ class TestComparisonExport:
         markdown = render_comparison_markdown({**self.COMPARISON, "changes": [change]})
 
         assert f"## Changed{label}\n" in markdown
+
+    def test_names_the_pages_that_were_not_compared(self):
+        markdown = render_comparison_markdown(
+            {
+                **self.COMPARISON,
+                "left_unread_pages": [2, 3],
+                "right_unread_pages": [],
+            }
+        )
+        assert "not compared: page(s) 2, 3 of v1.txt." in markdown
+        assert "of v2.txt" not in markdown
+        assert "not compared" not in render_comparison_markdown(self.COMPARISON)
 
     def test_says_the_result_is_not_generated(self):
         assert "nothing here is generated" in render_comparison_markdown(self.COMPARISON)

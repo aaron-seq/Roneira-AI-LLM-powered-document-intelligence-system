@@ -107,11 +107,12 @@ class TestComparison:
         assert result["changes"] == []
 
 
-def _upload(client, headers, name, body):
+def _upload(client, headers, name, body, content_type="text/plain"):
+    data = body.encode() if isinstance(body, str) else body
     response = client.post(
         "/api/documents/upload",
         headers=headers,
-        files={"file": (name, body.encode(), "text/plain")},
+        files={"file": (name, data, content_type)},
     )
     assert response.status_code == 202, response.text
     document_id = response.json()["document_id"]
@@ -144,6 +145,50 @@ class TestComparisonEndpoint:
         assert body["left_filename"] == "contract_v1.txt"
         assert body["changes"], "the documents differ"
         assert body["similarity"] < 1.0
+
+    def test_pages_that_could_not_be_read_are_reported(
+        self, client, auth_headers, monkeypatch, minimal_pdf_bytes
+    ):
+        """Equal text is not an equal document when a page of it is missing."""
+        import backend.common.helpers as helpers
+
+        clause = "Payment terms are net 30 days from invoice date."
+        ids = []
+        for failed_pages in ([2], []):
+            monkeypatch.setattr(
+                helpers,
+                "_extract_pdf_sync",
+                lambda _path, failed=failed_pages: ({1: clause}, 1 + len(failed), failed),
+            )
+            ids.append(
+                _upload(
+                    client,
+                    auth_headers,
+                    f"v{len(ids) + 1}.pdf",
+                    minimal_pdf_bytes,
+                    "application/pdf",
+                )
+            )
+
+        params = {"left": ids[0], "right": ids[1]}
+        body = client.get(
+            "/api/documents/compare", headers=auth_headers, params=params
+        ).json()
+        assert body["similarity"] == 1.0
+        assert body["left_unread_pages"] == [2]
+        assert body["right_unread_pages"] == []
+
+        report = client.get(
+            "/api/documents/compare",
+            headers=auth_headers,
+            params={**params, "fmt": "markdown"},
+        ).text
+        assert "page(s) 2 of v1.pdf" in report
+
+        status = client.get(f"/api/documents/{ids[0]}/status", headers=auth_headers)
+        assert status.json()["ocr_skipped_pages"] == [2]
+        export = client.get(f"/api/documents/{ids[0]}/export", headers=auth_headers)
+        assert "Page(s) 2 could not be read" in export.text
 
     def test_the_diff_runs_off_the_event_loop(self, client, auth_headers, monkeypatch):
         """#76: a large diff is CPU-bound and would stall every other request."""

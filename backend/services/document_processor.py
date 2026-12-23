@@ -330,6 +330,7 @@ class DocumentProcessorService:
                 error=str(exc),
                 exc_info=True,
             )
+            refused = getattr(exc, "metadata", None)
             # Only extraction errors are written for the uploader. Anything else
             # can carry paths or driver text, so it stays in the log above.
             await self.repository.mark_failed(
@@ -338,6 +339,7 @@ class DocumentProcessorService:
                 if isinstance(exc, TextExtractionError)
                 else "This document could not be processed because of a server "
                 "error. Please try uploading it again.",
+                doc_metadata=refused and {**refused, "filename": filename},
             )
             await self._maybe_delete_source(document_id, file_path)
             await self._notify(document_id, progress_callback)

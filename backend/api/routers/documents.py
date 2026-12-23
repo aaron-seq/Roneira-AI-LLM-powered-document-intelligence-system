@@ -227,6 +227,8 @@ async def compare(
     )
     result["left_filename"] = documents["left"].filename
     result["right_filename"] = documents["right"].filename
+    for side, document in documents.items():
+        result[f"{side}_unread_pages"] = document.to_status_dict()["ocr_skipped_pages"]
 
     if fmt == "markdown":
         return PlainTextResponse(
@@ -248,6 +250,8 @@ async def compare(
         left_paragraphs=result["left_paragraphs"],
         right_paragraphs=result["right_paragraphs"],
         similarity=result["similarity"],
+        left_unread_pages=result["left_unread_pages"],
+        right_unread_pages=result["right_unread_pages"],
         truncated=result["truncated"],
     )
 

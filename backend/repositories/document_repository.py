@@ -183,7 +183,13 @@ class DocumentRepository:
             await session.refresh(document)
             return document
 
-    async def mark_failed(self, document_id: str, error: str) -> None:
+    async def mark_failed(
+        self,
+        document_id: str,
+        error: str,
+        *,
+        doc_metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """Record a processing failure with its reason.
 
         One statement, so a delete can't land between a read and the write.
@@ -198,6 +204,7 @@ class DocumentRepository:
                     # Errors can carry stack-trace-sized payloads; keep them bounded.
                     error=error[:4000],
                     completed_at=datetime.utcnow(),
+                    **({"doc_metadata": doc_metadata} if doc_metadata else {}),
                 )
             )
 

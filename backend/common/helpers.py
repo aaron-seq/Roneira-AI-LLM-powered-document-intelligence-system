@@ -94,7 +94,7 @@ def iter_pages(content: str) -> List[Tuple[Optional[int], str]]:
 
 #: Extensions handled by a text extractor.
 TEXT_EXTENSIONS = {".txt", ".md", ".csv"}
-#: Image formats that need OCR, which is not wired into the pipeline yet.
+#: Image formats, read with OCR.
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tiff", ".tif"}
 
 
@@ -104,7 +104,12 @@ class TextExtractionError(Exception):
     The message is written for the person who uploaded the file and is
     surfaced verbatim on the document record, so it must not quote a library's
     exception: those name server paths. Chain it with ``from`` for the log.
+    ``metadata`` is stored on the document that was refused.
     """
+
+    def __init__(self, message: str, metadata: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.metadata = metadata
 
 
 async def extract_text_from_file(file_path: str) -> Tuple[str, Dict[str, Any]]:
@@ -150,7 +155,8 @@ async def extract_text_from_file(file_path: str) -> Tuple[str, Dict[str, Any]]:
         if unavailable_reason:
             raise TextExtractionError(
                 "No text could be read from this scanned PDF because OCR is "
-                f"unavailable: {unavailable_reason}"
+                f"unavailable: {unavailable_reason}",
+                metadata=metadata,
             )
         raise TextExtractionError(
             "No text could be read from this document. It may be a scan "
@@ -227,6 +233,9 @@ async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
     )
     metadata: Dict[str, Any] = {"pages": page_count, "word_count": 0}
 
+    #: Pages whose text is missing: a reader must not take the result as complete.
+    unread = set(failed_pages)
+
     # A page whose text layer is empty or near-empty is a scan. Read it with
     # OCR rather than letting it contribute nothing, which previously made a
     # scanned document either fail outright or index as blank.
@@ -238,19 +247,28 @@ async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
     if scanned:
         available, reason = ocr_availability()
         if available:
-            recovered = await ocr_pdf_pages(file_path, scanned)
-            for page_number, page_text in recovered.items():
-                pages[page_number] = page_text
+            if len(scanned) > MAX_OCR_PAGES:
+                logger.warning(
+                    "Document has %s pages needing OCR; processing the first %s.",
+                    len(scanned),
+                    MAX_OCR_PAGES,
+                )
+            try:
+                read = await ocr_pdf_pages(file_path, scanned[:MAX_OCR_PAGES])
+            except Exception as exc:
+                logger.warning("OCR failed for %s: %s", file_path, exc)
+                read = {}
+            unread.update(set(scanned) - set(read))
+            recovered = {number: body for number, body in read.items() if body.strip()}
+            pages.update(recovered)
             if recovered:
                 # Surfaced on the document so a reader knows which pages were
                 # machine-read rather than extracted, and can weigh them.
                 metadata["ocr_pages"] = sorted(recovered)
                 metadata["ocr_engine"] = reason
-            if len(scanned) > MAX_OCR_PAGES:
-                metadata["ocr_skipped_pages"] = scanned[MAX_OCR_PAGES:]
         else:
             metadata["ocr_unavailable_reason"] = reason
-            metadata["pages_without_text_layer"] = scanned
+            unread.update(scanned)
 
     text = _normalise_whitespace(
         "\n".join(
@@ -260,10 +278,8 @@ async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
         )
     )
     metadata["word_count"] = len(text.split())
-    if failed_pages:
-        # Recorded on the document so a partial result is visible rather than
-        # passing as complete.
-        metadata["failed_pages"] = failed_pages
+    if unread:
+        metadata["ocr_skipped_pages"] = sorted(unread)
 
     return text, metadata
 
@@ -279,7 +295,8 @@ async def _extract_from_image(file_path: str) -> Tuple[str, Dict[str, Any]]:
     if not available:
         raise TextExtractionError(
             f"This is an image, so it needs OCR to be read, and OCR is not "
-            f"available: {reason}"
+            f"available: {reason}",
+            metadata={"ocr_unavailable_reason": reason},
         )
 
     text = await ocr_image_file(file_path)

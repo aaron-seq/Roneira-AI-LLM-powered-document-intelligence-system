@@ -147,8 +147,7 @@ def _ocr_pdf_pages_sync(file_path: str, page_numbers: List[int]) -> Dict[int, st
                     text = _image_to_text(image)
                 finally:
                     image.close()
-                if text.strip():
-                    results[page_number] = text
+                results[page_number] = text
             except Exception as exc:
                 # One bad page must not lose the rest of the document.
                 logger.warning("OCR failed on page %s: %s", page_number, exc)
@@ -162,24 +161,15 @@ def _ocr_pdf_pages_sync(file_path: str, page_numbers: List[int]) -> Dict[int, st
 async def ocr_pdf_pages(file_path: str, page_numbers: List[int]) -> Dict[int, str]:
     """OCR selected pages of a PDF.
 
-    Returns a ``{page_number: text}`` map containing only pages that produced
-    text. Missing pages are not an error — a genuinely blank scan yields
-    nothing, and that is a real answer.
+    Returns ``{page_number: text}`` for the pages that were read. A blank page
+    has empty text; a page that failed is absent.
     """
     if not page_numbers or not ocr_is_available() or pypdfium2 is None:
         return {}
 
-    capped = page_numbers[:MAX_OCR_PAGES]
-    if len(page_numbers) > MAX_OCR_PAGES:
-        logger.warning(
-            "Document has %s pages needing OCR; processing the first %s.",
-            len(page_numbers),
-            MAX_OCR_PAGES,
-        )
-
     # tesseract and page rendering are blocking and CPU-bound; keep them off
     # the event loop so the API stays responsive during a large upload.
-    return await asyncio.to_thread(_ocr_pdf_pages_sync, file_path, capped)
+    return await asyncio.to_thread(_ocr_pdf_pages_sync, file_path, page_numbers)
 
 
 async def ocr_image_file(file_path: str) -> Optional[str]:

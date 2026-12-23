@@ -112,7 +112,11 @@ class DocumentStatusResponse(BaseModel):
     size_bytes: int = 0
     checksum: Optional[str] = None
     ocr_skipped_pages: List[int] = Field(
-        default_factory=list, description="Pages with no text layer that were not read"
+        default_factory=list,
+        description=(
+            "Pages whose text is missing: OCR was off, failed or past its page "
+            "limit, or the page could not be opened"
+        ),
     )
 
     embeddings_are_real: bool = Field(
@@ -198,7 +202,18 @@ class DocumentComparisonResponse(BaseModel):
     right_paragraphs: int = 0
     similarity: float = Field(
         default=1.0,
-        description="1.0 when the documents are paragraph-for-paragraph identical",
+        description=(
+            "1.0 when the text that was read is identical, paragraph for "
+            "paragraph; see left_unread_pages and right_unread_pages"
+        ),
+    )
+    left_unread_pages: List[int] = Field(
+        default_factory=list,
+        description="Pages of the left document that could not be read or compared",
+    )
+    right_unread_pages: List[int] = Field(
+        default_factory=list,
+        description="Pages of the right document that could not be read or compared",
     )
     truncated: bool = Field(
         default=False, description="True when more changes exist than were returned"
