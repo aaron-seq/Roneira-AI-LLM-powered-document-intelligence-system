@@ -12,7 +12,7 @@ from backend.services.document_processor import DocumentProcessorService
 from backend.services.local_llm_service import LocalLLMService
 from backend.services.retrieval_service import RetrievalService
 from backend.services.vector_store_service import VectorStoreService
-from backend.utils.exceptions import AppError
+from backend.utils.exceptions import AppError, ProcessingError
 
 OWNER = "owner"
 TEXT = "The zebra lease ends on 4 March 2027. Rent is 900 dollars a month."
@@ -343,3 +343,36 @@ class TestVectorsLeftBehind:
                 await clean_up()
             assert await _vector_count(processor) == 0
             assert not _left_behind(caplog)
+
+
+class TestDeletingTheOriginalFile:
+    @pytest.mark.asyncio
+    async def test_the_document_stays_until_its_file_is_gone(self, tmp_path, monkeypatch):
+        import backend.services.document_processor as module
+
+        async with _services(tmp_path) as processor:
+            source = await _add(processor, tmp_path)
+
+            def denied(path):
+                raise PermissionError(13, "Permission denied", path)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(module.os, "remove", denied)
+                with pytest.raises(ProcessingError) as excinfo:
+                    await processor.delete_document("doc", OWNER)
+            assert str(tmp_path) not in str(excinfo.value)
+            assert source.exists()
+
+            kept = await processor.repository.get("doc")
+            assert kept.status.value == "failed"
+            assert kept.error == module.DELETE_UNFINISHED
+
+            assert await processor.delete_document("doc", OWNER) is True
+            assert not source.exists()
+            assert await processor.repository.get("doc") is None
+
+    @pytest.mark.asyncio
+    async def test_a_file_that_is_already_gone_is_fine(self, tmp_path):
+        async with _services(tmp_path) as processor:
+            (await _add(processor, tmp_path)).unlink()
+            assert await processor.delete_document("doc", OWNER) is True

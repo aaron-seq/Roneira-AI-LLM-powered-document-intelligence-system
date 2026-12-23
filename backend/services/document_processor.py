@@ -730,22 +730,19 @@ class DocumentProcessorService:
                     "The search index could not be updated, so the document was "
                     "not deleted. Please try again."
                 )
-            deleted = await self.repository.delete(document_id, owner_id=owner_id)
-
-            if deleted and storage_path:
+            if storage_path:
                 try:
                     os.remove(storage_path)
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
-                    logger.warning(
-                        "Could not delete source file",
-                        document_id=document_id,
-                        storage_path=storage_path,
-                        error=str(exc),
-                    )
-
-            return deleted
+                    # The row holds the only record of where this file is.
+                    raise ProcessingError(
+                        "The original file could not be removed, so the document "
+                        "was not deleted. Please try again.",
+                        original_error=exc,
+                    ) from exc
+            return await self.repository.delete(document_id, owner_id=owner_id)
         except Exception:
             if document_id in self._in_flight:
                 # The task still has to stop; it marks the row when it does.
