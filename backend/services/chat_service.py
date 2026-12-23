@@ -237,7 +237,7 @@ class ChatService:
                     "verify independently.\n\n"
                 )
             response_text = preamble + response_text
-        elif llm_failed:
+        elif llm_failed and retrieved_anything:
             response_text += (
                 " The sources below are the closest matches in your documents; "
                 "read them directly to verify."
