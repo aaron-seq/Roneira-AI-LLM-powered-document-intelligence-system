@@ -36,6 +36,7 @@ import toast from 'react-hot-toast';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { deleteDocument } from '../../api/documents';
 import { palette } from '../../styles/palette';
+import { DocumentStatus, isInProgress } from '../../utils/documentStatus';
 import { extractErrorMessage, isNotFound, isUnauthorized } from '../../utils/errors';
 import { answerFields, CUT_OFF_NOTE } from '../AIChat/chatHelpers';
 import { POLL_INTERVAL_MS, pollDelayAfterError, startPolling } from '../DocumentUpload/uploadHelpers';
@@ -46,7 +47,6 @@ import {
     formatComparisonPageLabel,
     getPiiNoticeState,
     isKeywordOnly,
-    isStillProcessing,
     PiiSummary,
     unreadPagesNotice,
     withStoredHistory,
@@ -54,7 +54,7 @@ import {
 
 interface DocumentDetail {
     document_id: string;
-    status: string;
+    status: DocumentStatus;
     filename?: string | null;
     error?: string | null;
     page_count?: number | null;
@@ -207,7 +207,7 @@ const DocumentViewer = () => {
         };
     }, [documentId, fetchDocument]);
 
-    const stillProcessing = isStillProcessing(documentData?.status);
+    const stillProcessing = isInProgress(documentData?.status);
     useEffect(() => {
         if (!documentId || !stillProcessing) return;
         return startPolling(async (stopped) => {

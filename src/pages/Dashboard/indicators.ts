@@ -108,11 +108,8 @@ export function getStatusMeta(status?: string | null): DocumentStatusMeta {
         case 'failed':
             return { label: 'FAILED', tone: 'error' };
         case 'processing':
-        case 'analyzing':
-        case 'enhancing':
             return { label: normalized.toUpperCase(), tone: 'warning' };
         case 'queued':
-        case 'pending':
             return { label: normalized.toUpperCase(), tone: 'info' };
         default:
             return { label: (normalized || 'unknown').toUpperCase(), tone: 'default' };

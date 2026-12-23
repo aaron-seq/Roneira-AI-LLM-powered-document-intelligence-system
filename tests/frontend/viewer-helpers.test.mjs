@@ -6,7 +6,6 @@ import {
     formatComparisonPageLabel,
     getPiiNoticeState,
     isKeywordOnly,
-    isStillProcessing,
     unreadPagesNotice,
     withStoredHistory,
 } from '../../src/pages/DocumentViewer/viewerHelpers.ts';
@@ -55,13 +54,6 @@ test('getPiiNoticeState says when only the first part of the text was checked', 
     assert.match(found.message, /only the first part of the text was checked/i);
 });
 
-test('the viewer waits for a document only while the server still works on it', () => {
-    for (const status of ['queued', 'processing']) assert.equal(isStillProcessing(status), true);
-    for (const status of ['completed', 'failed', '', undefined]) {
-        assert.equal(isStillProcessing(status), false);
-    }
-});
-
 test('an index is called keyword-only once there is an index', () => {
     const lexical = (status) => isKeywordOnly({ status, embeddings_are_real: false });
     assert.equal(lexical('completed'), true);
@@ -106,6 +98,16 @@ test('documents are called identical only when every page of both was read', () 
     });
     assert.equal(changed.noChanges, null);
     assert.match(changed.unread, /read: page 4 of the other document\.$/);
+});
+
+test('a document that changed is never called 100% unchanged', () => {
+    const label = (similarity, changes) => describeComparison({ similarity, changes }).unchangedLabel;
+    assert.equal(label(0.9967, [{}]), '99% unchanged');
+    // The server rounds one change in tens of thousands of paragraphs up to 1.
+    assert.equal(label(1, [{}]), '99% unchanged');
+    assert.equal(label(1, []), '100% unchanged');
+    assert.equal(label(0.57, [{}]), '57% unchanged');
+    assert.equal(label(0, [{}]), '0% unchanged');
 });
 
 const ask = (content) => ({ role: 'user', content });

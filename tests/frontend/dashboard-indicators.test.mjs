@@ -96,4 +96,5 @@ test('getStatusMeta distinguishes failed (error) from processing (warning) and c
     assert.equal(getStatusMeta('processing').tone, 'warning');
     assert.equal(getStatusMeta('queued').tone, 'info');
     assert.equal(getStatusMeta('completed').tone, 'success');
+    assert.deepEqual(getStatusMeta('archived'), { label: 'ARCHIVED', tone: 'default' });
 });

@@ -1,3 +1,4 @@
+import type { DocumentStatus } from '../../utils/documentStatus.ts';
 import { LEFT_EARLY } from '../AIChat/chatHelpers.ts';
 
 export interface PiiSummary {
@@ -8,14 +9,9 @@ export interface PiiSummary {
     truncated?: boolean;
 }
 
-/** False for an empty or unknown status too, so nothing waits for ever. */
-export function isStillProcessing(status?: string): boolean {
-    return status === 'queued' || status === 'processing';
-}
-
 /** Until a document is finished it has no index, so it cannot have a lesser one. */
 export function isKeywordOnly(document: {
-    status: string;
+    status: DocumentStatus;
     embeddings_are_real?: boolean;
 }): boolean {
     return document.status === 'completed' && document.embeddings_are_real === false;
@@ -58,14 +54,20 @@ export function describeComparison(comparison: ComparisonOutcome): {
         .filter(({ pages }) => pages.length > 0)
         .map(({ pages, owner }) => `${formatPages(pages)} of ${owner}`)
         .join(' and ');
-    const percent = `${Math.round(comparison.similarity * 100)}%`;
+    const isUnchanged = comparison.changes.length === 0;
+    // Rounded down and held below 100, so one small change still shows. 1e-9 makes
+    // up for fractions such as 0.57, which multiply to just under 57.
+    const percent = Math.min(
+        Math.floor(comparison.similarity * 100 + 1e-9),
+        isUnchanged ? 100 : 99,
+    );
     const noChanges = unreadPages
         ? 'There are no differences in the text that could be read.'
         : 'These documents are identical, paragraph for paragraph.';
 
     return {
-        unchangedLabel: `${percent}${unreadPages ? ' of the readable text' : ''} unchanged`,
-        noChanges: comparison.changes.length === 0 ? noChanges : null,
+        unchangedLabel: `${percent}%${unreadPages ? ' of the readable text' : ''} unchanged`,
+        noChanges: isUnchanged ? noChanges : null,
         unread: unreadPages
             ? `Not compared, because the text could not be read: ${unreadPages}.`
             : null,

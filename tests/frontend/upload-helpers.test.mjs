@@ -192,7 +192,7 @@ test('runBoundedUploadQueue stops launching remaining items when shouldContinue 
     );
 
     assert.deepEqual(started, ['doc-1']);
-    assert.equal(results.filter(Boolean).length, 1);
+    assert.equal(results.filter((r) => r.status !== 'not-started').length, 1);
 });
 
 test('#86 runBoundedUploadQueue stops after a 401 and leaves the rest retryable', async () => {
@@ -214,6 +214,8 @@ test('#86 runBoundedUploadQueue stops after a 401 and leaves the rest retryable'
     assert.equal(results[0].status, 'rejected');
     assert.equal(results[1].error.statusCode, 401);
     // Never started, so the page keeps them queued.
-    assert.equal(results[2], undefined);
-    assert.equal(results[3], undefined);
+    assert.deepEqual(results.slice(2), [
+        { item: 'doc-3', status: 'not-started' },
+        { item: 'doc-4', status: 'not-started' },
+    ]);
 });

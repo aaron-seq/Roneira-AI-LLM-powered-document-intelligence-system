@@ -44,6 +44,7 @@ import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
 import { deleteDocument } from '../../api/documents';
 import { palette } from '../../styles/palette';
+import type { DocumentStatus } from '../../utils/documentStatus';
 import { extractErrorMessage } from '../../utils/errors';
 import {
     describeHealth,
@@ -59,11 +60,11 @@ import {
 } from './indicators';
 
 
-type StatusFilter = 'all' | 'completed' | 'processing' | 'queued' | 'failed';
+type StatusFilter = 'all' | DocumentStatus;
 
 interface DocumentListItem {
     document_id: string;
-    status: string;
+    status: DocumentStatus;
     progress?: number;
     message?: string | null;
     filename?: string | null;
@@ -353,18 +354,15 @@ const Dashboard = () => {
     const feedbackRating = formatFeedback(metrics);
     const healthColor = health?.status === 'healthy' ? palette.moss : palette.oxide;
 
-    const renderStatusIcon = (status: string) => {
-        switch (status.toLowerCase()) {
+    const renderStatusIcon = (status: DocumentStatus) => {
+        switch (status) {
             case 'completed':
                 return <CheckCircle fontSize="small" color="success" />;
             case 'failed':
                 return <ErrorOutline fontSize="small" color="error" />;
             case 'processing':
-            case 'analyzing':
-            case 'enhancing':
                 return <HourglassTop fontSize="small" color="warning" />;
             case 'queued':
-            case 'pending':
                 return <Schedule fontSize="small" color="info" />;
             default:
                 return <Article fontSize="small" color="primary" />;

@@ -26,6 +26,7 @@ import {
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
 import { uploadDocument } from '../../api/documents';
+import { DocumentStatus, isInProgress } from '../../utils/documentStatus';
 import { extractErrorMessage, isNotFound, isUnauthorized } from '../../utils/errors';
 import { newId } from '../../utils/newId';
 import { unreadPagesNotice } from '../DocumentViewer/viewerHelpers';
@@ -44,7 +45,7 @@ import {
 
 interface ProcessingStatus {
     document_id: string;
-    status: 'queued' | 'processing' | 'completed' | 'failed';
+    status: DocumentStatus;
     progress: number;
     message?: string | null;
     error?: string | null;
@@ -61,9 +62,6 @@ interface FileWithStatus {
 }
 
 const MAX_CONCURRENT_UPLOADS = 2;
-
-const isUnfinished = ({ status }: ProcessingStatus) =>
-    status !== 'completed' && status !== 'failed';
 
 const DocumentUpload = () => {
     const navigate = useNavigate();
@@ -130,7 +128,7 @@ const DocumentUpload = () => {
 
     const statusesRef = useRef(processingStatuses);
     statusesRef.current = processingStatuses;
-    const hasUnfinished = Object.values(processingStatuses).some(isUnfinished);
+    const hasUnfinished = Object.values(processingStatuses).some((s) => isInProgress(s.status));
 
     // One listing covers every document here. A request for each document would
     // use up the user's request limit after two or three uploads.
@@ -144,7 +142,7 @@ const DocumentUpload = () => {
                     { params: { limit: 100 } },
                 );
                 const latest = new Map(listing.data.documents.map((d) => [d.document_id, d]));
-                const watched = Object.values(statusesRef.current).filter(isUnfinished);
+                const watched = Object.values(statusesRef.current).filter((s) => isInProgress(s.status));
 
                 // Deleted elsewhere, or older than the newest 100: ask about one.
                 const unlisted = watched.find((s) => !latest.has(s.document_id))?.document_id;
