@@ -7,7 +7,6 @@ production uses rather than a parallel mock of it.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import tempfile
 from pathlib import Path
@@ -24,14 +23,6 @@ os.environ.setdefault("REQUIRE_REAL_EMBEDDINGS", "false")
 # limiter has its own dedicated test that sets them low.
 os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "10000")
 os.environ.setdefault("RATE_LIMIT_EXPENSIVE_PER_MINUTE", "10000")
-
-
-@pytest.fixture(scope="session")
-def event_loop() -> Iterator[asyncio.AbstractEventLoop]:
-    """Session-scoped loop so the app starts once for all tests."""
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
 
 
 @pytest.fixture(scope="session")

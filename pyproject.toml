@@ -56,17 +56,11 @@ ignore = [
 # document storage ever moves behind a network filesystem.
 "backend/api/routers/documents.py" = ["ASYNC240"]
 
-# Pre-existing findings in modules that predate the stricter rule set. These
-# are exemptions to pay down, not licence to write new code this way.
+# Exemptions to pay down, not licence to write new code this way.
 "backend/observability/tracing.py" = ["B039"]
-"backend/services/pii_detection_service.py" = ["B007"]
-"backend/services/text_splitter_service.py" = ["B007"]
 "backend/services/vector_store_service.py" = ["ASYNC240"]
 "backend/training/data_preparation.py" = ["S311", "S324"]
 
-# The research tree, now out of the frontend source root and linted for the
-# first time (issue #47). Its other 84 findings were fixed; these two rules are
-# wrong for this code rather than work left undone.
 "research/data_generation/synthetic_data_generator.py" = [
     # Generating synthetic evaluation data is what `random` is for. Nothing
     # here is a secret or a token, and reproducibility is the point.
