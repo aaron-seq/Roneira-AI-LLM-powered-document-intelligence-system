@@ -1,8 +1,7 @@
 """Upload validation.
 
-Uploads previously trusted the filename extension and buffered the entire file
-into memory before checking its size, so a renamed binary was accepted as a
-"PDF" and any caller could force an arbitrary allocation.
+A renamed binary must not pass as a "PDF", and no caller may force the server to
+store or hold more than the size limit.
 """
 
 from __future__ import annotations

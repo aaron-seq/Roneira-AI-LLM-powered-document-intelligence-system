@@ -256,32 +256,3 @@ class CurrentUserResponse(BaseModel):
     username: str
     roles: List[str] = Field(default_factory=list)
     is_anonymous: bool = False
-
-
-# ------------------------------------------------------------------ error
-
-
-class ErrorResponse(BaseModel):
-    """Standard error envelope.
-
-    ``correlation_id`` matches the ``X-Correlation-ID`` response header, so a
-    user-reported error can be found in the logs directly.
-    """
-
-    error: str = Field(description="Error class name")
-    message: str = Field(description="Human-readable error message")
-    details: Dict[str, Any] = Field(default_factory=dict)
-    correlation_id: Optional[str] = None
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "error": "ResourceNotFoundError",
-                "message": "Document with id abc123 not found",
-                "details": {},
-                "correlation_id": "0f5c2a1e-4e2b-4a9c-9d3a-1f2e3d4c5b6a",
-                "timestamp": "2025-01-15T10:30:00Z",
-            }
-        }
-    )

@@ -152,9 +152,7 @@ const Layout = () => {
                 </Toolbar>
             </AppBar>
 
-            {/* Permanent on desktop, temporary on mobile. The previous drawer
-                was permanent at every width, so on a phone it took a third of
-                the screen and could not be dismissed. */}
+            {/* Temporary on a phone, where it would take a third of the screen. */}
             <Drawer
                 variant={isDesktop ? 'permanent' : 'temporary'}
                 open={isDesktop || mobileOpen}

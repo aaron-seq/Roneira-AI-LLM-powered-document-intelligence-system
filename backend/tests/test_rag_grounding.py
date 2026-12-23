@@ -217,12 +217,7 @@ class TestChatGrounding:
 
     @pytest.mark.asyncio
     async def test_a_failed_generation_is_never_reported_as_grounded(self):
-        """Retrieval succeeding is not the same as an answer being produced.
-
-        The LLM being down used to return an apology *string*, which chat
-        happily shipped as the answer with ``grounded: true`` and a full
-        citation list — a "grounded" badge next to a failure notice.
-        """
+        """Retrieval succeeding is not the same as an answer being produced."""
         from backend.services.chat_service import ChatService
         from backend.utils.exceptions import LLMUnavailableError
 
@@ -365,7 +360,7 @@ class TestChatGrounding:
 
     @pytest.mark.asyncio
     async def test_a_late_answer_cannot_land_inside_the_next_turn(self):
-        """Leaving the page mid-answer used to pair the old answer with the new question."""
+        """After leaving the page mid-answer, the old answer must not join the new question."""
         import asyncio
 
         service = self._chat_service()

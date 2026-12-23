@@ -19,8 +19,6 @@ class ContentCategory(Enum):
 
     SAFE = "safe"
     PII = "pii"
-    PROFANITY = "profanity"
-    HARMFUL = "harmful"
     INJECTION = "injection"
     SPAM = "spam"
 
@@ -34,15 +32,6 @@ class ValidationResult:
     confidence: float
     details: str
     filtered_content: Optional[str] = None
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "is_valid": self.is_valid,
-            "category": self.category.value,
-            "confidence": self.confidence,
-            "details": self.details,
-            "filtered_content": self.filtered_content,
-        }
 
 
 class PIIDetector:
@@ -158,13 +147,11 @@ class GuardrailService:
         enable_content_filter: bool = True,
         auto_mask_pii: bool = True,
         max_input_length: int = 10000,
-        max_output_length: int = 50000,
     ):
         self.enable_pii_detection = enable_pii_detection
         self.enable_content_filter = enable_content_filter
         self.auto_mask_pii = auto_mask_pii
         self.max_input_length = max_input_length
-        self.max_output_length = max_output_length
 
         self.pii_detector = PIIDetector()
         self.content_filter = ContentFilter()
@@ -247,63 +234,6 @@ class GuardrailService:
             filtered_content=filtered_text,
         )
 
-    async def validate_output(self, text: str) -> ValidationResult:
-        """
-        Validate LLM output before returning to user.
-
-        Args:
-            text: Output text to validate
-
-        Returns:
-            ValidationResult with validation status
-        """
-        # Length check
-        if len(text) > self.max_output_length:
-            truncated = text[: self.max_output_length] + "... [truncated]"
-            return ValidationResult(
-                is_valid=True,
-                category=ContentCategory.SAFE,
-                confidence=1.0,
-                details="Output truncated due to length",
-                filtered_content=truncated,
-            )
-
-        # PII masking in output
-        filtered_text = text
-        if self.enable_pii_detection:
-            pii_findings = self.pii_detector.detect(text)
-            if pii_findings and self.auto_mask_pii:
-                filtered_text = self.pii_detector.mask_pii(text)
-                return ValidationResult(
-                    is_valid=True,
-                    category=ContentCategory.PII,
-                    confidence=0.9,
-                    details="PII masked in output",
-                    filtered_content=filtered_text,
-                )
-
-        return ValidationResult(
-            is_valid=True,
-            category=ContentCategory.SAFE,
-            confidence=1.0,
-            details="Output passed all checks",
-            filtered_content=filtered_text,
-        )
-
-    async def filter_context(self, chunks: List[str]) -> List[str]:
-        """Filter retrieved context chunks for PII."""
-        if not self.enable_pii_detection:
-            return chunks
-
-        filtered = []
-        for chunk in chunks:
-            if self.auto_mask_pii:
-                filtered.append(self.pii_detector.mask_pii(chunk))
-            else:
-                filtered.append(chunk)
-
-        return filtered
-
     def get_stats(self) -> Dict[str, Any]:
         """Get guardrail service statistics."""
         return {
@@ -311,5 +241,4 @@ class GuardrailService:
             "content_filter_enabled": self.enable_content_filter,
             "auto_mask_pii": self.auto_mask_pii,
             "max_input_length": self.max_input_length,
-            "max_output_length": self.max_output_length,
         }

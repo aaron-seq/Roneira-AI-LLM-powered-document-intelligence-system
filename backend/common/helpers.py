@@ -1,10 +1,7 @@
 """Text extraction from uploaded documents.
 
-Extraction failures raise ``TextExtractionError``. They used to be *returned
-as the document's text*, so a document that could not be parsed was recorded
-as completed with the body "Error extracting text: ...". That string was then
-chunked, embedded and indexed, and would come back as a search result and be
-cited in an answer. A failure has to look like a failure.
+Extraction failures raise ``TextExtractionError``. An error returned as text
+would be indexed, found by a search and cited in an answer.
 """
 
 from __future__ import annotations
@@ -236,9 +233,7 @@ async def _extract_from_pdf(file_path: str) -> Tuple[str, Dict[str, Any]]:
     #: Pages whose text is missing: a reader must not take the result as complete.
     unread = set(failed_pages)
 
-    # A page whose text layer is empty or near-empty is a scan. Read it with
-    # OCR rather than letting it contribute nothing, which previously made a
-    # scanned document either fail outright or index as blank.
+    # A page whose text layer is empty or near-empty is a scan, so it goes to OCR.
     scanned = [
         number
         for number, body in sorted(pages.items())

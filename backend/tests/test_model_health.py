@@ -202,6 +202,8 @@ class TestAvailabilityFollowsOllama:
         _let_the_next_check_run(service)
         assert await service.check_recovery() is False
         assert "No LLM reachable" in service.degraded_reason
+        # The public health page shows the reason. The address may be internal.
+        assert service.settings.ollama_base_url not in service.degraded_reason
 
     @pytest.mark.asyncio
     async def test_ollama_started_after_the_app_is_picked_up(self, ollama):

@@ -335,13 +335,11 @@ class ChatService:
         """Get chat service statistics."""
         retrieval_stats = await self.retrieval.get_stats()
         memory_stats = self.memory.get_stats()
-        prompt_stats = self.prompts.get_stats()
 
         return {
             "initialized": self.is_initialized,
             "retrieval": retrieval_stats,
             "memory": memory_stats,
-            "prompts": prompt_stats,
         }
 
     async def cleanup(self) -> None:

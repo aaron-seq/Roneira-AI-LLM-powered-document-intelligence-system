@@ -133,7 +133,8 @@ class LocalLLMService:
             installed = [model["name"] for model in response.json()["models"]]
         except Exception as exc:
             logger.debug("Could not list Ollama models", error=repr(exc))
-            return f"No LLM reachable at {self.settings.ollama_base_url}"
+            # The public health page shows this, so it must not hold the address.
+            return "No LLM reachable at the address in OLLAMA_BASE_URL"
 
         # Ollama adds ":latest" to a name given without a tag.
         wanted = self.settings.ollama_model
@@ -375,10 +376,8 @@ Respond ONLY with valid JSON, no additional text.
 
         Raises:
             LLMUnavailableError: the model is not reachable, generation failed,
-                or the reply was empty. Signalled rather than returned so the
-                caller can tell a failure from an answer; previously both were
-                plain strings, so an apology was cited as a grounded,
-                document-backed answer.
+                or the reply was empty. Raised, so that a failure is never
+                shown and cited as an answer.
         """
         if not self.is_initialized and not await self.check_recovery():
             raise LLMUnavailableError(

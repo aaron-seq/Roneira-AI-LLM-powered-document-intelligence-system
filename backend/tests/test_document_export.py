@@ -56,7 +56,7 @@ class TestMarkdownExport:
         assert "OCR" in markdown
 
     def test_flags_personal_data_and_says_the_text_is_not_redacted(self):
-        """The export used to claim the values were left out. They were not."""
+        """The text is exported whole, so the values it warns about are in it."""
         document = {
             **DOCUMENT,
             "ai_insights": {

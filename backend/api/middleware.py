@@ -24,7 +24,6 @@ from backend.core.config import get_settings
 from backend.observability.structured_logging import (
     correlation_id_var,
     request_path_var,
-    user_id_var,
 )
 
 logger = logging.getLogger("backend.api.access")
@@ -390,8 +389,3 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         response.headers["X-RateLimit-Limit"] = str(limit)
         response.headers["X-RateLimit-Remaining"] = str(max(0, limit - count))
         return response
-
-
-def bind_user_to_logs(user_id: str) -> None:
-    """Attach ``user_id`` to the logging context for the current request."""
-    user_id_var.set(user_id)

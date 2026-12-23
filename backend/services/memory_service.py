@@ -9,7 +9,7 @@ import logging
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -34,18 +34,6 @@ class Message:
             "metadata": self.metadata,
         }
 
-    @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "Message":
-        return cls(
-            role=data["role"],
-            content=data["content"],
-            timestamp=datetime.fromisoformat(
-                data.get("timestamp", datetime.utcnow().isoformat())
-            ),
-            message_id=data.get("message_id", str(uuid.uuid4())),
-            metadata=data.get("metadata", {}),
-        )
-
 
 @dataclass
 class ConversationSession:
@@ -53,9 +41,6 @@ class ConversationSession:
 
     session_id: str
     messages: List[Message] = field(default_factory=list)
-    created_at: datetime = field(default_factory=datetime.utcnow)
-    updated_at: datetime = field(default_factory=datetime.utcnow)
-    metadata: Dict[str, Any] = field(default_factory=dict)
 
     def add_message(
         self, role: str, content: str, metadata: Optional[Dict] = None
@@ -63,7 +48,6 @@ class ConversationSession:
         """Add a message to the conversation."""
         message = Message(role=role, content=content, metadata=metadata or {})
         self.messages.append(message)
-        self.updated_at = datetime.utcnow()
         return message
 
     def get_messages_for_context(
@@ -92,19 +76,9 @@ class ConversationSession:
 
         return recent
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "session_id": self.session_id,
-            "messages": [m.to_dict() for m in self.messages],
-            "created_at": self.created_at.isoformat(),
-            "updated_at": self.updated_at.isoformat(),
-            "metadata": self.metadata,
-        }
-
     def clear(self) -> None:
         """Clear all messages."""
         self.messages.clear()
-        self.updated_at = datetime.utcnow()
 
 
 class MemoryStore:
@@ -125,41 +99,14 @@ class MemoryStore:
             return self._sessions[session_id]
         return None
 
-    def create(
-        self,
-        session_id: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> ConversationSession:
-        """Create a new session."""
-        session_id = session_id or str(uuid.uuid4())
-
-        # Evict oldest if at capacity
-        while len(self._sessions) >= self.max_sessions:
-            self._sessions.popitem(last=False)
-
-        session = ConversationSession(session_id=session_id, metadata=metadata or {})
-        self._sessions[session_id] = session
+    def get_or_create(self, session_id: str) -> ConversationSession:
+        """Get an existing session, or make room for a new one."""
+        session = self.get(session_id)
+        if session is None:
+            while len(self._sessions) >= self.max_sessions:
+                self._sessions.popitem(last=False)
+            session = self._sessions[session_id] = ConversationSession(session_id)
         return session
-
-    def get_or_create(
-        self, session_id: str, metadata: Optional[Dict[str, Any]] = None
-    ) -> ConversationSession:
-        """Get existing session or create new one."""
-        existing = self.get(session_id)
-        if existing:
-            return existing
-        return self.create(session_id, metadata)
-
-    def delete(self, session_id: str) -> bool:
-        """Delete a session."""
-        if session_id in self._sessions:
-            del self._sessions[session_id]
-            return True
-        return False
-
-    def list_sessions(self, limit: int = 50) -> List[str]:
-        """List session IDs (most recent first)."""
-        return list(reversed(list(self._sessions.keys())))[:limit]
 
     @property
     def session_count(self) -> int:
@@ -187,23 +134,6 @@ class MemoryService:
 
         logger.info("MemoryService initialized")
 
-    async def get_session(
-        self, session_id: str, create_if_missing: bool = True
-    ) -> Optional[ConversationSession]:
-        """
-        Get a conversation session.
-
-        Args:
-            session_id: Session identifier
-            create_if_missing: Create new session if not found
-
-        Returns:
-            ConversationSession or None
-        """
-        if create_if_missing:
-            return self.store.get_or_create(session_id)
-        return self.store.get(session_id)
-
     async def add_user_message(
         self, session_id: str, content: str, metadata: Optional[Dict[str, Any]] = None
     ) -> Message:
@@ -217,11 +147,6 @@ class MemoryService:
         """Add an assistant message to session."""
         session = self.store.get_or_create(session_id)
         return session.add_message("assistant", content, metadata)
-
-    async def add_system_message(self, session_id: str, content: str) -> Message:
-        """Add a system message to session."""
-        session = self.store.get_or_create(session_id)
-        return session.add_message("system", content)
 
     async def get_context_messages(
         self,
@@ -271,31 +196,7 @@ class MemoryService:
             return False
         if keep_count < len(session.messages):
             session.messages = session.messages[:keep_count]
-            session.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         return True
-
-    async def delete_session(self, session_id: str) -> bool:
-        """Delete a session entirely."""
-        return self.store.delete(session_id)
-
-    async def get_session_summary(self, session_id: str) -> Dict[str, Any]:
-        """Get summary of a session."""
-        session = self.store.get(session_id)
-        if not session:
-            return {"exists": False}
-
-        return {
-            "exists": True,
-            "session_id": session_id,
-            "message_count": len(session.messages),
-            "created_at": session.created_at.isoformat(),
-            "updated_at": session.updated_at.isoformat(),
-            "metadata": session.metadata,
-        }
-
-    async def list_sessions(self, limit: int = 50) -> List[str]:
-        """List active session IDs."""
-        return self.store.list_sessions(limit)
 
     def get_stats(self) -> Dict[str, Any]:
         """Get memory service statistics."""

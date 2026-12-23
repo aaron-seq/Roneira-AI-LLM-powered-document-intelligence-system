@@ -9,11 +9,6 @@ import { palette } from './src/styles/palette';
 // paper rather than from dashboards: warm ink and vellum instead of slate and
 // neon, hairline rules instead of glass, and one reserved accent.
 //
-// The previous theme was indigo-and-purple glassmorphism on Tailwind slate —
-// competent, and indistinguishable from every other AI product. Worse, it
-// spent colour on decoration, which left nothing to say "this passage is
-// verified" with.
-//
 // Two rules hold the whole system together:
 //
 //   1. OCHRE MEANS PROVENANCE. The accent is reserved for grounding and

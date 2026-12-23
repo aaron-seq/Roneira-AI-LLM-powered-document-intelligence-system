@@ -1,7 +1,6 @@
 # Tooling configuration.
 #
-# Ruff replaces the previous black + isort + flake8 trio: one tool, one config,
-# and it runs fast enough that contributors actually run it before pushing.
+# Ruff lints, sorts imports and formats.
 
 [tool.ruff]
 line-length = 90
@@ -57,17 +56,11 @@ ignore = [
 # document storage ever moves behind a network filesystem.
 "backend/api/routers/documents.py" = ["ASYNC240"]
 
-# Pre-existing findings in modules that predate the stricter rule set. These
-# are exemptions to pay down, not licence to write new code this way.
+# Exemptions to pay down, not licence to write new code this way.
 "backend/observability/tracing.py" = ["B039"]
-"backend/services/pii_detection_service.py" = ["B007"]
-"backend/services/text_splitter_service.py" = ["B007"]
 "backend/services/vector_store_service.py" = ["ASYNC240"]
 "backend/training/data_preparation.py" = ["S311", "S324"]
 
-# The research tree, now out of the frontend source root and linted for the
-# first time (issue #47). Its other 84 findings were fixed; these two rules are
-# wrong for this code rather than work left undone.
 "research/data_generation/synthetic_data_generator.py" = [
     # Generating synthetic evaluation data is what `random` is for. Nothing
     # here is a secret or a token, and reproducibility is the point.
@@ -82,17 +75,9 @@ quote-style = "double"
 indent-style = "space"
 
 [tool.mypy]
-# `python_version` is deliberately not pinned. Setting it to "3.11" fixed the
-# syntax level mypy would accept *anywhere*, including inside third-party
-# stubs — and NumPy 2.5 (which pip installs only on Python 3.12+) writes PEP
-# 695 `type X = ...` aliases in its own `.pyi`. mypy rejected the stub itself:
-#
-#   numpy/__init__.pyi:737: error: Type statement is only supported in Python
-#   3.12 and greater  [syntax]
-#
-# Unset, mypy targets the interpreter it runs under. The CI matrix still holds
-# the 3.11 floor for our own code, because the 3.11 job type-checks against
-# 3.11 semantics.
+# `python_version` is deliberately not set: with "3.11", mypy rejects the 3.12
+# syntax in NumPy's own stubs. Unset, it targets the interpreter it runs under,
+# and the 3.11 job in CI holds the floor for our code.
 warn_unused_configs = true
 ignore_missing_imports = true
 no_strict_optional = true

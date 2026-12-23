@@ -1,10 +1,4 @@
-"""Application error types and the global exception handler.
-
-The handler previously ``await``-ed structlog's synchronous ``logger.error()``.
-Since that returns ``None``, every unhandled exception raised a second
-``TypeError`` inside the handler — so callers got a bare ASGI 500 with no JSON
-body and no correlation ID, precisely when diagnostics mattered most.
-"""
+"""Application error types and the exception handlers."""
 
 from __future__ import annotations
 
@@ -34,38 +28,8 @@ class AppError(Exception):
         self.original_error = original_error
 
 
-class ResourceNotFoundError(AppError):
-    def __init__(self, resource: str, resource_id: str):
-        super().__init__(
-            f"{resource} with id {resource_id} not found",
-            status.HTTP_404_NOT_FOUND,
-            details={"resource": resource, "resource_id": resource_id},
-        )
-
-
-class AuthenticationError(AppError):
-    def __init__(self, message: str = "Authentication failed"):
-        super().__init__(message, status.HTTP_401_UNAUTHORIZED)
-
-
-class AuthorizationError(AppError):
-    def __init__(self, message: str = "Not permitted"):
-        super().__init__(message, status.HTTP_403_FORBIDDEN)
-
-
-class ValidationError(AppError):
-    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_400_BAD_REQUEST, details)
-
-
 class LLMUnavailableError(AppError):
-    """The language model could not be reached, or failed while generating.
-
-    Signalled out of band so callers can tell a real answer from a failure.
-    Returning an apology *string* instead made the two indistinguishable, and
-    chat consequently reported ``grounded: true`` for a message that was not an
-    answer at all.
-    """
+    """The language model could not be reached, or failed while generating."""
 
     def __init__(
         self,
@@ -152,11 +116,3 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
         },
         headers={"X-Correlation-ID": correlation_id},
     )
-
-
-# Backwards-compatible alias for the previous single-handler entry point.
-async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    """Dispatch to the appropriate handler based on the exception type."""
-    if isinstance(exc, AppError):
-        return await app_error_handler(request, exc)
-    return await unhandled_exception_handler(request, exc)

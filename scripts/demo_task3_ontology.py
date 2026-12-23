@@ -1,10 +1,9 @@
 """
-Demo Script for Task 3: Prompt & Ontology Creation
+Demo Script for Task 3: Ontology Creation
 
 Generates HTML visualizations for:
 1. Ontology Graph - visual representation of knowledge graph
 2. Concept Hierarchy - tree view of ontology structure
-3. Prompt Template Library - available templates and examples
 """
 
 import sys
@@ -14,7 +13,6 @@ from pathlib import Path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-from backend.services.prompt_service import PromptService, PromptTemplate  # noqa: E402
 from research.ontology.knowledge_ontology import (  # noqa: E402
     KnowledgeOntology,
     NodeType,
@@ -449,207 +447,13 @@ def generate_hierarchy_html(ontology: KnowledgeOntology, output_path: Path):
     print(f"Generated: {output_path}")
 
 
-def generate_prompt_templates_html(output_path: Path):
-    """Generate prompt template library visualization."""
-    prompt_service = PromptService()
-
-    # Add custom ontology-guided template
-    ontology_template = PromptTemplate(
-        name="ontology_guided",
-        template="""Use the ontology context and retrieved documents to answer.
-
-Ontology Context:
-{ontology_context}
-
-Document Context:
-{context}
-
-Question: {question}
-
-Provide an answer that leverages semantic relationships and factual content.
-
-Answer:""",
-        description="Ontology-enhanced question answering",
-    )
-    prompt_service.register_template(ontology_template)
-
-    # Add entity extraction template
-    entity_template = PromptTemplate(
-        name="entity_extraction",
-        template="""Extract named entities from the following text.
-
-Text:
-{text}
-
-Extract and categorize:
-1. Persons
-2. Organizations
-3. Locations
-4. Dates
-5. Key concepts
-
-Entities:""",
-        description="Named entity extraction from text",
-    )
-    prompt_service.register_template(entity_template)
-
-    templates = prompt_service.list_templates()
-
-    template_cards = ""
-    for t in templates:
-        vars_html = "".join(
-            f'<span class="var-badge">{{{v}}}</span>' for v in t["variables"]
-        )
-        template_content = prompt_service.get_template(t["name"]).template
-        template_cards += f"""
-        <div class="template-card">
-            <div class="template-header">
-                <h3>{t["name"]}</h3>
-                <span class="template-desc">{t["description"]}</span>
-            </div>
-            <div class="template-vars">
-                <span class="vars-label">Variables:</span>
-                {vars_html}
-            </div>
-            <div class="template-content">
-                <pre>{template_content}</pre>
-            </div>
-        </div>"""
-
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Task 3: Prompt Template Library</title>
-    <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{
-            font-family: 'Segoe UI', system-ui, sans-serif;
-            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-            min-height: 100vh;
-            padding: 24px;
-            color: #e0e0e0;
-        }}
-        .container {{ max-width: 1200px; margin: 0 auto; }}
-        .header {{
-            text-align: center;
-            margin-bottom: 24px;
-            padding: 24px;
-            background: rgba(255,255,255,0.05);
-            border-radius: 16px;
-            border: 1px solid rgba(255,255,255,0.1);
-        }}
-        .header h1 {{ font-size: 28px; margin-bottom: 8px; color: #fff; }}
-        .header p {{ color: #9ca3af; }}
-        .stats-row {{
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 16px;
-            margin-bottom: 24px;
-        }}
-        .stat-card {{
-            background: rgba(255,255,255,0.05);
-            border-radius: 12px;
-            padding: 20px;
-            text-align: center;
-            border: 1px solid rgba(255,255,255,0.1);
-        }}
-        .stat-value {{ font-size: 32px; font-weight: 700; color: #34a853; }}
-        .stat-label {{ font-size: 14px; color: #9ca3af; margin-top: 4px; }}
-        .templates-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
-            gap: 24px;
-        }}
-        .template-card {{
-            background: rgba(255,255,255,0.05);
-            border-radius: 16px;
-            padding: 20px;
-            border: 1px solid rgba(255,255,255,0.1);
-        }}
-        .template-header {{
-            margin-bottom: 16px;
-            padding-bottom: 12px;
-            border-bottom: 1px solid rgba(255,255,255,0.1);
-        }}
-        .template-header h3 {{
-            color: #fff;
-            font-size: 18px;
-            margin-bottom: 4px;
-        }}
-        .template-desc {{ color: #9ca3af; font-size: 13px; }}
-        .template-vars {{
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-            margin-bottom: 16px;
-        }}
-        .vars-label {{ color: #9ca3af; font-size: 13px; }}
-        .var-badge {{
-            background: #4285f4;
-            color: #fff;
-            padding: 4px 10px;
-            border-radius: 12px;
-            font-size: 11px;
-            font-family: monospace;
-        }}
-        .template-content {{
-            background: #0d1117;
-            border-radius: 8px;
-            padding: 16px;
-            overflow-x: auto;
-        }}
-        .template-content pre {{
-            font-family: 'Consolas', monospace;
-            font-size: 12px;
-            color: #c9d1d9;
-            white-space: pre-wrap;
-            line-height: 1.5;
-        }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Prompt Template Library</h1>
-            <p>Task 3: Prompt Engineering - Reusable templates for RAG and document processing</p>
-        </div>
-
-        <div class="stats-row">
-            <div class="stat-card">
-                <div class="stat-value">{len(templates)}</div>
-                <div class="stat-label">Total Templates</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-value">{sum(len(t["variables"]) for t in templates)}</div>
-                <div class="stat-label">Total Variables</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-value">2</div>
-                <div class="stat-label">Custom Templates</div>
-            </div>
-        </div>
-
-        <div class="templates-grid">
-            {template_cards}
-        </div>
-    </div>
-</body>
-</html>"""
-
-    output_path.write_text(html, encoding="utf-8")
-    print(f"Generated: {output_path}")
-
-
 def main():
     """Generate all Task 3 visualizations."""
     output_dir = Path(__file__).parent.parent / "docs" / "roadmap" / "screenshots"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print("=" * 60)
-    print("Task 3: Prompt & Ontology Creation - Demo Script")
+    print("Task 3: Ontology Creation - Demo Script")
     print("=" * 60)
 
     # Create enhanced ontology
@@ -665,7 +469,6 @@ def main():
 
     generate_ontology_graph_html(ontology, output_dir / "task3_ontology_graph.html")
     generate_hierarchy_html(ontology, output_dir / "task3_hierarchy.html")
-    generate_prompt_templates_html(output_dir / "task3_prompt_templates.html")
 
     # Export ontology
     print("\n3. Exporting ontology...")
@@ -687,7 +490,6 @@ def main():
     print("Task 3 demo complete! Open HTML files in browser to view:")
     print(f"  - {output_dir / 'task3_ontology_graph.html'}")
     print(f"  - {output_dir / 'task3_hierarchy.html'}")
-    print(f"  - {output_dir / 'task3_prompt_templates.html'}")
     print("=" * 60)
 
 
