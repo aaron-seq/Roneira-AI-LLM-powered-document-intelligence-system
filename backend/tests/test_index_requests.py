@@ -1,6 +1,72 @@
 """What a request to index a document again accepts."""
 
+import time
+
 import pytest
+from pydantic import ValidationError
+
+from backend.core.config import get_settings
+from backend.models.chat_models import IndexDocumentRequest
+
+
+def _upload(client, headers, name="lease.txt", body=b"The zebra lease. " * 200):
+    response = client.post(
+        "/api/documents/upload", headers=headers, files={"file": (name, body)}
+    )
+    assert response.status_code == 202, response.text
+    document_id = response.json()["document_id"]
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        status = client.get(f"/api/documents/{document_id}/status", headers=headers)
+        if status.json()["status"] == "completed":
+            return document_id
+        time.sleep(0.05)
+    pytest.fail(f"document did not finish processing: {status.text}")
+
+
+class TestChunkSettings:
+    @pytest.fixture
+    def server_settings(self, monkeypatch):
+        monkeypatch.setattr(get_settings(), "chunk_size", 600)
+        monkeypatch.setattr(get_settings(), "chunk_overlap", 60)
+
+    @pytest.mark.parametrize(
+        ("body", "size", "overlap"),
+        [
+            ({}, 600, 60),
+            ({"chunk_overlap": 0}, 600, 0),
+            # The overlap keeps the server's share of the chunk, or less.
+            ({"chunk_size": 150}, 150, 15),
+            ({"chunk_size": 5000}, 5000, 60),
+            ({"chunk_size": 200, "chunk_overlap": 100}, 200, 100),
+        ],
+    )
+    def test_what_is_left_out_comes_from_the_server(
+        self, server_settings, body, size, overlap
+    ):
+        request = IndexDocumentRequest(**body)
+        assert (request.chunk_size, request.chunk_overlap) == (size, overlap)
+
+    @pytest.mark.parametrize(
+        "body", [{"chunk_overlap": 600}, {"chunk_size": 200, "chunk_overlap": 200}]
+    )
+    def test_an_overlap_as_large_as_the_chunk_is_refused(self, server_settings, body):
+        with pytest.raises(ValidationError, match="must be smaller than chunk_size"):
+            IndexDocumentRequest(**body)
+
+    def test_a_small_chunk_size_alone_is_accepted(self, client, auth_headers):
+        document_id = _upload(client, auth_headers)
+        url = f"/api/documents/{document_id}/index"
+
+        by_default = client.post(url, headers=auth_headers, json={})
+        smaller = client.post(url, headers=auth_headers, json={"chunk_size": 150})
+        assert by_default.status_code == smaller.status_code == 200, smaller.text
+        assert smaller.json()["chunks_indexed"] > by_default.json()["chunks_indexed"]
+
+        refused = client.post(
+            url, headers=auth_headers, json={"chunk_size": 100, "chunk_overlap": 100}
+        )
+        assert refused.status_code == 422
 
 
 class TestLateLanguageModel:

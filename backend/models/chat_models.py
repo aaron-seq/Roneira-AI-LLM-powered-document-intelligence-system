@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from backend.core.config import get_settings
+
 # ============ Chat Models ============
 
 
@@ -165,8 +167,15 @@ class IndexDocumentRequest(BaseModel):
         description="Document content to index; falls back to stored extracted text",
     )
     metadata: Optional[Dict[str, Any]] = Field(None, description="Optional metadata")
-    chunk_size: int = Field(1000, description="Chunk size for splitting", ge=100, le=5000)
-    chunk_overlap: int = Field(200, description="Overlap between chunks", ge=0, le=1000)
+    chunk_size: Optional[int] = Field(
+        None, description="Chunk size; the server's when left out", ge=100, le=5000
+    )
+    chunk_overlap: Optional[int] = Field(
+        None,
+        description="Overlap between chunks; the server's or less when left out",
+        ge=0,
+        le=1000,
+    )
 
     @field_validator("content")
     @classmethod
@@ -176,7 +185,14 @@ class IndexDocumentRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _check_chunk_overlap(self) -> "IndexDocumentRequest":
+    def _fill_in_and_check_chunk_settings(self) -> "IndexDocumentRequest":
+        settings = get_settings()
+        if self.chunk_size is None:
+            self.chunk_size = settings.chunk_size
+        if self.chunk_overlap is None:
+            # A small chunk gets the same share of overlap as a normal one.
+            share = self.chunk_size * settings.chunk_overlap // settings.chunk_size
+            self.chunk_overlap = min(settings.chunk_overlap, share)
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError(
                 f"chunk_overlap ({self.chunk_overlap}) must be smaller than "
