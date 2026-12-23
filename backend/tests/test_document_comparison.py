@@ -51,6 +51,33 @@ class TestParagraphSplitting:
         assert pages == [1, 2]
 
 
+class TestShortParagraphs:
+    @pytest.mark.parametrize(
+        ("left", "right"),
+        [
+            ("Rent per month\n\n10", "Rent per month\n\n90"),
+            # Nothing before it to join, on this page or at all.
+            ("10\n\nRent per month", "90\n\nRent per month"),
+            ("10", "90"),
+            ("Rent\n--- Page 2 ---\n10", "Rent\n--- Page 2 ---\n90"),
+        ],
+    )
+    def test_a_difference_in_a_short_paragraph_is_reported(self, left, right):
+        result = compare_documents(left, right)
+        assert result["similarity"] < 1.0
+        (change,) = result["changes"]
+        assert change["kind"] == "changed"
+        assert "10" in change["left"][0] and "90" in change["right"][0]
+
+    def test_a_short_paragraph_is_shown_with_the_one_before_it(self):
+        paragraphs = split_paragraphs("Rent per month\n\n10\n--- Page 2 ---\n7\n\nEnd")
+        assert [(p.text, p.page) for p in paragraphs] == [
+            ("Rent per month 10", None),
+            ("7", 2),
+            ("End", 2),
+        ]
+
+
 class TestComparison:
     def test_an_identical_document_reports_no_changes(self):
         result = compare_documents(CONTRACT_V1, CONTRACT_V1)
