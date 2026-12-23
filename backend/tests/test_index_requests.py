@@ -69,6 +69,38 @@ class TestChunkSettings:
         assert refused.status_code == 422
 
 
+class TestUnfinishedDocuments:
+    @pytest.mark.parametrize("status", ["queued", "processing"])
+    def test_indexing_waits_until_processing_is_done(
+        self, client, app, auth_headers, status
+    ):
+        """Both would write the text and the index, in either order."""
+        from backend.core.models import DocumentStatus
+
+        document_id = _upload(client, auth_headers)
+        repository = app.state.container.document_repository
+
+        def set_status(value):
+            client.portal.call(
+                lambda: repository.update_progress(
+                    document_id, status=DocumentStatus(value)
+                )
+            )
+
+        set_status(status)
+        response = client.post(
+            f"/api/documents/{document_id}/index",
+            headers=auth_headers,
+            json={"content": "Replacement text."},
+        )
+        assert response.status_code == 409
+        assert "still being processed" in response.json()["detail"]
+
+        detail = client.get(f"/api/documents/{document_id}", headers=auth_headers).json()
+        assert "zebra" in detail["result"]["original_text"]
+        set_status("completed")
+
+
 class TestLateLanguageModel:
     @pytest.mark.asyncio
     async def test_an_upload_notices_a_model_that_started_late(self):

@@ -461,6 +461,12 @@ class DocumentProcessorService:
         document = await self.repository.get(document_id, owner_id=owner_id)
         if document is None:
             return None
+        if document.status in (DocumentStatus.QUEUED, DocumentStatus.PROCESSING):
+            # Processing would replace this text and its chunks when it finishes.
+            raise ValueError(
+                "This document is still being processed. Index it again once it "
+                "has finished."
+            )
 
         text_to_index = (
             content if content is not None else (document.extracted_text or "")
