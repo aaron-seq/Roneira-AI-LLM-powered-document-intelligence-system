@@ -165,6 +165,15 @@ test('an answer cut off at the length limit is marked, and regenerating clears t
     assert.equal(prepareRegenerate(asked, 'a1').nextMessages[1].truncated, undefined);
 });
 
+test('an answer given without searching makes no claim about the documents', () => {
+    const reply = { message: 'Hello', grounded: false, embeddings_are_real: false };
+    const chatted = answerFields(reply, { searched: false });
+    assert.equal(chatted.content, 'Hello');
+    assert.equal(chatted.grounded, undefined);
+    assert.equal(chatted.embeddingsAreReal, undefined);
+    assert.equal(answerFields(reply, { searched: true }).grounded, false);
+});
+
 test('signing in removes the conversations of everyone else, not your own', () => {
     const storage = createMemoryStorage();
     storage.setItem('unrelated', 'kept');

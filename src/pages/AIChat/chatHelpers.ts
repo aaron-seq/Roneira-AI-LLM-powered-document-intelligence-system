@@ -63,17 +63,25 @@ export const LEFT_EARLY = 'You left before this answer arrived.';
 
 export const CUT_OFF_NOTE = 'This answer was cut off at the length limit.';
 
-/** What a page shows of a `/chat` response. An older server leaves fields out. */
-export function answerFields(reply: {
-    message: string;
-    grounded?: boolean;
-    embeddings_are_real?: boolean;
-    answer_truncated?: boolean;
-}) {
+/**
+ * What a page shows of a `/chat` response. An older server leaves fields out.
+ *
+ * Without a search the documents had no part in the answer, so it carries no
+ * label that says they do or do not support it.
+ */
+export function answerFields(
+    reply: {
+        message: string;
+        grounded?: boolean;
+        embeddings_are_real?: boolean;
+        answer_truncated?: boolean;
+    },
+    { searched } = { searched: true },
+) {
     return {
         content: reply.message,
-        grounded: reply.grounded,
-        embeddingsAreReal: reply.embeddings_are_real,
+        grounded: searched ? reply.grounded : undefined,
+        embeddingsAreReal: searched ? reply.embeddings_are_real : undefined,
         truncated: reply.answer_truncated === true,
     };
 }

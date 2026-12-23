@@ -293,7 +293,7 @@ const AIChat = () => {
                     msg.id === assistantMessage.id
                         ? {
                               ...msg,
-                              ...answerFields(data),
+                              ...answerFields(data, { searched: ragEnabled }),
                               isLoading: false,
                               references: data.sources,
                               error: undefined,
@@ -369,7 +369,7 @@ const AIChat = () => {
                     msg.id === messageId
                         ? {
                               ...msg,
-                              ...answerFields(data),
+                              ...answerFields(data, { searched: ragEnabled }),
                               isLoading: false,
                               references: data.sources,
                               error: undefined,
