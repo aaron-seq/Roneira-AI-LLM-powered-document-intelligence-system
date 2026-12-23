@@ -110,7 +110,10 @@ class DatabaseManager:
         from backend.core import models  # noqa: F401  (import for side effects)
 
         engine_kwargs: Dict[str, Any] = {
-            "echo": settings.debug and settings.environment == "development",
+            "echo": settings.db_echo,
+            # Statement values include document text. Development logs may show
+            # it; production logs may not.
+            "hide_parameters": settings.is_production,
             "pool_pre_ping": True,
         }
         if not self._is_sqlite(url):
@@ -175,8 +178,8 @@ class DatabaseManager:
         settings = get_settings()
         if not settings.db_auto_migrate:
             # The deployment runs `alembic upgrade head` as its own step.
-            # Verify rather than assume: coming up against a schema that is
-            # missing tables fails later, in a request, with a worse message.
+            # Verify rather than assume: coming up against an outdated schema
+            # fails later, in a request, with a worse message.
             missing = await self._missing_tables()
             if missing:
                 raise RuntimeError(
@@ -184,7 +187,11 @@ class DatabaseManager:
                     f"{', '.join(sorted(missing))}. Run `alembic upgrade head` "
                     "before starting the application."
                 )
-            logger.info("DB_AUTO_MIGRATE is off; assuming migrations were applied")
+            if not await self._is_at_head():
+                raise RuntimeError(
+                    f"DB_AUTO_MIGRATE is off and {await self._why_not_at_head()}"
+                )
+            logger.info("DB_AUTO_MIGRATE is off; the database is up to date")
             return
 
         last_error: Optional[Exception] = None
@@ -222,22 +229,51 @@ class DatabaseManager:
         basis for deciding that a failure was another worker winning the race
         rather than a migration that genuinely did not apply.
         """
-
-        def _check(sync_conn) -> bool:
-            from alembic.migration import MigrationContext
-            from alembic.script import ScriptDirectory
-
-            current = MigrationContext.configure(sync_conn).get_current_revision()
-            head = ScriptDirectory.from_config(_alembic_config()).get_current_head()
-            return current is not None and current == head
-
         try:
-            async with self._require_engine().connect() as conn:
-                return await conn.run_sync(_check)
+            current, head = await self._revisions()
         except Exception as exc:
             # Cannot read the version table, so cannot claim success.
             logger.debug("Could not read the current Alembic revision: %s", exc)
             return False
+        return current is not None and current == head
+
+    async def _revisions(self) -> tuple[Optional[str], Optional[str]]:
+        """The database's recorded revision, and the latest one in this code."""
+
+        def _read(sync_conn) -> tuple[Optional[str], Optional[str]]:
+            from alembic.migration import MigrationContext
+            from alembic.script import ScriptDirectory
+
+            return (
+                MigrationContext.configure(sync_conn).get_current_revision(),
+                ScriptDirectory.from_config(_alembic_config()).get_current_head(),
+            )
+
+        async with self._require_engine().connect() as conn:
+            return await conn.run_sync(_read)
+
+    async def _why_not_at_head(self) -> str:
+        """What is wrong with the recorded revision, and what to do about it."""
+        from alembic.script import ScriptDirectory
+
+        current, head = await self._revisions()
+        if current is None:
+            return (
+                "the database has no recorded migration. If it was created before "
+                f"migrations existed, run `alembic stamp {_BASELINE_REVISION}` "
+                "once, then `alembic upgrade head`, before starting the application."
+            )
+        scripts = ScriptDirectory.from_config(_alembic_config()).walk_revisions()
+        if current not in {script.revision for script in scripts}:
+            return (
+                f"the database is at migration {current}, which this version of the "
+                f"application does not have; its latest is {head}. Start the version "
+                "that added it, or use that version to run `alembic downgrade`."
+            )
+        return (
+            f"the database is at migration {current}, but this version needs {head}. "
+            "Run `alembic upgrade head` before starting the application."
+        )
 
     async def _run_migrations(self, url: str) -> None:
         """Apply pending Alembic revisions through our own engine.

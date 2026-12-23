@@ -10,6 +10,7 @@ Two classes of bug motivated these tests:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,8 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from backend.core.config import Settings
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def build(**overrides) -> Settings:
@@ -104,7 +107,7 @@ class TestListParsing:
         assert getattr(settings, name.lower()) == expected
 
     def test_the_shipped_env_example_loads(self, monkeypatch):
-        env_example = Path(__file__).resolve().parents[2] / ".env.example"
+        env_example = ROOT / ".env.example"
         # Ambient variables outrank the file and would hide a bad value in it.
         for name in dotenv_values(env_example):
             monkeypatch.delenv(name, raising=False)
@@ -115,6 +118,34 @@ class TestListParsing:
             "http://localhost:5173",
         ]
         assert settings.allowed_hosts == ["*"]
+
+    def test_the_example_lists_exactly_the_variables_that_are_read(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        listed = set(re.findall(r"^#? ?([A-Z][A-Z_]+)=", example, re.MULTILINE))
+
+        # The settings whose variable is not simply the field name.
+        renamed = {"version": "APP_VERSION", "algorithm": "JWT_ALGORITHM"}
+        read = {renamed.get(name, name.upper()) for name in Settings.model_fields}
+        for source, pattern in (
+            ("gunicorn.conf.py", r"""os\.getenv\(["'](\w+)["']"""),
+            ("backend/main.py", r"""os\.getenv\(["'](\w+)["']"""),
+            ("docker-compose.yml", r"\$\{(\w+)"),
+            ("docker-compose.production.yml", r"\$\{(\w+)"),
+        ):
+            read |= set(re.findall(pattern, (ROOT / source).read_text(encoding="utf-8")))
+
+        assert read - listed == set(), "read, but missing from .env.example"
+        assert listed - read == set(), "in .env.example, but read by nothing"
+
+    def test_a_copied_example_leaves_the_container_addresses_to_compose(self):
+        """`cp .env.example .env && docker compose up` is the documented start.
+
+        A value set here overrides the one in the compose file: localhost, where
+        the container has no Ollama, and a database outside the volume.
+        """
+        values = dotenv_values(ROOT / ".env.example")
+        assert "OLLAMA_BASE_URL" not in values
+        assert "DATABASE_URL" not in values
 
 
 class TestValidation:

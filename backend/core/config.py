@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     #: never applied by whichever replica happens to boot first.
     db_auto_migrate: bool = Field(default=True)
 
+    #: Log every SQL statement. Separate from ``debug``, which is on by default
+    #: and used to print over a hundred of them on each development boot.
+    db_echo: bool = Field(default=False)
+
     # ---------------------------------------------------------------- llm
     ollama_base_url: str = Field(default="http://localhost:11434")
     ollama_model: str = Field(default="llama3.2:3b")

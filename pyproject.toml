@@ -9,7 +9,6 @@ target-version = "py311"
 extend-exclude = [
     ".venv",
     "node_modules",
-    "scripts",   # demo drivers for research/, see docs/ARCHITECTURE.md
 ]
 
 [tool.ruff.lint]
@@ -32,11 +31,13 @@ ignore = [
     "RUF012", # ClassVar annotations on mutable class attrs; noisy here
 ]
 # Note: the pyupgrade ("UP") rules are deliberately not enabled yet. They flag
-# ~770 typing-annotation modernizations across the older service modules;
+# about a thousand typing-annotation modernizations across the older modules;
 # applying them in the same change as behavioural fixes would bury the diff.
-# Tracked as a standalone cleanup — see the roadmap in README.md.
+# They belong in a change of their own.
 
 [tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]    # assert is the point of a test
+"scripts/*" = ["T20"]   # command-line tools: printing is their output
 "backend/tests/*" = [
     "S101",     # assert is the point of a test
     "S105",     # hard-coded test credentials are not secrets
@@ -103,6 +104,7 @@ ignore_missing_imports = true
 no_strict_optional = true
 # `research/` and its demo drivers in `scripts/` are the bootcamp deliverables
 # this repository started as: self-contained, separately tested, imported by
-# nothing in `backend/`. Ruff lints them; mypy does not, because annotating
-# 5,500 lines of standalone analysis code buys less than it costs here.
+# nothing in `backend/`. Ruff lints them, and `tests/` too; mypy does not,
+# because annotating thousands of lines of standalone analysis code and test
+# functions buys less than it costs here.
 exclude = ["^(research|scripts|tests)/", "^\\.venv/"]

@@ -31,10 +31,14 @@ import asyncio
 import os
 import sys
 import tempfile
+from pathlib import Path
 from typing import List, NamedTuple
 
+ROOT = Path(__file__).resolve().parent.parent
+SAMPLES_DIR = ROOT / "docs" / "samples"
+
 # Run from a checkout without installing the package.
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(ROOT))
 
 
 class Question(NamedTuple):
@@ -75,8 +79,15 @@ TOP_K = 5
 
 
 async def evaluate(hybrid: bool, rerank: bool) -> dict:
-    """Index the corpus and score the golden questions."""
-    workspace = tempfile.mkdtemp(prefix="roneira-eval-")
+    """Index the corpus in a temporary store and score the golden questions."""
+    # ChromaDB can still hold its file open here, which Windows will not delete.
+    with tempfile.TemporaryDirectory(
+        prefix="roneira-eval-", ignore_cleanup_errors=True
+    ) as workspace:
+        return await _score(workspace, hybrid, rerank)
+
+
+async def _score(workspace: str, hybrid: bool, rerank: bool) -> dict:
     os.environ["VECTOR_STORE_PATH"] = os.path.join(workspace, "vectors")
     os.environ["HYBRID_RETRIEVAL"] = "true" if hybrid else "false"
     os.environ["RERANK_RESULTS"] = "true" if rerank else "false"
@@ -89,21 +100,17 @@ async def evaluate(hybrid: bool, rerank: bool) -> dict:
     retrieval = RetrievalService()
     await retrieval.initialize()
 
-    samples_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "samples"
-    )
-
     # Index the *whole* corpus, not just the documents the questions point at.
     # With only the five answer documents present, "is the right one in the top
     # five" is true by construction and the score means nothing. The other
     # seventeen are near-neighbours — more invoices, more HR policies — which
     # is what makes ranking the correct one first a real result.
     indexed = 0
-    for filename in sorted(os.listdir(samples_dir)):
+    for filename in sorted(os.listdir(SAMPLES_DIR)):
         if not filename.lower().endswith((".pdf", ".txt")):
             continue
         try:
-            text, _ = await extract_text_from_file(os.path.join(samples_dir, filename))
+            text, _ = await extract_text_from_file(str(SAMPLES_DIR / filename))
         except Exception as exc:  # a sample we cannot read is not a test failure
             print(f"  skipped {filename}: {exc}")
             continue
