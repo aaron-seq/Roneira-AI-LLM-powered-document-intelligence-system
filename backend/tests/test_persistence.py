@@ -13,6 +13,8 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.repositories.document_repository import ANY_OWNER
+
 
 def _wait(client, headers, document_id, timeout=30.0):
     deadline = time.time() + timeout
@@ -222,7 +224,8 @@ class TestInterruptedProcessing:
             pass
 
         after = {
-            status.value: await repository.get(status.value) for status in DocumentStatus
+            status.value: await repository.get(status.value, owner_id=ANY_OWNER)
+            for status in DocumentStatus
         }
         await manager.close()
         assert sorted(unindexed) == ["processing", "queued"]

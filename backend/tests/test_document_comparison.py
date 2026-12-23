@@ -337,4 +337,4 @@ class TestComparisonFixesM2:
         assert "DocumentStatus." not in detail
 
         client.delete(f"/api/documents/{left}", headers=headers)
-        client.portal.call(repo.delete, empty_id, "cmp_409_user")
+        client.portal.call(lambda: repo.delete(empty_id, owner_id="cmp_409_user"))

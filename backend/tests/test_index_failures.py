@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.core.database import DatabaseManager
-from backend.repositories.document_repository import DocumentRepository
+from backend.repositories.document_repository import ANY_OWNER, DocumentRepository
 from backend.services.document_processor import DocumentProcessorService
 from backend.services.local_llm_service import LocalLLMService
 from backend.services.retrieval_service import RetrievalService
@@ -194,7 +194,7 @@ class TestVectorsFromAnotherModel:
                 await retrieval.retrieve("zebra lease", owner_id=OWNER)
 
             await _add(processor, tmp_path, "new")
-            new = await processor.repository.get("new")
+            new = await processor.repository.get("new", owner_id=ANY_OWNER)
             assert new.status.value == "failed"
             assert "EMBEDDING_MODEL" in new.error
 
@@ -203,7 +203,7 @@ class TestVectorsFromAnotherModel:
             assert result["success"] is False
             assert "EMBEDDING_MODEL" in result["error"]
             assert await _vector_count(processor) == 1
-            old = await processor.repository.get("doc")
+            old = await processor.repository.get("doc", owner_id=ANY_OWNER)
             assert old.status.value == "completed"
 
         async with _services(tmp_path) as processor:
@@ -245,14 +245,14 @@ class TestFailedReindex:
                     assert result["success"] is False
                     assert "Index it again" in result["error"]
 
-            document = await processor.repository.get("doc")
+            document = await processor.repository.get("doc", owner_id=ANY_OWNER)
             assert document.status.value == "failed"
             assert "Index it again" in document.error
             assert document.chunk_count == await _vector_count(processor) == 0
 
             # The advice works.
             assert (await processor.reindex_document("doc", OWNER))["success"]
-            document = await processor.repository.get("doc")
+            document = await processor.repository.get("doc", owner_id=ANY_OWNER)
             assert document.status.value == "completed"
             assert document.chunk_count == await _vector_count(processor) == 1
 
@@ -276,7 +276,7 @@ class TestFailedReindex:
             with pytest.raises(RuntimeError, match="sync failed"):
                 await processor.reindex_document("doc", OWNER, content="Omega text.")
 
-            document = await processor.repository.get("doc")
+            document = await processor.repository.get("doc", owner_id=ANY_OWNER)
             assert document.status.value == "failed"
             assert "Index it again" in document.error
 
@@ -363,13 +363,13 @@ class TestDeletingTheOriginalFile:
             assert str(tmp_path) not in str(excinfo.value)
             assert source.exists()
 
-            kept = await processor.repository.get("doc")
+            kept = await processor.repository.get("doc", owner_id=ANY_OWNER)
             assert kept.status.value == "failed"
             assert kept.error == module.DELETE_UNFINISHED
 
             assert await processor.delete_document("doc", OWNER) is True
             assert not source.exists()
-            assert await processor.repository.get("doc") is None
+            assert await processor.repository.get("doc", owner_id=ANY_OWNER) is None
 
     @pytest.mark.asyncio
     async def test_a_file_that_is_already_gone_is_fine(self, tmp_path):

@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from backend.repositories.document_repository import ANY_OWNER
+
 
 def _mint_headers(app, user_id: str) -> dict:
     token = app.state.container.auth_service.create_access_token(
@@ -1053,7 +1055,7 @@ class TestReviewRemediationsM2:
             await processor._compensate_reindex_vectors(
                 document_id="doc-reidx-fail",
                 owner_id="u-reidx",
-                prior_chunks=await repo.get_chunks("doc-reidx-fail"),
+                prior_chunks=await repo.get_chunks("doc-reidx-fail", owner_id=ANY_OWNER),
                 filename="orig.txt",
             )
         assert (await retrieval.vector_store.get_stats())["document_count"] == 1

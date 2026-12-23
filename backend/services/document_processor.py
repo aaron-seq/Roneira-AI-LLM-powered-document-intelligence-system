@@ -31,7 +31,11 @@ from backend.common.helpers import TextExtractionError, extract_text_from_file
 from backend.core.config import get_settings
 from backend.core.models import DocumentStatus
 from backend.observability.structured_logging import get_logger, with_correlation_id
-from backend.repositories.document_repository import DocumentRepository
+from backend.repositories.document_repository import (
+    ANY_OWNER,
+    DocumentRepository,
+    Owner,
+)
 from backend.services.document_insights import build_insights, summarise
 from backend.services.file_validation import (
     ValidatedUpload,
@@ -205,7 +209,10 @@ class DocumentProcessorService:
         """True if the document was deleted before or during processing."""
         if document_id in self._deleted_ids:
             return True
-        return (await self.repository.get(document_id, with_text=False)) is None
+        document = await self.repository.get(
+            document_id, owner_id=ANY_OWNER, with_text=False
+        )
+        return document is None
 
     async def _cleanup_aborted(
         self, document_id: str, file_path: str, *, cleanup_vectors: bool = False
@@ -471,7 +478,7 @@ class DocumentProcessorService:
             "document_id": document_id,
         }
 
-        prior_chunks = await self.repository.get_chunks(document_id)
+        prior_chunks = await self.repository.get_chunks(document_id, owner_id=owner_id)
         indexing = await self.retrieval_service.index_document(
             document_id=document_id,
             content=text_to_index,
@@ -534,7 +541,10 @@ class DocumentProcessorService:
 
         store = self.retrieval_service.vector_store
         try:
-            if await self.repository.get(document_id, with_text=False) is None:
+            document = await self.repository.get(
+                document_id, owner_id=owner_id, with_text=False
+            )
+            if document is None:
                 # Deleted while it was being re-indexed: its text must not come back.
                 return await self._drop_vectors(document_id)
             if await store.stored_texts(document_id) == {
@@ -623,7 +633,9 @@ class DocumentProcessorService:
         """Send the current document state to a progress callback."""
         if callback is None:
             return
-        document = await self.repository.get(document_id, with_text=False)
+        document = await self.repository.get(
+            document_id, owner_id=ANY_OWNER, with_text=False
+        )
         if document is None:
             return
         try:
@@ -698,7 +710,7 @@ class DocumentProcessorService:
 
     # ------------------------------------------------------------ read paths
     async def get_document_status(
-        self, document_id: str, owner_id: Optional[str] = None
+        self, document_id: str, *, owner_id: Owner
     ) -> Optional[Dict[str, Any]]:
         """Return the current status of a document, or None if not visible."""
         document = await self.repository.get(
@@ -707,7 +719,7 @@ class DocumentProcessorService:
         return document.to_status_dict() if document else None
 
     async def get_document(
-        self, document_id: str, owner_id: Optional[str] = None
+        self, document_id: str, *, owner_id: Owner
     ) -> Optional[Dict[str, Any]]:
         """Return the full document record including extracted text."""
         document = await self.repository.get(document_id, owner_id=owner_id)
@@ -715,10 +727,11 @@ class DocumentProcessorService:
 
     async def list_documents(
         self,
+        *,
+        owner_id: Owner,
         limit: int = 20,
         offset: int = 0,
         status_filter: Optional[str] = None,
-        owner_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Return a page of documents plus the total matching count."""
         documents, total = await self.repository.list(
@@ -766,7 +779,7 @@ class DocumentProcessorService:
                 # The task still has to stop; it marks the row when it does.
                 self._failed_deletes.add(document_id)
             else:
-                kept = await self.repository.get(document_id)
+                kept = await self.repository.get(document_id, owner_id=owner_id)
                 if kept and (
                     vectors_deleted
                     or kept.status in (DocumentStatus.QUEUED, DocumentStatus.PROCESSING)
@@ -777,6 +790,6 @@ class DocumentProcessorService:
             if document_id not in self._in_flight:
                 self._deleted_ids.discard(document_id)
 
-    async def stats(self, owner_id: Optional[str] = None) -> Dict[str, Any]:
+    async def stats(self, *, owner_id: Owner) -> Dict[str, Any]:
         """Aggregate document counts for dashboards."""
         return await self.repository.stats(owner_id=owner_id)
