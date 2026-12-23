@@ -44,6 +44,10 @@ from backend.utils.exceptions import ProcessingError
 logger = get_logger(__name__)
 
 DELETE_UNFINISHED = "Deleting this document did not finish. Please delete it again."
+REINDEX_UNFINISHED = (
+    "Indexing this document again failed and its earlier index was lost, so it "
+    "cannot be searched. Index it again."
+)
 
 
 def _one_at_a_time(method):
@@ -188,7 +192,7 @@ class DocumentProcessorService:
     ) -> None:
         """Remove any artifacts created before a mid-flight deletion."""
         if cleanup_vectors:
-            await self.retrieval_service.delete_document(document_id)
+            await self._drop_vectors(document_id)
         try:
             os.remove(file_path)
         except FileNotFoundError:
@@ -203,6 +207,17 @@ class DocumentProcessorService:
             "Aborted document processing after deletion",
             document_id=document_id,
         )
+
+    async def _drop_vectors(self, document_id: str) -> bool:
+        """Remove a document's vectors where nobody is waiting to try again."""
+        for _ in range(2):
+            if await self.retrieval_service.delete_document(document_id):
+                return True
+        logger.error(
+            "Could not remove a document's vectors; its text is still in the index",
+            document_id=document_id,
+        )
+        return False
 
     # ------------------------------------------------------------ processing
     @with_correlation_id
@@ -290,7 +305,7 @@ class DocumentProcessorService:
                 return
 
             if not indexing.success:
-                raise RuntimeError(f"Indexing failed: {indexing.error}")
+                raise ProcessingError(f"{indexing.error} Please try uploading it again.")
 
             synced = await self.repository.sync_chunks(
                 document_id,
@@ -323,7 +338,7 @@ class DocumentProcessorService:
             if await self._is_aborted(document_id):
                 await self._cleanup_aborted(document_id, file_path, cleanup_vectors=True)
                 return
-            await self.retrieval_service.delete_document(document_id)
+            await self._drop_vectors(document_id)
             logger.error(
                 "Document processing failed",
                 document_id=document_id,
@@ -331,12 +346,12 @@ class DocumentProcessorService:
                 exc_info=True,
             )
             refused = getattr(exc, "metadata", None)
-            # Only extraction errors are written for the uploader. Anything else
-            # can carry paths or driver text, so it stays in the log above.
+            # Only these are written for the uploader. Anything else can carry
+            # paths or driver text, so it stays in the log above.
             await self.repository.mark_failed(
                 document_id,
                 str(exc)
-                if isinstance(exc, TextExtractionError)
+                if isinstance(exc, (TextExtractionError, ProcessingError))
                 else "This document could not be processed because of a server "
                 "error. Please try uploading it again.",
                 doc_metadata=refused and {**refused, "filename": filename},
@@ -448,12 +463,14 @@ class DocumentProcessorService:
             chunk_overlap=chunk_overlap,
         )
         if not indexing.success:
-            await self._compensate_reindex_vectors(
+            restored = await self._compensate_reindex_vectors(
                 document_id=document_id,
                 owner_id=owner_id,
                 prior_chunks=prior_chunks,
                 filename=document.filename,
             )
+            if not restored:
+                indexing.error = REINDEX_UNFINISHED
             return indexing.to_dict()
 
         try:
@@ -477,7 +494,7 @@ class DocumentProcessorService:
             raise
 
         if synced is None:
-            await self.retrieval_service.delete_document(document_id)
+            await self._drop_vectors(document_id)
             return None
 
         return indexing.to_dict()
@@ -489,12 +506,24 @@ class DocumentProcessorService:
         owner_id: str,
         prior_chunks: List[Any],
         filename: Optional[str],
-    ) -> None:
-        """Best-effort restore of the previous vectors after a failed re-index."""
+    ) -> bool:
+        """Put the previous vectors back after a failed re-index.
+
+        Returns False if that failed too. The document is then marked failed,
+        because a search would no longer find it.
+        """
         from backend.services.vector_store_service import VectorDocument
 
+        store = self.retrieval_service.vector_store
         try:
-            # Embed first: if that fails too, whatever is stored is left alone.
+            if await self.repository.get(document_id, with_text=False) is None:
+                # Deleted while it was being re-indexed: its text must not come back.
+                return await self._drop_vectors(document_id)
+            if await store.stored_texts(document_id) == {
+                c.id: c.content for c in prior_chunks
+            }:
+                # The index was never touched, or holds the same text again.
+                return True
             embeddings = await self.retrieval_service.embedding_service.embed_texts(
                 [c.content for c in prior_chunks]
             )
@@ -522,16 +551,19 @@ class DocumentProcessorService:
                         metadata=meta,
                     )
                 )
-            await self.retrieval_service.delete_document(document_id)
-            # Deleted while it was being re-indexed: its text must not come back.
-            if restored and await self.repository.get(document_id):
-                await self.retrieval_service.vector_store.add_documents(restored)
+            if not await self._drop_vectors(document_id):
+                raise ProcessingError("The new vectors could not be removed.")
+            await store.add_documents(restored)
+            return True
         except Exception as exc:
-            logger.warning(
+            logger.error(
                 "Failed to restore previous vectors after a failed re-index",
                 document_id=document_id,
                 error=str(exc),
             )
+            await self._drop_vectors(document_id)
+            await self.repository.mark_failed(document_id, REINDEX_UNFINISHED)
+            return False
 
     @staticmethod
     def _extractive_summary(extracted_text: str) -> Dict[str, Any]:
@@ -588,7 +620,7 @@ class DocumentProcessorService:
         """Fail what a previous run left unfinished. Call only at startup."""
         interrupted = await self.repository.fail_interrupted()
         for document_id, storage_path in interrupted:
-            await self.retrieval_service.delete_document(document_id)
+            await self._drop_vectors(document_id)
             if storage_path:
                 await self._maybe_delete_source(document_id, storage_path)
         return len(interrupted)

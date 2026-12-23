@@ -203,6 +203,8 @@ class DocumentRepository:
                     message="Processing failed",
                     # Errors can carry stack-trace-sized payloads; keep them bounded.
                     error=error[:4000],
+                    # Search skips failed documents, whatever is still stored.
+                    chunk_count=0,
                     completed_at=datetime.utcnow(),
                     **({"doc_metadata": doc_metadata} if doc_metadata else {}),
                 )

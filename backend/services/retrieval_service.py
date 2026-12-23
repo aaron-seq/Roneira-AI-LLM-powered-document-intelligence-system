@@ -27,6 +27,7 @@ from backend.services.vector_store_service import (
     VectorDocument,
     VectorStoreService,
 )
+from backend.utils.exceptions import AppError
 
 logger = logging.getLogger(__name__)
 
@@ -426,10 +427,15 @@ class RetrievalService:
                     }
                 )
 
+            # Refused before the delete, or the document would lose the vectors
+            # that work again once the earlier model is back.
+            await self.vector_store.check_dimension(vector_docs[0].embedding)
+
             # Replace any previous index entries for this document so a
             # re-upload or re-index does not leave stale chunks behind.
             await self.vector_store.delete_document(document_id)
             await self.vector_store.add_documents(vector_docs)
+            await self._recheck_store()
 
             logger.info(
                 "Indexed document %s: %s chunks (embeddings_real=%s)",
@@ -446,14 +452,17 @@ class RetrievalService:
                 chunk_records=chunk_records,
             )
 
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to index document %s", document_id)
             return IndexingResult(
                 document_id=document_id,
                 chunks_indexed=0,
                 success=False,
-                # Returned to API callers; the exception itself is logged above.
-                error="The document could not be indexed.",
+                # Returned to API callers, so only a message written for them;
+                # the exception itself is logged above.
+                error=exc.message
+                if isinstance(exc, AppError)
+                else "The document could not be indexed.",
                 embeddings_are_real=self.embeddings_are_real,
             )
 
@@ -636,10 +645,16 @@ class RetrievalService:
         try:
             deleted = await self.vector_store.delete_document(document_id)
             logger.info(f"Deleted document {document_id}: {deleted} chunks removed")
-            return True
         except Exception as e:
             logger.error(f"Failed to delete document {document_id}: {e}")
             return False
+        await self._recheck_store()
+        return True
+
+    async def _recheck_store(self) -> None:
+        """Clear the health warning once the last unsuitable vectors are gone."""
+        if self.vector_store.degraded_reason:
+            await self.vector_store.warn_on_backend_mismatch()
 
     async def get_stats(self) -> Dict[str, Any]:
         """Get retrieval service statistics."""
