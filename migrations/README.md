@@ -1,64 +1,35 @@
 # Migrations
 
-The schema used to be created with `Base.metadata.create_all`. That creates
-missing *tables* and nothing else, so a new column reached a developer's fresh
-database, passed CI — which starts from an empty SQLite file every run — and
-then did nothing at all on any database that already existed, where it failed
-at query time instead.
+Alembic changes the database schema step by step, so an existing database gets every change that a new one has.
+The app applies pending migrations when it starts, unless `DB_AUTO_MIGRATE=false`.
 
-Alembic replaces that. `backend/core/database.py` applies pending migrations
-during startup when `DB_AUTO_MIGRATE` is true (the default).
+This page is for changing the schema. [Deployment](../docs/DEPLOYMENT.md#database-migrations) covers running migrations,
+going back, and databases from before migrations existed.
 
 ## Adding a migration
 
-```bash
-# 1. Change the models in backend/core/models.py
-# 2. Generate the revision
-alembic revision --autogenerate -m "add tags to documents"
-# 3. Read what it produced. Autogenerate is a first draft, not an answer.
-# 4. Apply it
-alembic upgrade head
-```
+Use a throwaway database: set `DATABASE_URL` first.
 
-Always read the generated file. Autogenerate does not detect table or column
-renames (it writes a drop plus an add, which loses the data), and it cannot
-know what a backfill should contain.
+1. Change the tables in `backend/core/models.py`.
+2. Create the migration:
 
-## Reviewing before applying
+   ```bash
+   alembic revision --autogenerate -m "add tags to documents"
+   ```
 
-```bash
-alembic upgrade head --sql          # print the SQL instead of running it
-alembic current                     # which revision this database is at
-alembic history --verbose           # what exists
-alembic downgrade -1                # step back one revision
-```
+3. Read and correct the file. Alembic sees a rename as a removal and an addition, which loses the data, and it cannot know
+   which values existing rows need.
+4. Apply it, and check that it produces what the models describe:
 
-## Why `render_as_batch` is on
+   ```bash
+   alembic upgrade head && alembic check
+   ```
 
-SQLite cannot `ALTER` a column in place. Batch mode rewrites the table instead,
-which is the only way a column change reaches a SQLite database — and SQLite is
-the default here. It is a no-op on PostgreSQL.
+CI runs `alembic check` too, so a model change without its migration fails there.
 
-## Existing databases
+## Good to know
 
-A database created by the old `create_all` path has the tables but no
-`alembic_version` row. Startup detects exactly that case and stamps it at the
-baseline revision rather than trying to create tables that are already there.
-Nothing needs to be done by hand.
-
-## Production
-
-Set `DB_AUTO_MIGRATE=false` and run migrations as their own deploy step:
-
-```bash
-alembic upgrade head
-```
-
-Then a schema change is a visible, ordered action with a log and an exit code,
-rather than something applied by whichever replica boots first.
-
-## Drift
-
-CI runs `alembic check`, which fails when the models describe a schema the
-migrations do not produce. That is the check that stops a model change from
-being merged without the migration that delivers it.
+- `alembic downgrade` can delete data. Below `0001_baseline` it deletes every table.
+- `render_as_batch` is on because SQLite cannot change a column. Alembic copies the table instead. It has no effect on
+  PostgreSQL.
+- Two migrations cannot run at once in one Python process. `backend/core/database.py` has a lock for that.
