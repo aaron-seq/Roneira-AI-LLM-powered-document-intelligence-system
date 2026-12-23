@@ -159,6 +159,25 @@ test('#86 an HTML error page from a proxy is replaced by a plain message', () =>
     }
 });
 
+test('a 429 says how long to wait even when the server text leaves it out', () => {
+    const limited = (detail, retryAfter) =>
+        signInErrorMessage({
+            message: 'Request failed with status code 429',
+            response: {
+                status: 429,
+                data: { detail },
+                headers: retryAfter ? { 'retry-after': retryAfter } : {},
+            },
+        });
+    assert.equal(
+        limited('Too many failed sign-in attempts.', '42'),
+        'Too many failed sign-in attempts. Retry in 42s.',
+    );
+    assert.equal(limited('Too many attempts. Retry in 42s.', '42'), 'Too many attempts. Retry in 42s.');
+    assert.equal(limited('Too many attempts. Try again in 1 minute.', '60'), 'Too many attempts. Try again in 1 minute.');
+    assert.equal(limited('Too many attempts.'), 'Too many attempts.');
+});
+
 test('#83 sign-in blames the credentials only when the server answered 401', () => {
     const credentials = 'Sign in failed. Check your username and password.';
     assert.equal(signInErrorMessage(new ApiError('Incorrect username', 401)), credentials);

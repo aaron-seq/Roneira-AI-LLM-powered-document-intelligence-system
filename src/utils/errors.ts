@@ -142,6 +142,13 @@ export function normalizeApiError(error: unknown): ApiError {
                     message = defaultMessageForStatus(statusCode, retryAfterSeconds);
                 }
             }
+            if (
+                statusCode === 429 &&
+                retryAfterSeconds !== undefined &&
+                !/\b(retry|try again) in\b/i.test(message)
+            ) {
+                message = `${message} Retry in ${retryAfterSeconds}s.`;
+            }
 
             return new ApiError(message, statusCode, details, {
                 errorCode,
