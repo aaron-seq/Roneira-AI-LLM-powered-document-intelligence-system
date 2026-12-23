@@ -63,7 +63,7 @@ groups:
 
       - alert: RoneiraDocumentProcessingFailures
         expr: |
-          sum(rate(roneira_documents_processed_total{status="error"}[15m])) > 0.1
+          sum(rate(roneira_documents_processed_total{status="error"}[15m])) by (document_type) > 0.1
         for: 10m
         labels:
           severity: warning

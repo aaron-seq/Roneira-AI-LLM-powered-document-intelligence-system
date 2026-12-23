@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from backend.core.config import get_settings
+from backend.observability.metrics import get_metrics
 from backend.observability.structured_logging import get_logger, with_correlation_id
 from backend.utils.exceptions import LLMUnavailableError
 
@@ -230,6 +231,9 @@ Respond ONLY with valid JSON, no additional text.
             self._degraded_reason = "LLM client is not initialized"
             raise RuntimeError(self._degraded_reason)
 
+        started = time.perf_counter()
+        outcome = "error"
+        result: Dict[str, Any] = {}
         try:
             payload = {
                 "model": self.settings.ollama_model,
@@ -249,7 +253,9 @@ Respond ONLY with valid JSON, no additional text.
                 self._degraded_reason = None
                 self._degraded_since = 0.0
                 result = response.json()
-                return result.get("response", "")
+                answer = result.get("response", "")
+                outcome = "success"
+                return answer
 
             self._runtime_degraded = True
             self._degraded_reason = f"Ollama returned HTTP {response.status_code}"
@@ -264,6 +270,7 @@ Respond ONLY with valid JSON, no additional text.
             )
 
         except httpx.TimeoutException:
+            outcome = "timeout"
             self._runtime_degraded = True
             self._degraded_reason = "Ollama request timed out"
             self._degraded_since = time.monotonic()
@@ -282,6 +289,16 @@ Respond ONLY with valid JSON, no additional text.
             self._degraded_since = time.monotonic()
             logger.error("Error generating LLM response", exc_info=True)
             raise
+        finally:
+            get_metrics().record_llm_request(
+                provider="ollama",
+                model=self.settings.ollama_model,
+                latency_seconds=time.perf_counter() - started,
+                status=outcome,
+                # Ollama leaves the prompt count out when the prompt was cached.
+                prompt_tokens=result.get("prompt_eval_count") or 0,
+                completion_tokens=result.get("eval_count") or 0,
+            )
 
     async def _parse_ai_response(
         self, ai_response: str, original_text: str
