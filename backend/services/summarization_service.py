@@ -6,7 +6,7 @@ Provides extractive summarization based on sentence scoring.
 
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 
 @dataclass(frozen=True)
@@ -74,39 +74,16 @@ class ExtractiveSummarizer:
             "it",
         }
 
-    def summarize(
-        self,
-        text: str,
-        num_sentences: int = 5,
-        focus_keywords: Optional[List[str]] = None,
-    ) -> str:
-        """Extract the most important sentences.
-
-        Returns the summary text only. Callers that need to know whether the
-        text was actually compressed should use :meth:`summarize_detailed`.
-
-        Args:
-            text: Document text to summarize.
-            num_sentences: Number of sentences to extract.
-            focus_keywords: Keywords to boost sentence scores.
-
-        Returns:
-            Extractive summary.
-        """
-        return self.summarize_detailed(text, num_sentences, focus_keywords).text
-
     def summarize_detailed(
         self,
         text: str,
         num_sentences: int = 5,
-        focus_keywords: Optional[List[str]] = None,
     ) -> ExtractiveSummary:
         """Extract the most important sentences, reporting what was done.
 
         Args:
             text: Document text to summarize.
             num_sentences: Number of sentences to extract.
-            focus_keywords: Keywords to boost sentence scores.
 
         Returns:
             The summary, flagged ``is_verbatim`` when the document was too
@@ -123,7 +100,7 @@ class ExtractiveSummarizer:
         scores = []
 
         for i, sent in enumerate(sentences):
-            score = self._score_sentence(sent, word_freq, focus_keywords)
+            score = self._score_sentence(sent, word_freq)
             # Boost early sentences slightly (position bias)
             position_boost = 1.0 + (0.1 * (1 - i / len(sentences)))
             scores.append((i, sent, score * position_boost))
@@ -160,7 +137,6 @@ class ExtractiveSummarizer:
         self,
         sentence: str,
         word_freq: Dict[str, float],
-        focus_keywords: Optional[List[str]] = None,
     ) -> float:
         """Score a sentence based on word importance."""
         words = re.findall(r"\b[a-zA-Z]{3,}\b", sentence.lower())
@@ -168,12 +144,4 @@ class ExtractiveSummarizer:
         if not words:
             return 0.0
 
-        score = sum(word_freq.get(w, 0) for w in words) / len(words)
-
-        # Boost for focus keywords
-        if focus_keywords:
-            for keyword in focus_keywords:
-                if keyword.lower() in sentence.lower():
-                    score *= 1.5
-
-        return score
+        return sum(word_freq.get(w, 0) for w in words) / len(words)

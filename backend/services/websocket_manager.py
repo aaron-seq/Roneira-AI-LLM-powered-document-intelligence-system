@@ -105,21 +105,6 @@ class WebSocketManager:
             document_id, self._status_message(document_id, status, data)
         )
 
-    async def broadcast_error(
-        self, document_id: str, error: str, error_code: Optional[str] = None
-    ) -> None:
-        """Broadcast error message to subscribed clients.
-
-        Args:
-            document_id: Document that encountered an error.
-            error: Error message.
-            error_code: Optional error code.
-        """
-        await self._broadcast_to_document_subscribers(
-            document_id, self._error_message(document_id, error, error_code)
-        )
-        logger.error(f"Document {document_id} error broadcast: {error}")
-
     async def handle_client_message(self, connection_id: str, message: str) -> None:
         """Handle incoming message from a client.
 

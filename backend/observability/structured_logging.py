@@ -10,48 +10,13 @@ import logging
 import time
 import uuid
 from contextvars import ContextVar
-from dataclasses import dataclass, field
 from datetime import datetime
 from functools import wraps
 from typing import Any, Callable, Dict, Optional
 
 # Context variables for correlation
 correlation_id_var: ContextVar[str] = ContextVar("correlation_id", default="")
-user_id_var: ContextVar[str] = ContextVar("user_id", default="")
 request_path_var: ContextVar[str] = ContextVar("request_path", default="")
-
-
-@dataclass
-class LogContext:
-    """Context for structured log entries.
-
-    Attributes:
-        correlation_id: Request correlation ID.
-        user_id: User identifier.
-        service: Service name.
-        operation: Current operation.
-        extra: Additional context fields.
-    """
-
-    correlation_id: str = ""
-    user_id: str = ""
-    service: str = "roneira"
-    operation: str = ""
-    extra: Dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary, excluding empty values."""
-        result = {
-            "correlation_id": self.correlation_id,
-            "service": self.service,
-        }
-        if self.user_id:
-            result["user_id"] = self.user_id
-        if self.operation:
-            result["operation"] = self.operation
-        if self.extra:
-            result.update(self.extra)
-        return result
 
 
 #: What ``logging`` itself puts on a record. Anything else came from ``extra``.
@@ -121,11 +86,6 @@ class StructuredFormatter(logging.Formatter):
         correlation_id = _record_correlation_id(record)
         if correlation_id:
             log_entry["correlation_id"] = correlation_id
-
-        # Add user ID if available
-        user_id = user_id_var.get()
-        if user_id:
-            log_entry["user_id"] = user_id
 
         # Add request path if available
         request_path = request_path_var.get()
@@ -281,33 +241,6 @@ def get_correlation_id() -> str:
         correlation_id = str(uuid.uuid4())
         correlation_id_var.set(correlation_id)
     return correlation_id
-
-
-def set_correlation_id(correlation_id: str) -> None:
-    """Set correlation ID for current context.
-
-    Args:
-        correlation_id: Correlation ID to set.
-    """
-    correlation_id_var.set(correlation_id)
-
-
-def set_user_context(user_id: str) -> None:
-    """Set user ID for current context.
-
-    Args:
-        user_id: User ID to set.
-    """
-    user_id_var.set(user_id)
-
-
-def set_request_context(path: str) -> None:
-    """Set request path for current context.
-
-    Args:
-        path: Request path to set.
-    """
-    request_path_var.set(path)
 
 
 def with_correlation_id(func: Callable) -> Callable:

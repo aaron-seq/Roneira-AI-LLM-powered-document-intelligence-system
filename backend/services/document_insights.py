@@ -1,22 +1,12 @@
 """Structured insights derived from a document's text, without a model.
 
-Three things a reader wants that the LLM was previously the only source of:
-what entities appear, whether the document carries personal data, and what it
+Which entities appear, whether the document carries personal data, and what it
 says in brief. All three are computed from the text with regular expressions
 and word statistics, so they are available when Ollama is not — which is the
 common case for a local run — and they cannot hallucinate.
 
-This module is a thin, deliberate adapter over the pattern extractors in
-``entity_extraction_service`` and ``pii_detection_service``. It exists rather
-than calling those services directly for one reason worth stating:
-
-    ``PIIDetectionService.generate_report`` embeds the matched text itself
-    (``PIIMatch.to_dict`` has an ``original`` field). Persisting that would
-    write detected national insurance and card numbers into the database and
-    hand them back over the API — worse than not detecting them at all.
-
-So the report built here carries types, counts, confidence and positions, and
-never the matched value.
+The personal-data report is stored with the document and returned by the API, so
+it carries types, counts and positions, and never the matched value.
 """
 
 from __future__ import annotations

@@ -400,15 +400,13 @@ class TestBroadcast:
         await _follow(manager, socket, "doc-1")
         await manager.broadcast_progress("doc-1", 40, stage="Extracting text")
         await manager.broadcast_status("doc-1", "queued", {"created_at": datetime.now()})
-        await manager.broadcast_error("doc-1", "Could not read it", "E1")
-        await manager.broadcast_error("doc-2", "Not followed")
+        await manager.broadcast_status("doc-2", "failed")  # not followed
 
-        connection, subscribed, progress, status, error = socket.sent
+        connection, subscribed, progress, status = socket.sent
         assert connection["type"] == "connection"
         assert subscribed["type"] == "subscribed"
         assert (progress["type"], progress["progress"]) == ("progress", 40)
         datetime.fromisoformat(status["data"]["created_at"])
-        assert (error["error"], error["error_code"]) == ("Could not read it", "E1")
 
     @pytest.mark.asyncio
     async def test_a_failed_send_is_logged_and_others_still_get_the_message(self, caplog):

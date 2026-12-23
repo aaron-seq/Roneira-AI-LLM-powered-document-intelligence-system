@@ -23,16 +23,9 @@ _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
 
 #: ``True``/``False`` once the import has been attempted, ``None`` before.
 #:
-#: sentence-transformers is imported on first use rather than at module scope,
-#: and the difference is not small: importing it pulls in torch and
-#: transformers and takes ~4s. That cost was paid during ``import
-#: backend.main`` — before uvicorn constructed the application, let alone ran
-#: its lifespan — so no amount of deferring the model *load* could reach it. It
-#: accounted for most of the time before the service answered anything.
-#:
-#: The import still happens eagerly relative to the first embedding: the
-#: background load started at startup triggers it within milliseconds of the
-#: server coming up. It is simply no longer in front of the listening socket.
+#: sentence-transformers is imported by the background load that starts with the
+#: server, not at module scope: it pulls in torch and takes ~4s, during which
+#: nothing would answer.
 _SENTENCE_TRANSFORMERS_AVAILABLE: Optional[bool] = None
 _SentenceTransformer: Any = None
 
@@ -51,13 +44,10 @@ def _load_sentence_transformers() -> bool:
     Catches ``Exception``, not just ``ImportError``. A broken installation
     raises other things — an ``OSError`` for a missing shared library, a
     ``RuntimeError`` from an incompatible transitive package — and torch is
-    exactly the kind of dependency that does. While this import sat at module
-    scope, such a failure killed the process at import: loud, and impossible
-    to miss. Now that it runs inside a background task, an escaping exception
-    would instead leave the load never settling, so ``models_loading`` stays
-    true and ``/api/health/ready`` returns 503 for the life of the process —
-    a worse outcome than the keyword-only degradation this is supposed to
-    fall back to.
+    exactly the kind of dependency that does. This runs in a background task, so
+    an escaping exception would leave the load unsettled and
+    ``/api/health/ready`` at 503 for the life of the process, instead of falling
+    back to keywords.
     """
     global _SENTENCE_TRANSFORMERS_AVAILABLE, _SentenceTransformer, _IMPORT_FAILURE
 
@@ -282,16 +272,6 @@ class EmbeddingService:
     def is_real(self) -> bool:
         """True when embeddings come from an actual model."""
         return self.model is not None
-
-    @property
-    def is_loading(self) -> bool:
-        """True while a model load is in flight.
-
-        Distinguishes "not loaded yet" from "loaded, and keyword-only" — the
-        first is temporary and worth waiting for, the second is the permanent
-        shape of this deployment. Health reporting needs to tell them apart.
-        """
-        return not self.is_initialized and self._load_lock.locked()
 
     @property
     def backend(self) -> str:

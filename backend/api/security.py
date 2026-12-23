@@ -21,8 +21,7 @@ from backend.services.auth_service import AuthService
 
 logger = logging.getLogger(__name__)
 
-#: ``auto_error=False`` so we can emit our own WWW-Authenticate response and
-#: so optional-auth routes can see "no credentials" without a 403.
+#: ``auto_error=False``: the routes answer 401 with WWW-Authenticate themselves.
 bearer_scheme = HTTPBearer(auto_error=False, description="JWT access token")
 
 #: Identity used when authentication is explicitly disabled for local runs.
@@ -37,9 +36,6 @@ class CurrentUser:
     username: str
     roles: List[str]
     is_anonymous: bool = False
-
-    def has_role(self, role: str) -> bool:
-        return role in self.roles
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -102,52 +98,3 @@ async def get_current_user(
         username=payload.get("username", user_id),
         roles=list(payload.get("roles", [])),
     )
-
-
-async def get_optional_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    auth_service: AuthService = Depends(get_auth_service),
-) -> Optional[CurrentUser]:
-    """Resolve the caller if a valid token is present, else ``None``.
-
-    For endpoints that are readable anonymously but richer when signed in.
-    Never raises on a bad token.
-    """
-    settings = get_settings()
-    if not settings.require_authentication:
-        return CurrentUser(
-            user_id=ANONYMOUS_USER_ID,
-            username="local",
-            roles=["user"],
-            is_anonymous=True,
-        )
-    if credentials is None or not credentials.credentials:
-        return None
-
-    payload = auth_service.verify_token(credentials.credentials)
-    if payload is None or not payload.get("sub"):
-        return None
-
-    return CurrentUser(
-        user_id=payload["sub"],
-        username=payload.get("username", payload["sub"]),
-        roles=list(payload.get("roles", [])),
-    )
-
-
-def require_roles(*roles: str):
-    """Build a dependency that requires the caller to hold one of ``roles``."""
-
-    async def _dependency(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
-        if not any(user.has_role(role) for role in roles):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Requires one of the following roles: {', '.join(roles)}",
-            )
-        return user
-
-    return _dependency
-
-
-#: Convenience dependency for administrative endpoints.
-require_admin = require_roles("admin")
