@@ -27,7 +27,11 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from backend.api.dependencies import get_document_processor, get_websocket_manager
+from backend.api.dependencies import (
+    get_chat_service,
+    get_document_processor,
+    get_websocket_manager,
+)
 from backend.api.security import CurrentUser, get_current_user
 from backend.common.ocr import ocr_is_available
 from backend.models.responses import (
@@ -39,6 +43,7 @@ from backend.models.responses import (
     DocumentStatusResponse,
     DocumentUploadResponse,
 )
+from backend.services.chat_service import ChatService
 from backend.services.document_comparison import compare_documents
 from backend.services.document_export import (
     render_comparison_markdown,
@@ -349,8 +354,10 @@ async def download_source(
 )
 async def delete_document(
     document_id: str,
+    background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
     processor: DocumentProcessorService = Depends(get_document_processor),
+    chat_service: ChatService = Depends(get_chat_service),
 ) -> DocumentDeleteResponse:
     """Remove a document, its chunks, its vectors, and its stored file."""
     deleted = await processor.delete_document(document_id, owner_id=user.user_id)
@@ -358,6 +365,8 @@ async def delete_document(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
+    # Afterwards, because it waits for an answer that is still being written.
+    background_tasks.add_task(chat_service.forget_document, document_id, user.user_id)
     return DocumentDeleteResponse(document_id=document_id, deleted=True)
 
 

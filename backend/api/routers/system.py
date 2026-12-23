@@ -122,24 +122,19 @@ async def health_check(
         f"chunks={vector_stats.get('document_count')}",
     )
 
-    if processor.ai_enabled:
+    # Asks Ollama now, unless it was asked a few seconds ago.
+    if await processor.llm_service.check_recovery():
         components["llm"] = ComponentHealth(
             status="ok",
             detail=f"Ollama reachable (model: {settings.ollama_model})",
         )
     else:
-        llm_reason = getattr(processor.llm_service, "degraded_reason", None)
-        detail = (
-            f"{llm_reason}. Documents can be searched, but answers and generated summaries are unavailable."
-            if llm_reason
-            else (
-                f"No LLM reachable at {settings.ollama_base_url}. Documents are "
-                "searchable, but answers and generated summaries are unavailable."
-            )
-        )
         components["llm"] = ComponentHealth(
             status="degraded",
-            detail=detail,
+            detail=(
+                f"{processor.llm_service.degraded_reason}. Documents can be searched, "
+                "but answers and generated summaries are unavailable."
+            ),
         )
 
     statuses = {component.status for component in components.values()}

@@ -4,9 +4,11 @@ Local LLM service using Ollama for document intelligence
 
 # Remove standard logging to enforce structured logging
 # import logging
+import asyncio
 import json
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 import httpx
@@ -19,18 +21,31 @@ from backend.utils.exceptions import LLMUnavailableError
 logger = get_logger(__name__)
 
 
+@dataclass(frozen=True)
+class LLMReply:
+    """What the model wrote, and whether the length limit cut it off."""
+
+    text: str
+    truncated: bool = False
+
+
 class LocalLLMService:
     """Local LLM service using Ollama"""
 
+    #: Health is polled, so Ollama is asked for its models at most this often.
+    PROBE_INTERVAL_SECONDS = 10.0
+    #: Wait longer after a failed answer: the model list cannot disprove it.
     PROBE_COOLDOWN_SECONDS = 30.0
+    PROBE_TIMEOUT_SECONDS = 3.0
 
     def __init__(self):
         self.settings = get_settings()
         self.client = None
+        #: True once Ollama has been reached with the configured model installed.
         self.is_initialized = False
         self._runtime_degraded = False
         self._degraded_reason: Optional[str] = None
-        self._degraded_since: float = 0.0
+        self._next_probe_at: float = 0.0
 
     @property
     def is_available(self) -> bool:
@@ -43,100 +58,101 @@ class LocalLLMService:
         return self._degraded_reason
 
     async def check_recovery(self) -> bool:
-        """Re-probe Ollama after cooldown when runtime degradation latched."""
-        if not self.is_initialized or not self._runtime_degraded or not self.client:
+        """Ask Ollama again if the last answer is old, and return availability.
+
+        This also notices that Ollama stopped, or was started after the app.
+        """
+        if self.client is None or time.monotonic() < self._next_probe_at:
             return self.is_available
-        if (time.monotonic() - self._degraded_since) < self.PROBE_COOLDOWN_SECONDS:
-            return False
-        try:
-            response = await self.client.get("/api/tags")
-            if response.status_code == 200:
-                self._runtime_degraded = False
-                self._degraded_reason = None
-                self._degraded_since = 0.0
-                return True
-            self._degraded_since = time.monotonic()
-            self._degraded_reason = f"Ollama returned HTTP {response.status_code}"
-        except Exception as exc:
-            self._degraded_since = time.monotonic()
-            self._degraded_reason = f"Ollama probe error ({type(exc).__name__})"
-        return False
+        # Set before asking, so requests arriving meanwhile use the last result.
+        self._next_probe_at = time.monotonic() + self.PROBE_INTERVAL_SECONDS
+        problem = await self._find_problem()
+        if problem is None:
+            self._mark_available()
+        else:
+            self._mark_degraded(problem, self.PROBE_INTERVAL_SECONDS)
+        return self.is_available
+
+    def _mark_available(self) -> None:
+        if not self.is_available:
+            logger.info(f"Local LLM service available ({self.settings.ollama_model})")
+        self.is_initialized = True
+        self._runtime_degraded = False
+        self._degraded_reason = None
+        self._next_probe_at = time.monotonic() + self.PROBE_INTERVAL_SECONDS
+
+    def _mark_degraded(self, reason: str, retry_after: float) -> None:
+        if reason != self._degraded_reason:
+            logger.warning(
+                f"Local LLM service unavailable: {reason}. Documents can still be "
+                "searched, without answers or generated summaries"
+            )
+        self._runtime_degraded = True
+        self._degraded_reason = reason
+        self._next_probe_at = time.monotonic() + retry_after
 
     @with_correlation_id
     async def initialize(self):
-        """Initialize the local LLM service with connection checks."""
-        # WHY: We wrap this in a try/except to prevent the entire backend from crashing
-        # if the optional LLM service (Ollama) is down. This ensures "Graceful Degradation".
+        """Connect to Ollama and pull the model if it is missing.
+
+        Ollama is optional, so a failure here never stops the app. Callers that
+        share this service may each call it; only the first call does the work.
+        """
+        if self.client is not None:
+            return
+        self.client = httpx.AsyncClient(
+            base_url=self.settings.ollama_base_url,
+            timeout=self.settings.ollama_timeout,
+        )
+
+        with logger.timed("llm_initialization_check"):
+            problem = await self._find_problem()
+            if problem == self._model_missing:
+                await self._pull_model()
+                problem = await self._find_problem()
+
+        if problem is None:
+            self._mark_available()
+        else:
+            self._mark_degraded(problem, self.PROBE_INTERVAL_SECONDS)
+
+    @property
+    def _model_missing(self) -> str:
+        model = self.settings.ollama_model
+        return f"The model is not installed in Ollama (run: ollama pull {model})"
+
+    async def _find_problem(self) -> Optional[str]:
+        """Ask Ollama for its models. Returns what is wrong, or None."""
         try:
-            self.client = httpx.AsyncClient(
-                base_url=self.settings.ollama_base_url,
-                timeout=self.settings.ollama_timeout,
+            response = await asyncio.wait_for(
+                self.client.get("/api/tags"), self.PROBE_TIMEOUT_SECONDS
             )
+            if response.status_code != 200:
+                return f"Ollama returned HTTP {response.status_code}"
+            installed = [model["name"] for model in response.json()["models"]]
+        except Exception as exc:
+            logger.debug("Could not list Ollama models", error=repr(exc))
+            return f"No LLM reachable at {self.settings.ollama_base_url}"
 
-            # Test connection and model availability
-            with logger.timed("llm_initialization_check"):
-                await self._check_model_availability()
-
-            self.is_initialized = True
-            self._runtime_degraded = False
-            self._degraded_reason = None
-            logger.info(
-                "✅ Local LLM service initialized", model=self.settings.ollama_model
-            )
-
-        except Exception as e:
-            # Critical: Log full stack trace for debugging
-            logger.error(
-                "❌ Failed to initialize local LLM service",
-                exc_info=True,
-                error_type=type(e).__name__,
-            )
-            logger.warning(
-                "⚠️ Application will continue in DEGRADED mode (No AI features)"
-            )
-            self.is_initialized = False
-            self._runtime_degraded = False
-            self._degraded_reason = None
-            # as per requirement: Do NOT raise exception to allow app to start
-
-    async def _check_model_availability(self):
-        """Check if the specified model is available"""
-        try:
-            response = await self.client.get("/api/tags")
-            if response.status_code == 200:
-                models = response.json().get("models", [])
-                model_names = [model["name"] for model in models]
-
-                if self.settings.ollama_model not in model_names:
-                    logger.warning(
-                        f"Model {self.settings.ollama_model} not found. Available models: {model_names}"
-                    )
-                    logger.info(f"Pulling model {self.settings.ollama_model}...")
-                    await self._pull_model()
-                else:
-                    logger.info(f"Model {self.settings.ollama_model} is available")
-            else:
-                raise Exception(f"Failed to check models: {response.status_code}")
-
-        except Exception as e:
-            logger.error(f"Error checking model availability: {e}")
-            raise
+        # Ollama adds ":latest" to a name given without a tag.
+        wanted = self.settings.ollama_model
+        if wanted in installed or f"{wanted}:latest" in installed:
+            return None
+        return self._model_missing
 
     async def _pull_model(self):
-        """Pull the model if not available"""
+        """Pull the configured model. The caller checks whether it arrived."""
+        model = self.settings.ollama_model
+        logger.info(f"Pulling model {model}...")
         try:
-            response = await self.client.post(
-                "/api/pull", json={"name": self.settings.ollama_model}
-            )
-
-            if response.status_code == 200:
-                logger.info(f"Successfully pulled model {self.settings.ollama_model}")
-            else:
-                raise Exception(f"Failed to pull model: {response.status_code}")
-
-        except Exception as e:
-            logger.error(f"Error pulling model: {e}")
-            raise
+            response = await self.client.post("/api/pull", json={"name": model})
+            # The body is one JSON object per line. A failure is one of those
+            # lines, sent with HTTP 200.
+            for line in response.text.splitlines():
+                if error := json.loads(line).get("error"):
+                    logger.error(f"Ollama could not pull {model}: {error}")
+        except Exception as exc:
+            logger.error(f"Error pulling model {model}", error=repr(exc))
 
     @with_correlation_id
     async def enhance_document_data(
@@ -164,10 +180,10 @@ class LocalLLMService:
             # WHY: We time this specific call because LLM inference is the most expensive operation
             # and we need to monitor latency trends.
             with logger.timed("llm_inference_enhance_data"):
-                ai_response = await self._generate_response(prompt)
+                reply = await self._generate_response(prompt)
 
             # Parse and structure the response
-            enhanced_data = await self._parse_ai_response(ai_response, extracted_text)
+            enhanced_data = await self._parse_ai_response(reply.text, extracted_text)
 
             return enhanced_data
 
@@ -223,13 +239,9 @@ Respond ONLY with valid JSON, no additional text.
 """
         return prompt
 
-    async def _generate_response(self, prompt: str) -> str:
+    async def _generate_response(self, prompt: str) -> LLMReply:
         """Generate response from local LLM with runtime degradation tracking."""
-        if self.client is None:
-            self._runtime_degraded = True
-            self._degraded_reason = "LLM client is not initialized"
-            raise RuntimeError(self._degraded_reason)
-
+        reason: Optional[str] = None
         try:
             payload = {
                 "model": self.settings.ollama_model,
@@ -244,42 +256,27 @@ Respond ONLY with valid JSON, no additional text.
 
             response = await self.client.post("/api/generate", json=payload)
 
-            if response.status_code == 200:
-                self._runtime_degraded = False
-                self._degraded_reason = None
-                self._degraded_since = 0.0
-                result = response.json()
-                return result.get("response", "")
+            if response.status_code != 200:
+                reason = f"Ollama returned HTTP {response.status_code}"
+                raise RuntimeError(f"{reason}: {response.text}")
 
-            self._runtime_degraded = True
-            self._degraded_reason = f"Ollama returned HTTP {response.status_code}"
-            self._degraded_since = time.monotonic()
-            logger.error(
-                "LLM generation failed",
-                status_code=response.status_code,
-                response_text=response.text,
-            )
-            raise Exception(
-                f"LLM generation failed: {response.status_code} - {response.text}"
+            body = response.json()
+            text = body.get("response")
+            self._mark_available()
+            return LLMReply(
+                text=text if isinstance(text, str) else "",
+                truncated=body.get("done_reason") == "length",
             )
 
-        except httpx.TimeoutException:
-            self._runtime_degraded = True
-            self._degraded_reason = "Ollama request timed out"
-            self._degraded_since = time.monotonic()
-            logger.error("Error generating LLM response", exc_info=True)
-            raise
-        except httpx.HTTPError as exc:
-            self._runtime_degraded = True
-            self._degraded_reason = f"Ollama transport error ({type(exc).__name__})"
-            self._degraded_since = time.monotonic()
-            logger.error("Error generating LLM response", exc_info=True)
-            raise
         except Exception as exc:
-            self._runtime_degraded = True
-            if not self._degraded_reason:
-                self._degraded_reason = f"Ollama error ({type(exc).__name__})"
-            self._degraded_since = time.monotonic()
+            if isinstance(exc, httpx.TimeoutException):
+                reason = "Ollama request timed out"
+            elif isinstance(exc, httpx.HTTPError):
+                reason = f"Ollama transport error ({type(exc).__name__})"
+            self._mark_degraded(
+                reason or f"Ollama error ({type(exc).__name__})",
+                self.PROBE_COOLDOWN_SECONDS,
+            )
             logger.error("Error generating LLM response", exc_info=True)
             raise
 
@@ -298,22 +295,30 @@ Respond ONLY with valid JSON, no additional text.
                 raise json.JSONDecodeError("Expected JSON object", cleaned, 0)
 
             raw_confidence = parsed_response.get("confidence")
+            # json.loads accepts NaN, which no JSON response can carry later.
             confidence = (
                 float(raw_confidence)
                 if isinstance(raw_confidence, (int, float))
+                and not isinstance(raw_confidence, bool)
+                and 0 <= raw_confidence <= 1
                 else None
             )
 
-            # Validate required fields and add defaults
+            # The model may return any type for any field, so a value of the
+            # wrong type counts as missing.
+            def field(name: str, default: Any) -> Any:
+                value = parsed_response.get(name)
+                return value if isinstance(value, type(default)) else default
+
             enhanced_data = {
                 "enhanced_text": original_text,
-                "summary": parsed_response.get("summary", ""),
-                "key_points": parsed_response.get("key_points", []),
-                "document_type": parsed_response.get("document_type", "Unknown"),
-                "entities": parsed_response.get("entities", []),
-                "sentiment": parsed_response.get("sentiment", "neutral"),
-                "urgency": parsed_response.get("urgency", "medium"),
-                "action_items": parsed_response.get("action_items", []),
+                "summary": field("summary", ""),
+                "key_points": field("key_points", []),
+                "document_type": field("document_type", "Unknown"),
+                "entities": field("entities", []),
+                "sentiment": field("sentiment", "neutral"),
+                "urgency": field("urgency", "medium"),
+                "action_items": field("action_items", []),
                 "confidence": confidence,
                 "word_count": len(original_text.split()),
                 "processing_notes": "Enhanced with local LLM analysis",
@@ -339,26 +344,26 @@ Respond ONLY with valid JSON, no additional text.
                 "enrichment": "partial",
             }
 
-    async def generate_chat_response(self, prompt: str) -> str:
+    async def generate_chat_response(self, prompt: str) -> LLMReply:
         """Generate a direct text response for chat conversations.
 
         Unlike enhance_document_data which returns structured JSON,
         this method returns raw text suitable for conversational AI.
 
         Raises:
-            LLMUnavailableError: the model is not reachable or generation
-                failed. Signalled rather than returned so the caller can tell
-                a failure from an answer; previously both were plain strings,
-                so an apology was cited as a grounded, document-backed answer.
+            LLMUnavailableError: the model is not reachable, generation failed,
+                or the reply was empty. Signalled rather than returned so the
+                caller can tell a failure from an answer; previously both were
+                plain strings, so an apology was cited as a grounded,
+                document-backed answer.
         """
-        if not self.is_initialized:
-            logger.warning("LLM service not initialized")
+        if not self.is_initialized and not await self.check_recovery():
             raise LLMUnavailableError(
-                "The language model is not running, so answers cannot be written."
+                "The language model is not available, so answers cannot be written."
             )
 
         try:
-            return await self._generate_response(prompt)
+            reply = await self._generate_response(prompt)
         except Exception as e:
             # The exception text can carry the configured endpoint URL, so it
             # is logged, never returned to the caller.
@@ -368,8 +373,16 @@ Respond ONLY with valid JSON, no additional text.
                 original_error=e,
             ) from e
 
+        if not reply.text.strip():
+            # A thinking model can use up its length limit before it answers.
+            logger.warning("The language model returned an empty answer")
+            raise LLMUnavailableError("The language model returned an empty answer.")
+        return reply
+
     async def close(self):
         """Close the HTTP client"""
         if self.client:
             await self.client.aclose()
+            self.client = None
+            self.is_initialized = False
             logger.info("Local LLM service closed")

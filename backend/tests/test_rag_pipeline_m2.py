@@ -1110,7 +1110,8 @@ class TestReviewRemediationsM2:
         class FakeClient:
             async def get(self, url):
                 calls["tags"] += 1
-                return SimpleNamespace(status_code=200, json=lambda: {"models": []})
+                models = [{"name": llm.settings.ollama_model}]
+                return SimpleNamespace(status_code=200, json=lambda: {"models": models})
 
             async def post(self, url, json=None):
                 calls["gen"] += 1
@@ -1133,7 +1134,7 @@ class TestReviewRemediationsM2:
         assert llm.is_available is False
 
         # Simulate elapsed cooldown
-        llm._degraded_since -= 60.0
+        llm._next_probe_at = 0.0
         second = await processor._enrich(
             "Some sample text with multiple sentences.", {}, {"enhance_with_ai": True}
         )
