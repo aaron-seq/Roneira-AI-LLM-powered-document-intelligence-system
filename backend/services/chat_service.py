@@ -186,9 +186,7 @@ class ChatService:
             context = retrieval_result.combined_context
             # Cite only what the model read: the context has a length limit, so
             # the weakest matches may not fit in it.
-            passages = getattr(
-                retrieval_result, "context_results", retrieval_result.results
-            )
+            passages = retrieval_result.context_results
             grounded = bool(passages)
             sources = [
                 {

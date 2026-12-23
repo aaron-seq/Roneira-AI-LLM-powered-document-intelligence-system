@@ -238,7 +238,9 @@ class TestChatGrounding:
             embeddings_are_real = True
 
             async def retrieve(self, **_):
-                return SimpleNamespace(results=[hit], combined_context="ctx")
+                return SimpleNamespace(
+                    results=[hit], context_results=[hit], combined_context="ctx"
+                )
 
         class Memory:
             async def add_user_message(self, *_): ...
@@ -289,7 +291,9 @@ class TestChatGrounding:
             embeddings_are_real = True
 
             async def retrieve(self, **_):
-                return SimpleNamespace(results=[], combined_context="")
+                return SimpleNamespace(
+                    results=[], context_results=[], combined_context=""
+                )
 
         class Memory:
             async def add_user_message(self, *_): ...
@@ -335,7 +339,9 @@ class TestChatGrounding:
             retrieval_service=SimpleNamespace(
                 embeddings_are_real=True,
                 retrieve=AsyncMock(
-                    return_value=SimpleNamespace(results=[], combined_context="")
+                    return_value=SimpleNamespace(
+                        results=[], context_results=[], combined_context=""
+                    )
                 ),
             ),
             llm_service=SimpleNamespace(

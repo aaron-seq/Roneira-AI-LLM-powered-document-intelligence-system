@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
 import os
 import time
 import uuid
@@ -30,7 +31,11 @@ from backend.common.helpers import TextExtractionError, extract_text_from_file
 from backend.core.config import get_settings
 from backend.core.models import DocumentStatus
 from backend.observability.structured_logging import get_logger, with_correlation_id
-from backend.repositories.document_repository import DocumentRepository
+from backend.repositories.document_repository import (
+    ANY_OWNER,
+    DocumentRepository,
+    Owner,
+)
 from backend.services.document_insights import build_insights, summarise
 from backend.services.file_validation import (
     ValidatedUpload,
@@ -44,6 +49,29 @@ from backend.utils.exceptions import ProcessingError
 logger = get_logger(__name__)
 
 DELETE_UNFINISHED = "Deleting this document did not finish. Please delete it again."
+REINDEX_UNFINISHED = (
+    "Indexing this document again failed and its earlier index was lost, so it "
+    "cannot be searched. Index it again."
+)
+
+
+def _drop_malformed(analysis: Dict[str, Any]) -> None:
+    """Remove model output of the wrong type, as if the model had left it out."""
+    for name in ("summary", "document_type", "sentiment", "urgency"):
+        value = analysis.get(name)
+        if not isinstance(value, str) or not value.strip():
+            analysis.pop(name, None)
+    for name in ("key_points", "action_items"):
+        value = analysis.get(name)
+        analysis[name] = (
+            [item for item in value if isinstance(item, str)]
+            if isinstance(value, list)
+            else []
+        )
+    # json.loads accepts NaN, and a response holding one cannot be sent.
+    confidence = analysis.get("confidence")
+    if not (isinstance(confidence, float) and math.isfinite(confidence)):
+        analysis["confidence"] = None
 
 
 def _one_at_a_time(method):
@@ -101,10 +129,7 @@ class DocumentProcessorService:
         # deferral the container just chose; indexing awaits the model itself.
         await self.retrieval_service.ensure_store_ready()
 
-        if self.llm_service.is_initialized:
-            logger.info("Document processor ready (AI enrichment enabled)")
-        else:
-            logger.warning("Document processor ready in BASIC mode (no AI enrichment)")
+        logger.info("Document processor ready", ai_enrichment=self.ai_enabled)
 
     @property
     def ai_enabled(self) -> bool:
@@ -181,14 +206,17 @@ class DocumentProcessorService:
         """True if the document was deleted before or during processing."""
         if document_id in self._deleted_ids:
             return True
-        return (await self.repository.get(document_id, with_text=False)) is None
+        document = await self.repository.get(
+            document_id, owner_id=ANY_OWNER, with_text=False
+        )
+        return document is None
 
     async def _cleanup_aborted(
         self, document_id: str, file_path: str, *, cleanup_vectors: bool = False
     ) -> None:
         """Remove any artifacts created before a mid-flight deletion."""
         if cleanup_vectors:
-            await self.retrieval_service.delete_document(document_id)
+            await self._drop_vectors(document_id)
         try:
             os.remove(file_path)
         except FileNotFoundError:
@@ -203,6 +231,17 @@ class DocumentProcessorService:
             "Aborted document processing after deletion",
             document_id=document_id,
         )
+
+    async def _drop_vectors(self, document_id: str) -> bool:
+        """Remove a document's vectors where nobody is waiting to try again."""
+        for _ in range(2):
+            if await self.retrieval_service.delete_document(document_id):
+                return True
+        logger.error(
+            "Could not remove a document's vectors; its text is still in the index",
+            document_id=document_id,
+        )
+        return False
 
     # ------------------------------------------------------------ processing
     @with_correlation_id
@@ -290,7 +329,7 @@ class DocumentProcessorService:
                 return
 
             if not indexing.success:
-                raise RuntimeError(f"Indexing failed: {indexing.error}")
+                raise ProcessingError(f"{indexing.error} Please try uploading it again.")
 
             synced = await self.repository.sync_chunks(
                 document_id,
@@ -323,21 +362,23 @@ class DocumentProcessorService:
             if await self._is_aborted(document_id):
                 await self._cleanup_aborted(document_id, file_path, cleanup_vectors=True)
                 return
-            await self.retrieval_service.delete_document(document_id)
+            await self._drop_vectors(document_id)
             logger.error(
                 "Document processing failed",
                 document_id=document_id,
                 error=str(exc),
                 exc_info=True,
             )
-            # Only extraction errors are written for the uploader. Anything else
-            # can carry paths or driver text, so it stays in the log above.
+            refused = getattr(exc, "metadata", None)
+            # Only these are written for the uploader. Anything else can carry
+            # paths or driver text, so it stays in the log above.
             await self.repository.mark_failed(
                 document_id,
                 str(exc)
-                if isinstance(exc, TextExtractionError)
+                if isinstance(exc, (TextExtractionError, ProcessingError))
                 else "This document could not be processed because of a server "
                 "error. Please try uploading it again.",
+                doc_metadata=refused and {**refused, "filename": filename},
             )
             await self._maybe_delete_source(document_id, file_path)
             await self._notify(document_id, progress_callback)
@@ -376,7 +417,7 @@ class DocumentProcessorService:
                 **insights,
             }
 
-        if not self.ai_enabled and self.llm_service.is_initialized:
+        if not self.ai_enabled:
             await self.llm_service.check_recovery()
 
         if not self.ai_enabled:
@@ -393,11 +434,9 @@ class DocumentProcessorService:
         # The full text is already stored on the document row; keeping a second
         # copy inside the JSON column doubled the storage for no benefit.
         result.pop("enhanced_text", None)
+        _drop_malformed(result)
 
-        if (
-            result.get("enrichment") != "completed"
-            or not (result.get("summary") or "").strip()
-        ):
+        if result.get("enrichment") != "completed" or not result.get("summary"):
             result.update(self._extractive_summary(extracted_text))
             result.setdefault("enrichment", "unavailable")
         else:
@@ -418,10 +457,20 @@ class DocumentProcessorService:
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Re-index an owned document and synchronise vector store and SQLite."""
+        """Re-index an owned document and synchronise vector store and SQLite.
+
+        ``content`` replaces the document's text, so it is analysed like the text
+        of an upload.
+        """
         document = await self.repository.get(document_id, owner_id=owner_id)
         if document is None:
             return None
+        if document.status in (DocumentStatus.QUEUED, DocumentStatus.PROCESSING):
+            # Processing would replace this text and its chunks when it finishes.
+            raise ValueError(
+                "This document is still being processed. Index it again once it "
+                "has finished."
+            )
 
         text_to_index = (
             content if content is not None else (document.extracted_text or "")
@@ -429,14 +478,30 @@ class DocumentProcessorService:
         if not text_to_index.strip():
             raise ValueError("Document has no extracted text to index.")
 
+        doc_metadata = document.doc_metadata or {}
+        analysis = None
+        replaced = text_to_index != document.extracted_text
+        if replaced:
+            # What was noted about reading the file says nothing about this text.
+            doc_metadata = {
+                name: value
+                for name, value in doc_metadata.items()
+                if not name.startswith("ocr_")
+                and name not in ("failed_pages", "pages_without_text_layer")
+            }
+            doc_metadata["word_count"] = len(text_to_index.split())
+            analysis = await self._enrich(
+                text_to_index, doc_metadata, document.processing_options or {}
+            )
+
         merged_metadata: Dict[str, Any] = {
-            **(document.doc_metadata or {}),
+            **doc_metadata,
             **(metadata or {}),
             "filename": document.filename,
             "document_id": document_id,
         }
 
-        prior_chunks = await self.repository.get_chunks(document_id)
+        prior_chunks = await self.repository.get_chunks(document_id, owner_id=owner_id)
         indexing = await self.retrieval_service.index_document(
             document_id=document_id,
             content=text_to_index,
@@ -446,12 +511,14 @@ class DocumentProcessorService:
             chunk_overlap=chunk_overlap,
         )
         if not indexing.success:
-            await self._compensate_reindex_vectors(
+            restored = await self._compensate_reindex_vectors(
                 document_id=document_id,
                 owner_id=owner_id,
                 prior_chunks=prior_chunks,
                 filename=document.filename,
             )
+            if not restored:
+                indexing.error = REINDEX_UNFINISHED
             return indexing.to_dict()
 
         try:
@@ -464,6 +531,8 @@ class DocumentProcessorService:
                 # Search skips failed documents, so indexing one has to clear that.
                 mark_completed=document.status == DocumentStatus.FAILED,
                 extracted_text=text_to_index,
+                doc_metadata=doc_metadata if replaced else None,
+                ai_analysis=analysis,
             )
         except Exception:
             await self._compensate_reindex_vectors(
@@ -475,7 +544,7 @@ class DocumentProcessorService:
             raise
 
         if synced is None:
-            await self.retrieval_service.delete_document(document_id)
+            await self._drop_vectors(document_id)
             return None
 
         return indexing.to_dict()
@@ -487,12 +556,27 @@ class DocumentProcessorService:
         owner_id: str,
         prior_chunks: List[Any],
         filename: Optional[str],
-    ) -> None:
-        """Best-effort restore of the previous vectors after a failed re-index."""
+    ) -> bool:
+        """Put the previous vectors back after a failed re-index.
+
+        Returns False if that failed too. The document is then marked failed,
+        because a search would no longer find it.
+        """
         from backend.services.vector_store_service import VectorDocument
 
+        store = self.retrieval_service.vector_store
         try:
-            # Embed first: if that fails too, whatever is stored is left alone.
+            document = await self.repository.get(
+                document_id, owner_id=owner_id, with_text=False
+            )
+            if document is None:
+                # Deleted while it was being re-indexed: its text must not come back.
+                return await self._drop_vectors(document_id)
+            if await store.stored_texts(document_id) == {
+                c.id: c.content for c in prior_chunks
+            }:
+                # The index was never touched, or holds the same text again.
+                return True
             embeddings = await self.retrieval_service.embedding_service.embed_texts(
                 [c.content for c in prior_chunks]
             )
@@ -520,16 +604,19 @@ class DocumentProcessorService:
                         metadata=meta,
                     )
                 )
-            await self.retrieval_service.delete_document(document_id)
-            # Deleted while it was being re-indexed: its text must not come back.
-            if restored and await self.repository.get(document_id):
-                await self.retrieval_service.vector_store.add_documents(restored)
+            if not await self._drop_vectors(document_id):
+                raise ProcessingError("The new vectors could not be removed.")
+            await store.add_documents(restored)
+            return True
         except Exception as exc:
-            logger.warning(
+            logger.error(
                 "Failed to restore previous vectors after a failed re-index",
                 document_id=document_id,
                 error=str(exc),
             )
+            await self._drop_vectors(document_id)
+            await self.repository.mark_failed(document_id, REINDEX_UNFINISHED)
+            return False
 
     @staticmethod
     def _extractive_summary(extracted_text: str) -> Dict[str, Any]:
@@ -571,7 +658,9 @@ class DocumentProcessorService:
         """Send the current document state to a progress callback."""
         if callback is None:
             return
-        document = await self.repository.get(document_id, with_text=False)
+        document = await self.repository.get(
+            document_id, owner_id=ANY_OWNER, with_text=False
+        )
         if document is None:
             return
         try:
@@ -586,7 +675,7 @@ class DocumentProcessorService:
         """Fail what a previous run left unfinished. Call only at startup."""
         interrupted = await self.repository.fail_interrupted()
         for document_id, storage_path in interrupted:
-            await self.retrieval_service.delete_document(document_id)
+            await self._drop_vectors(document_id)
             if storage_path:
                 await self._maybe_delete_source(document_id, storage_path)
         return len(interrupted)
@@ -646,7 +735,7 @@ class DocumentProcessorService:
 
     # ------------------------------------------------------------ read paths
     async def get_document_status(
-        self, document_id: str, owner_id: Optional[str] = None
+        self, document_id: str, *, owner_id: Owner
     ) -> Optional[Dict[str, Any]]:
         """Return the current status of a document, or None if not visible."""
         document = await self.repository.get(
@@ -655,7 +744,7 @@ class DocumentProcessorService:
         return document.to_status_dict() if document else None
 
     async def get_document(
-        self, document_id: str, owner_id: Optional[str] = None
+        self, document_id: str, *, owner_id: Owner
     ) -> Optional[Dict[str, Any]]:
         """Return the full document record including extracted text."""
         document = await self.repository.get(document_id, owner_id=owner_id)
@@ -663,10 +752,11 @@ class DocumentProcessorService:
 
     async def list_documents(
         self,
+        *,
+        owner_id: Owner,
         limit: int = 20,
         offset: int = 0,
         status_filter: Optional[str] = None,
-        owner_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Return a page of documents plus the total matching count."""
         documents, total = await self.repository.list(
@@ -696,28 +786,25 @@ class DocumentProcessorService:
                     "The search index could not be updated, so the document was "
                     "not deleted. Please try again."
                 )
-            deleted = await self.repository.delete(document_id, owner_id=owner_id)
-
-            if deleted and storage_path:
+            if storage_path:
                 try:
                     os.remove(storage_path)
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
-                    logger.warning(
-                        "Could not delete source file",
-                        document_id=document_id,
-                        storage_path=storage_path,
-                        error=str(exc),
-                    )
-
-            return deleted
+                    # The row holds the only record of where this file is.
+                    raise ProcessingError(
+                        "The original file could not be removed, so the document "
+                        "was not deleted. Please try again.",
+                        original_error=exc,
+                    ) from exc
+            return await self.repository.delete(document_id, owner_id=owner_id)
         except Exception:
             if document_id in self._in_flight:
                 # The task still has to stop; it marks the row when it does.
                 self._failed_deletes.add(document_id)
             else:
-                kept = await self.repository.get(document_id)
+                kept = await self.repository.get(document_id, owner_id=owner_id)
                 if kept and (
                     vectors_deleted
                     or kept.status in (DocumentStatus.QUEUED, DocumentStatus.PROCESSING)
@@ -728,6 +815,6 @@ class DocumentProcessorService:
             if document_id not in self._in_flight:
                 self._deleted_ids.discard(document_id)
 
-    async def stats(self, owner_id: Optional[str] = None) -> Dict[str, Any]:
+    async def stats(self, *, owner_id: Owner) -> Dict[str, Any]:
         """Aggregate document counts for dashboards."""
         return await self.repository.stats(owner_id=owner_id)

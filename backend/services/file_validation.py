@@ -131,10 +131,23 @@ INCONCLUSIVE_TYPES = frozenset(
 def detect_content_type(head: bytes, extension: str) -> str:
     """Best-effort MIME detection from the first bytes of a file.
 
+    Text is text whatever language it is written in, so a text extension is
+    checked first: libmagic calls JSON and JavaScript "application". Otherwise
     libmagic wins when it identifies something specific — that is what catches
     a renamed executable. When it cannot tell, the signature table decides, so
     the same bytes are classified the same way on every host.
     """
+    known = next(
+        (
+            SUPPORTED_TYPES[extensions[0]][1][0]
+            for signature, extensions in MAGIC_SIGNATURES
+            if head.startswith(signature)
+        ),
+        None,
+    )
+    if extension in TEXT_EXTENSIONS and known is None and _looks_like_text(head):
+        return "text/plain"
+
     if _MAGIC_AVAILABLE:  # pragma: no cover - host dependent
         try:
             detected = _magic.from_buffer(head, mime=True)
@@ -143,13 +156,7 @@ def detect_content_type(head: bytes, extension: str) -> str:
         except Exception as exc:
             logger.debug("libmagic detection failed, using signatures: %s", exc)
 
-    for signature, extensions in MAGIC_SIGNATURES:
-        if head.startswith(signature):
-            return SUPPORTED_TYPES[extensions[0]][1][0]
-
-    if extension in TEXT_EXTENSIONS and _looks_like_text(head):
-        return "text/plain"
-    return "application/octet-stream"
+    return known or "application/octet-stream"
 
 
 #: Form feeds separate pages in plain text; old DOS files end with 0x1A.

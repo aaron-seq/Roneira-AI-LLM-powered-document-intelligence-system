@@ -11,6 +11,9 @@ import time
 
 import pytest
 
+from backend.core.models import DocumentStatus
+from backend.repositories.document_repository import ANY_OWNER
+
 
 def _upload(client, headers, name, content, content_type="text/plain"):
     return client.post(
@@ -432,8 +435,8 @@ class TestMidFlightDeletion:
 
         assert doc_id not in processor._in_flight
         assert doc_id not in processor._deleted_ids
-        assert await processor.repository.get(doc_id) is None
-        assert await processor.repository.get_chunks(doc_id) == []
+        assert await processor.repository.get(doc_id, owner_id=ANY_OWNER) is None
+        assert await processor.repository.get_chunks(doc_id, owner_id=ANY_OWNER) == []
         assert not os.path.exists(file_path)
 
     def test_a_failed_vector_delete_is_reported_and_can_be_retried(
@@ -523,7 +526,7 @@ class TestMidFlightDeletion:
         with pytest.raises(Exception, match=r"was not deleted|database is locked"):
             await removal
 
-        document = await processor.repository.get(doc_id)
+        document = await processor.repository.get(doc_id, owner_id=ANY_OWNER)
         assert document.status.value == "failed"
         assert "delete it again" in document.error
 
@@ -576,7 +579,7 @@ class TestMidFlightDeletion:
             filename="clause.txt",
         )
 
-        document = await repository.get(doc_id)
+        document = await repository.get(doc_id, owner_id=ANY_OWNER)
         assert document.status.value == "failed"
         assert "delete it again" in document.error
         assert doc_id not in processor._deleted_ids
@@ -630,8 +633,8 @@ class TestMidFlightDeletion:
         )
 
         assert deleted == [True]
-        assert await processor.repository.get(doc_id) is None
-        assert await processor.repository.get_chunks(doc_id) == []
+        assert await processor.repository.get(doc_id, owner_id=ANY_OWNER) is None
+        assert await processor.repository.get_chunks(doc_id, owner_id=ANY_OWNER) == []
         assert not source.exists()
         assert await processor.delete_document(doc_id, "racing_owner") is False
         query = (await embedder.embed_text("Transient document")).embedding
@@ -699,7 +702,7 @@ class TestMidFlightDeletion:
         with pytest.raises(Exception, match="was not deleted"):
             await second[0]
 
-        document = await repository.get(doc_id)
+        document = await repository.get(doc_id, owner_id=ANY_OWNER)
         assert document.status.value == "failed"
         assert "delete it again" in document.error
         assert doc_id not in processor._failed_deletes
@@ -721,6 +724,7 @@ class TestMidFlightDeletion:
             checksum="abc123",
             storage_path=None,
         )
+        await repository.update_progress(doc_id, status=DocumentStatus.COMPLETED)
         await processor.reindex_document(doc_id, "reindex_owner", content="Old clause.")
         delete_row, reindexing = repository.delete, []
 
@@ -764,7 +768,7 @@ class TestMidFlightDeletion:
         async def read_then_lose(session, *args, **kwargs):
             row = await read(session, *args, **kwargs)
             monkeypatch.setattr(AsyncSession, "get", read)
-            await repository.delete(f"doc-gone-{change}")
+            await repository.delete(f"doc-gone-{change}", owner_id=ANY_OWNER)
             return row
 
         monkeypatch.setattr(AsyncSession, "get", read_then_lose)
@@ -793,7 +797,7 @@ class TestMidFlightDeletion:
             embeddings_are_real=False,
         )
         assert synced is None
-        assert await repo.get_chunks("missing-doc-m2") == []
+        assert await repo.get_chunks("missing-doc-m2", owner_id=ANY_OWNER) == []
 
 
 class TestReindexing:

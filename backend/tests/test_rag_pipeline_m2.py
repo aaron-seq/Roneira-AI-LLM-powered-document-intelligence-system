@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from backend.repositories.document_repository import ANY_OWNER
+
 
 def _mint_headers(app, user_id: str) -> dict:
     token = app.state.container.auth_service.create_access_token(
@@ -428,6 +430,35 @@ class TestKeywordOnlyRetrieval:
 
 class TestTextSplitterAndPaginationM2:
     """#74: recursive splitter order/overlap/offsets and page-scoped indexing."""
+
+    @pytest.mark.parametrize(("size", "overlap"), [(100, 50), (100, 99), (200, 100)])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "\n".join(f"        value_{i} = {i}" for i in range(60)),
+            "Hi\n\n" + "word " * 18 + "end.\n\n" + "x" * 60 + "\n\n" + "y" * 60,
+            "The same line again.\n" * 40,
+        ],
+    )
+    def test_offsets_are_true_when_the_overlap_is_large(self, text, size, overlap):
+        """A short chunk can be carried whole into the next one."""
+        from backend.services.text_splitter_service import TextSplitterService
+
+        chunks = TextSplitterService().split_document(
+            text, chunk_size=size, chunk_overlap=overlap
+        )
+        assert len(chunks) > 1
+        for chunk in chunks:
+            assert text[chunk.start_char : chunk.end_char] == chunk.content
+
+        # Unique characters split the same way and can match one place only.
+        unique = "".join(
+            chr(0xF0000 + i) if c.isalnum() else c for i, c in enumerate(text)
+        )
+        expected = TextSplitterService().split_document(
+            unique, chunk_size=size, chunk_overlap=overlap
+        )
+        assert [c.start_char for c in chunks] == [c.start_char for c in expected]
 
     def test_recursive_splitter_preserves_order_and_tracks_true_offsets(self):
         from backend.services.text_splitter_service import (
@@ -1053,7 +1084,7 @@ class TestReviewRemediationsM2:
             await processor._compensate_reindex_vectors(
                 document_id="doc-reidx-fail",
                 owner_id="u-reidx",
-                prior_chunks=await repo.get_chunks("doc-reidx-fail"),
+                prior_chunks=await repo.get_chunks("doc-reidx-fail", owner_id=ANY_OWNER),
                 filename="orig.txt",
             )
         assert (await retrieval.vector_store.get_stats())["document_count"] == 1

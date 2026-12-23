@@ -25,17 +25,23 @@ def _lines_for_entities(entities: Dict[str, List[str]]) -> List[str]:
 
 
 def _lines_for_pii(pii: Dict[str, Any]) -> List[str]:
-    if not pii or not pii.get("found"):
+    if not pii.get("found") and not pii.get("truncated"):
         return []
     counts = ", ".join(
         f"{count} x {kind.lower().replace('_', ' ')}"
         for kind, count in sorted(pii.get("by_type", {}).items())
     )
+    partial = (
+        ["> Only the first part of this long document was checked.", ">"]
+        if pii.get("truncated")
+        else []
+    )
     return [
         "## Possible personal data",
         "",
-        f"{counts}.",
+        f"{counts or 'None found'}.",
         "",
+        *partial,
         "> Found by pattern matching, so treat this as a prompt to check rather",
         "> than a verdict. Nothing is redacted: this file includes the",
         "> document's own text.",
@@ -73,6 +79,9 @@ def render_markdown(document: Dict[str, Any]) -> str:
             f"Page(s) {pages} had no text layer and were read with OCR, so that "
             f"text is only as good as the scan."
         )
+    if document.get("ocr_skipped_pages"):
+        pages = ", ".join(str(p) for p in document["ocr_skipped_pages"])
+        caveats.append(f"Page(s) {pages} could not be read, so nothing here covers them.")
     if document.get("embeddings_are_real") is False:
         caveats.append(
             "Indexed without an embedding model, so it is matched on keywords "
@@ -133,6 +142,13 @@ def render_comparison_markdown(comparison: Dict[str, Any]) -> str:
         "_Computed from the text of both documents; nothing here is generated._",
         "",
     ]
+    for side, name in (("left", left), ("right", right)):
+        if comparison.get(f"{side}_unread_pages"):
+            pages = ", ".join(str(p) for p in comparison[f"{side}_unread_pages"])
+            lines += [
+                f"> Could not be read and so not compared: page(s) {pages} of {name}.",
+                "",
+            ]
 
     for change in comparison.get("changes", []):
         pages = _page_label(change.get("left_page"), change.get("right_page"))

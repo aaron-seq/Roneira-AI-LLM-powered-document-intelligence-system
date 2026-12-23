@@ -109,6 +109,44 @@ class TestContentDetection:
         with pytest.raises(FileValidationError, match="does not match"):
             verify_content_matches_extension(detected, ".pdf")
 
+    @pytest.mark.parametrize(
+        ("body", "extension", "libmagic"),
+        [
+            (b'{"rent": 900}', ".txt", "application/json"),
+            (b"import x from 'y';", ".md", "application/javascript"),
+            (b"<?xml version='1.0'?><a/>", ".csv", "application/xml"),
+        ],
+    )
+    def test_text_is_accepted_whatever_language_it_is_in(
+        self, monkeypatch, body, extension, libmagic
+    ):
+        self._libmagic_says(monkeypatch, libmagic)
+        detected = detect_content_type(body, extension)
+        assert detected == "text/plain"
+        verify_content_matches_extension(detected, extension)
+
+    @pytest.mark.parametrize(
+        ("body", "libmagic"),
+        [
+            (b"%PDF-1.7\n1 0 obj", "application/pdf"),
+            (b"\x7fELF\x02\x01\x01\x00", "application/x-executable"),
+            (b"PK\x03\x04\x14\x00", "application/zip"),
+        ],
+    )
+    def test_a_binary_renamed_to_txt_is_still_refused(self, monkeypatch, body, libmagic):
+        self._libmagic_says(monkeypatch, libmagic)
+        with pytest.raises(FileValidationError, match="contents are binary"):
+            verify_content_matches_extension(detect_content_type(body, ".txt"), ".txt")
+
+    @staticmethod
+    def _libmagic_says(monkeypatch, answer):
+        from backend.services import file_validation
+
+        monkeypatch.setattr(file_validation, "_MAGIC_AVAILABLE", True)
+        monkeypatch.setattr(
+            file_validation, "_magic", SimpleNamespace(from_buffer=lambda *a, **k: answer)
+        )
+
     def test_matching_content_and_extension_is_accepted(self):
         verify_content_matches_extension("application/pdf", ".pdf")
 

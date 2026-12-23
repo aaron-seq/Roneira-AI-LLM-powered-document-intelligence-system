@@ -75,6 +75,20 @@ class TestMarkdownExport:
         assert "Nothing is redacted" in markdown
         assert "123-45-6789" in markdown
 
+    @pytest.mark.parametrize("found", [0, 2])
+    def test_a_partial_check_for_personal_data_is_disclosed(self, found):
+        pii = {"found": found, "by_type": {"SSN": found}, "truncated": True}
+        document = {**DOCUMENT, "ai_insights": {"pii": pii}}
+        assert "Only the first part" in render_markdown(document)
+
+        pii["truncated"] = False
+        assert "Only the first part" not in render_markdown(document)
+
+    def test_pages_that_were_not_read_are_named(self):
+        document = {**DOCUMENT, "ocr_skipped_pages": [3, 7]}
+        assert "Page(s) 3, 7 could not be read" in render_markdown(document)
+        assert "could not be read" not in render_markdown(DOCUMENT)
+
     def test_a_keyword_only_index_is_disclosed(self):
         markdown = render_markdown({**DOCUMENT, "embeddings_are_real": False})
 
@@ -133,6 +147,18 @@ class TestComparisonExport:
 
         assert f"## Changed{label}\n" in markdown
 
+    def test_names_the_pages_that_were_not_compared(self):
+        markdown = render_comparison_markdown(
+            {
+                **self.COMPARISON,
+                "left_unread_pages": [2, 3],
+                "right_unread_pages": [],
+            }
+        )
+        assert "not compared: page(s) 2, 3 of v1.txt." in markdown
+        assert "of v2.txt" not in markdown
+        assert "not compared" not in render_comparison_markdown(self.COMPARISON)
+
     def test_says_the_result_is_not_generated(self):
         assert "nothing here is generated" in render_comparison_markdown(self.COMPARISON)
 
@@ -174,6 +200,48 @@ class TestExportEndpoint:
         assert response.headers["content-type"].startswith("text/markdown")
         assert "attachment" in response.headers["content-disposition"]
         assert response.text.startswith("# export_me.txt")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "契約書.txt",
+            "Q3 \u2013 report.txt",
+            'a "quoted" name.txt',
+            "two\r\nX-Injected: 1.txt",
+        ],
+    )
+    def test_any_filename_can_be_exported(self, client, app, auth_headers, name):
+        from urllib.parse import unquote
+
+        document_id = _upload(client, auth_headers, "plain.txt", self.BODY)
+
+        async def rename():
+            from sqlalchemy import update
+
+            from backend.core.models import Document
+
+            async with app.state.container.db_manager.get_session() as session:
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == document_id)
+                    .values(filename=name)
+                )
+
+        client.portal.call(rename)
+        response = client.get(
+            f"/api/documents/{document_id}/export", headers=auth_headers
+        )
+
+        assert response.status_code == 200
+        assert "x-injected" not in response.headers
+        plain, encoded = (
+            response.headers["content-disposition"]
+            .removeprefix("attachment; filename=")
+            .split("; filename*=utf-8''")
+        )
+        assert unquote(encoded) == f"{name}.md"
+        assert plain.startswith('"') and plain.endswith('.md"')
+        assert plain.count('"') == 2 and plain.isascii()
 
     def test_another_users_document_cannot_be_exported(
         self, client, admin_headers, auth_headers

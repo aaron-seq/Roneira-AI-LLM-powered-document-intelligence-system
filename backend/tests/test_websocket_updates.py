@@ -18,6 +18,7 @@ from fastapi import UploadFile
 from starlette.websockets import WebSocketDisconnect
 
 from backend.api.routers import documents
+from backend.repositories.document_repository import ANY_OWNER
 from backend.services import websocket_manager
 from backend.services.websocket_manager import WebSocketManager
 
@@ -346,7 +347,9 @@ class TestTerminalStatusReachesSubscribers:
         document_id, _, _ = queued_document()
 
         async def broadcast():
-            document = await container.document_repository.get(document_id)
+            document = await container.document_repository.get(
+                document_id, owner_id=ANY_OWNER
+            )
             payload = document.to_status_dict()
             await container.websocket_manager.broadcast_status(
                 document_id, "completed", data=payload

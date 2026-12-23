@@ -12,6 +12,7 @@ import json
 import logging
 import os
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -40,6 +41,7 @@ from backend.api.dependencies import (
 from backend.api.security import CurrentUser, get_current_user
 from backend.common.ocr import ocr_is_available
 from backend.core.config import get_settings
+from backend.core.models import DocumentStatus
 from backend.models.responses import (
     DocumentChange,
     DocumentComparisonResponse,
@@ -123,7 +125,7 @@ async def upload_document(
 
     return DocumentUploadResponse(
         document_id=document_id,
-        status="queued",
+        status=DocumentStatus.QUEUED,
         message="Document accepted and queued for processing",
         filename=os.path.basename(file.filename),
         size_bytes=stored.size_bytes,
@@ -245,6 +247,8 @@ async def compare(
     )
     result["left_filename"] = documents["left"].filename
     result["right_filename"] = documents["right"].filename
+    for side, document in documents.items():
+        result[f"{side}_unread_pages"] = document.to_status_dict()["ocr_skipped_pages"]
 
     if fmt == "markdown":
         return PlainTextResponse(
@@ -266,6 +270,8 @@ async def compare(
         left_paragraphs=result["left_paragraphs"],
         right_paragraphs=result["right_paragraphs"],
         similarity=result["similarity"],
+        left_unread_pages=result["left_unread_pages"],
+        right_unread_pages=result["right_unread_pages"],
         truncated=result["truncated"],
     )
 
@@ -310,12 +316,19 @@ async def export_document(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
 
-    filename = os.path.basename(document.get("filename") or document_id)
+    filename = os.path.basename(document.get("filename") or document_id) + ".md"
+    # A header holds plain text only, so the real name is sent percent-encoded.
+    plain_name = "".join(
+        c if c.isascii() and c.isprintable() and c not in '"\\' else "_" for c in filename
+    )
     return PlainTextResponse(
         render_markdown(document),
         media_type="text/markdown; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}.md"',
+            "Content-Disposition": (
+                f'attachment; filename="{plain_name}"; '
+                f"filename*=utf-8''{quote(filename, safe='')}"
+            ),
         },
     )
 

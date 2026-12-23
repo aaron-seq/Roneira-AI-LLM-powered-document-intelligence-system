@@ -17,7 +17,7 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from backend.common.helpers import PAGE_MARKER, iter_pages
 
@@ -25,9 +25,10 @@ from backend.common.helpers import PAGE_MARKER, iter_pages
 #: otherwise produce a response nobody can read and a payload nobody wants.
 MAX_CHANGES = 200
 
-#: Paragraphs shorter than this are joined onto the previous one. Extraction
-#: leaves stray fragments — a page number, a heading rule — and reporting each
-#: as an independent change buries the real edits.
+#: Paragraphs shorter than this are joined onto the previous one on the page.
+#: Extraction leaves stray fragments — a page number, a heading rule — and
+#: reporting each as an independent change buries the real edits. They are never
+#: left out: a short paragraph can be the amount that changed.
 MIN_PARAGRAPH_CHARS = 3
 
 _PARAGRAPH_SPLIT = re.compile(r"\n\s*\n")
@@ -46,8 +47,7 @@ class Paragraph:
 class Change:
     """One difference between the two documents."""
 
-    #: "added", "removed" or "changed".
-    kind: str
+    kind: Literal["added", "removed", "changed"]
     left: List[str] = field(default_factory=list)
     right: List[str] = field(default_factory=list)
     left_page: Optional[int] = None
@@ -71,18 +71,25 @@ def _normalise(text: str) -> str:
 def split_paragraphs(content: str) -> List[Paragraph]:
     """Split extracted text into paragraphs, each tagged with its page.
 
-    ``content`` is the stored text, still carrying its ``--- Page N ---`` or
-    ``[Page N]`` markers; those drive the page numbers and are not themselves
-    compared.
+    ``content`` is the stored text, still carrying its ``--- Page N ---``
+    markers; those drive the page numbers and are not themselves compared.
     """
     paragraphs: List[Paragraph] = []
 
     for page_number, page_text in iter_pages(content):
         for block in _PARAGRAPH_SPLIT.split(page_text):
             body = _normalise(PAGE_MARKER.sub("", block))
-            if len(body) < MIN_PARAGRAPH_CHARS:
+            if not body:
                 continue
-            paragraphs.append(Paragraph(text=body, page=page_number))
+            previous = paragraphs[-1] if paragraphs else None
+            if (
+                len(body) < MIN_PARAGRAPH_CHARS
+                and previous is not None
+                and previous.page == page_number
+            ):
+                previous.text += f" {body}"
+            else:
+                paragraphs.append(Paragraph(text=body, page=page_number))
 
     return paragraphs
 

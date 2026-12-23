@@ -118,10 +118,20 @@ async def health_check(
         )
 
     vector_stats = await retrieval.vector_store.get_stats()
+    store_problem = retrieval.vector_store.degraded_reason
+    vector_detail = (
+        f"backend={vector_stats.get('backend')}, "
+        f"chunks={vector_stats.get('document_count')}"
+    )
+    if not vector_stats.get("initialized"):
+        vector_status = "unavailable"
+    elif store_problem:
+        vector_status = "degraded"
+        vector_detail = f"{store_problem} ({vector_detail})"
+    else:
+        vector_status = "ok"
     components["vector_store"] = ComponentHealth(
-        status="ok" if vector_stats.get("initialized") else "unavailable",
-        detail=f"backend={vector_stats.get('backend')}, "
-        f"chunks={vector_stats.get('document_count')}",
+        status=vector_status, detail=vector_detail
     )
 
     # Asks Ollama now, unless it was asked a few seconds ago.

@@ -90,7 +90,9 @@ def _chat(llm: LocalLLMService) -> ChatService:
     )
 
     async def retrieve(**_):
-        return SimpleNamespace(results=[hit], combined_context=hit.content)
+        return SimpleNamespace(
+            results=[hit], context_results=[hit], combined_context=hit.content
+        )
 
     service = ChatService(
         retrieval_service=SimpleNamespace(embeddings_are_real=True, retrieve=retrieve),

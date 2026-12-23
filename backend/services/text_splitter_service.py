@@ -61,36 +61,35 @@ class BaseTextSplitter(ABC):
     ) -> List[TextChunk]:
         """Create TextChunk objects from text strings with true offsets."""
         chunks: List[TextChunk] = []
-        prev_start = 0
         prev_end = 0
+        # Where the last text was found, with its outer whitespace.
+        raw_start = raw_end = 0
 
         for raw_text in texts:
             content = raw_text.strip()
             if not content:
                 continue
 
+            start_char = prev_end
             if source_text is not None:
-                anchor = (
-                    max(prev_start + 1, prev_end - self.chunk_overlap) if chunks else 0
-                )
-                idx = source_text.find(content, anchor)
-                if idx == -1 and chunks:
-                    idx = source_text.find(content, prev_start + 1)
-                if idx == -1:
-                    prefix = content[:32].strip()
-                    if prefix:
-                        idx = source_text.find(prefix, anchor)
-                        if idx == -1 and chunks:
-                            idx = source_text.find(prefix, prev_start + 1)
-                if idx != -1:
-                    start_char = idx
-                    end_char = min(len(source_text), idx + len(content))
-                else:
-                    start_char = min(len(source_text), prev_end)
-                    end_char = min(len(source_text), start_char + len(content))
-            else:
-                start_char = prev_end
-                end_char = start_char + len(content)
+                # A text can start where the last one did, but always ends later.
+                # Without that rule repeated text matches the same place again.
+                earliest = max(raw_start, raw_end - len(raw_text) + 1)
+                anchor = max(earliest, raw_end - self.chunk_overlap)
+                # Joined sentences can differ from the source in whitespace, so
+                # the first words have to do for those.
+                for wanted in (raw_text, content[:32].strip()):
+                    found = source_text.find(wanted, anchor)
+                    if found == -1:
+                        found = source_text.find(wanted, earliest)
+                    if found != -1:
+                        raw_start, raw_end = found, found + len(raw_text)
+                        start_char = found + len(wanted) - len(wanted.lstrip())
+                        break
+                start_char = min(len(source_text), start_char)
+            end_char = start_char + len(content)
+            if source_text is not None:
+                end_char = min(len(source_text), end_char)
 
             chunks.append(
                 TextChunk(
@@ -101,7 +100,6 @@ class BaseTextSplitter(ABC):
                     metadata=dict(metadata) if metadata else {},
                 )
             )
-            prev_start = start_char
             prev_end = end_char
 
         return chunks

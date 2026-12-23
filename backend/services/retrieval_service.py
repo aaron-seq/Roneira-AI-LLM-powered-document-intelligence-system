@@ -27,6 +27,7 @@ from backend.services.vector_store_service import (
     VectorDocument,
     VectorStoreService,
 )
+from backend.utils.exceptions import AppError
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,9 @@ class RetrievalContext:
     combined_context: str
     total_chunks: int
     avg_score: float
+    #: The leading ``results`` whose text is in ``combined_context``. Only these
+    #: reached the model, so an answer may cite only these.
+    context_results: List[SearchResult] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -426,10 +430,15 @@ class RetrievalService:
                     }
                 )
 
+            # Refused before the delete, or the document would lose the vectors
+            # that work again once the earlier model is back.
+            await self.vector_store.check_dimension(vector_docs[0].embedding)
+
             # Replace any previous index entries for this document so a
             # re-upload or re-index does not leave stale chunks behind.
             await self.vector_store.delete_document(document_id)
             await self.vector_store.add_documents(vector_docs)
+            await self._recheck_store()
 
             logger.info(
                 "Indexed document %s: %s chunks (embeddings_real=%s)",
@@ -446,14 +455,17 @@ class RetrievalService:
                 chunk_records=chunk_records,
             )
 
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to index document %s", document_id)
             return IndexingResult(
                 document_id=document_id,
                 chunks_indexed=0,
                 success=False,
-                # Returned to API callers; the exception itself is logged above.
-                error="The document could not be indexed.",
+                # Returned to API callers, so only a message written for them;
+                # the exception itself is logged above.
+                error=exc.message
+                if isinstance(exc, AppError)
+                else "The document could not be indexed.",
                 embeddings_are_real=self.embeddings_are_real,
             )
 
@@ -557,7 +569,7 @@ class RetrievalService:
 
         filtered_results = candidates[:top_k]
 
-        combined_context = self._combine_context(filtered_results, max_context_length)
+        fitted = len(self._context_parts(filtered_results, max_context_length))
 
         avg_score = (
             sum(r.score for r in filtered_results) / len(filtered_results)
@@ -570,9 +582,10 @@ class RetrievalService:
         return RetrievalContext(
             query=query,
             results=filtered_results,
-            combined_context=combined_context,
+            combined_context=self._combine_context(filtered_results, max_context_length),
             total_chunks=len(filtered_results),
             avg_score=avg_score,
+            context_results=filtered_results[:fitted],
         )
 
     @staticmethod
@@ -589,7 +602,12 @@ class RetrievalService:
             logger.debug("Could not record retrieval metrics: %s", exc)
 
     def _combine_context(self, results: List[SearchResult], max_length: int) -> str:
-        """Combine search results into a labelled context block.
+        """Join the passages that fit into one context block."""
+        return "\n\n".join(self._context_parts(results, max_length))
+
+    @staticmethod
+    def _context_parts(results: List[SearchResult], max_length: int) -> List[str]:
+        """Label the leading results that fit in ``max_length`` characters.
 
         Each chunk is prefixed with its citation marker so the model can
         reference a specific source, and the whole block is fenced with an
@@ -597,9 +615,6 @@ class RetrievalService:
         straight into the prompt, where instructions inside a document read
         exactly like instructions from the operator.
         """
-        if not results:
-            return ""
-
         context_parts: List[str] = []
         current_length = 0
 
@@ -618,7 +633,7 @@ class RetrievalService:
             context_parts.append(f"{header}\n{chunk_text}")
             current_length += len(header) + len(chunk_text) + 2
 
-        return "\n\n".join(context_parts)
+        return context_parts
 
     async def delete_document(self, document_id: str) -> bool:
         """
@@ -636,10 +651,16 @@ class RetrievalService:
         try:
             deleted = await self.vector_store.delete_document(document_id)
             logger.info(f"Deleted document {document_id}: {deleted} chunks removed")
-            return True
         except Exception as e:
             logger.error(f"Failed to delete document {document_id}: {e}")
             return False
+        await self._recheck_store()
+        return True
+
+    async def _recheck_store(self) -> None:
+        """Clear the health warning once the last unsuitable vectors are gone."""
+        if self.vector_store.degraded_reason:
+            await self.vector_store.warn_on_backend_mismatch()
 
     async def get_stats(self) -> Dict[str, Any]:
         """Get retrieval service statistics."""
@@ -709,7 +730,7 @@ class RetrievalService:
 # cancel, and the chunk holding the exact identifier stays where it was. A
 # weighted sum over normalised scores is predictable and directly tunable.
 #
-# ponytail: reorders the vector candidate pool, so it improves *precision* but
+# This reorders the vector candidate pool, so it improves *precision* but
 # not recall — a chunk vector search never returned cannot be recovered here.
 # For that, build a real BM25/FTS index over document_chunks and union the two
 # result sets.

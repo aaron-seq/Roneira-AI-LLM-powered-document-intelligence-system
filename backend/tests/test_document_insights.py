@@ -83,6 +83,19 @@ class TestPIIDetection:
         assert report["found"] == 0
         assert report["by_type"] == {}
 
+    def test_a_result_for_part_of_the_text_says_so(self):
+        """Nothing found in the first part is not nothing found."""
+        from backend.services.document_insights import MAX_ANALYSIS_CHARS
+
+        filler = "The committee noted the usual matters. "
+        long_text = filler * (MAX_ANALYSIS_CHARS // len(filler) + 1) + self.SENSITIVE
+        report = detect_pii(long_text)
+        assert report["found"] == 0
+        assert report["truncated"] is True
+
+        assert detect_pii(self.SENSITIVE)["truncated"] is False
+        assert detect_pii("x" * MAX_ANALYSIS_CHARS)["truncated"] is False
+
     def test_passport_requires_label_and_uppercase(self):
         """#82: lowercase ids like id123456 or po123456 must never trigger PASSPORT."""
         clean = detect_pii("Order po123456 and ticket id123456 reference item AB123456.")

@@ -33,6 +33,7 @@ from backend.repositories.document_repository import DocumentRepository
 from backend.services.chat_service import ChatService
 from backend.services.document_processor import DocumentProcessorService
 from backend.services.guardrail_service import GuardrailService
+from backend.utils.exceptions import AppError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -80,6 +81,8 @@ async def chat_completion(
             allowed_document_ids=allowed_ids,
             truncate_history_to=request.truncate_history_to,
         )
+    except AppError:
+        raise  # says what is wrong, and becomes a response of its own
     except Exception as exc:
         logger.exception("Chat request failed for user %s", user.user_id)
         raise HTTPException(
@@ -127,6 +130,8 @@ async def semantic_search(
             allowed_document_ids=allowed_ids,
             document_id=request.document_id,
         )
+    except AppError:
+        raise  # says what is wrong, and becomes a response of its own
     except Exception as exc:
         logger.exception("Search failed for user %s", user.user_id)
         raise HTTPException(

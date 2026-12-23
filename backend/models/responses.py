@@ -7,9 +7,11 @@ advertises and what clients can rely on.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from backend.core.models import DocumentStatus
 
 # ---------------------------------------------------------------- system
 
@@ -64,7 +66,7 @@ class DocumentUploadResponse(BaseModel):
     """Response model for document upload."""
 
     document_id: str = Field(description="Unique document identifier")
-    status: str = Field(default="queued")
+    status: DocumentStatus = DocumentStatus.QUEUED
     message: str = Field(default="Document accepted and queued for processing")
     filename: str = Field(description="Original filename")
     size_bytes: int = Field(default=0, description="Accepted size in bytes")
@@ -96,7 +98,7 @@ class DocumentStatusResponse(BaseModel):
     """Processing state of a document."""
 
     document_id: str
-    status: str = Field(description="queued, processing, completed, or failed")
+    status: DocumentStatus
     progress: int = Field(default=0, ge=0, le=100)
     message: Optional[str] = None
     filename: Optional[str] = None
@@ -112,7 +114,11 @@ class DocumentStatusResponse(BaseModel):
     size_bytes: int = 0
     checksum: Optional[str] = None
     ocr_skipped_pages: List[int] = Field(
-        default_factory=list, description="Pages with no text layer that were not read"
+        default_factory=list,
+        description=(
+            "Pages whose text is missing: OCR was off, failed or past its page "
+            "limit, or the page could not be opened"
+        ),
     )
 
     embeddings_are_real: bool = Field(
@@ -167,7 +173,7 @@ class DocumentChange(BaseModel):
     can be checked against the originals the same way a citation can.
     """
 
-    kind: str = Field(description="added, removed or changed")
+    kind: Literal["added", "removed", "changed"]
     left: List[str] = Field(
         default_factory=list, description="Paragraphs in the first document"
     )
@@ -198,7 +204,18 @@ class DocumentComparisonResponse(BaseModel):
     right_paragraphs: int = 0
     similarity: float = Field(
         default=1.0,
-        description="1.0 when the documents are paragraph-for-paragraph identical",
+        description=(
+            "1.0 when the text that was read is identical, paragraph for "
+            "paragraph; see left_unread_pages and right_unread_pages"
+        ),
+    )
+    left_unread_pages: List[int] = Field(
+        default_factory=list,
+        description="Pages of the left document that could not be read or compared",
+    )
+    right_unread_pages: List[int] = Field(
+        default_factory=list,
+        description="Pages of the right document that could not be read or compared",
     )
     truncated: bool = Field(
         default=False, description="True when more changes exist than were returned"

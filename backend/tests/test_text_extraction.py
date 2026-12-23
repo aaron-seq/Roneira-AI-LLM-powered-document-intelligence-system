@@ -9,6 +9,7 @@ document content. A failure must fail.
 
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -605,3 +606,195 @@ class TestAsyncExtractionAndGuards:
         document.embeddings_are_real = False
         response = DocumentStatusResponse(**document.to_status_dict())
         assert response.ocr_skipped_pages == metadata["ocr_skipped_pages"]
+
+
+class TestPagesThatWereNotRead:
+    """One list names every page whose text is missing, whatever the cause."""
+
+    BODY = "Zephyr platform migration report, page one."
+
+    def _pdf(self, monkeypatch, tmp_path, pages, failed):
+        """A PDF whose text layers are ``pages`` and whose ``failed`` pages raise."""
+        import backend.common.helpers as helpers
+
+        monkeypatch.setattr(
+            helpers,
+            "_extract_pdf_sync",
+            lambda _path: (dict(pages), len(pages) + len(failed), list(failed)),
+        )
+        path = tmp_path / "mixed.pdf"
+        path.write_bytes(b"%PDF-1.4\n")
+        return str(path)
+
+    @pytest.mark.asyncio
+    async def test_a_page_ocr_could_not_read_is_listed_and_a_blank_one_is_not(
+        self, tmp_path, monkeypatch
+    ):
+        import backend.common.helpers as helpers
+
+        async def fake_ocr(_path, _pages):
+            # Page 3 is blank and page 4 made tesseract fail.
+            return {2: "Recovered text", 3: ""}
+
+        monkeypatch.setattr(helpers, "ocr_availability", lambda: (True, "tesseract 5"))
+        monkeypatch.setattr(helpers, "ocr_pdf_pages", fake_ocr)
+        path = self._pdf(monkeypatch, tmp_path, {1: self.BODY, 2: "", 3: "", 4: ""}, [5])
+
+        text, metadata = await extract_text_from_file(path)
+
+        assert metadata["ocr_skipped_pages"] == [4, 5]
+        assert metadata["ocr_pages"] == [2]
+        assert "Page 3" not in text
+
+    @pytest.mark.asyncio
+    async def test_without_ocr_every_unread_page_is_listed_once_in_order(
+        self, tmp_path, monkeypatch
+    ):
+        import backend.common.helpers as helpers
+
+        monkeypatch.setattr(helpers, "ocr_availability", lambda: (False, "OCR is off"))
+        path = self._pdf(monkeypatch, tmp_path, {1: self.BODY, 3: "", 4: ""}, [2])
+
+        _text, metadata = await extract_text_from_file(path)
+        assert metadata["ocr_skipped_pages"] == [2, 3, 4]
+
+    @pytest.mark.asyncio
+    async def test_ocr_that_fails_outright_keeps_the_pages_that_have_text(
+        self, tmp_path, monkeypatch
+    ):
+        import backend.common.helpers as helpers
+
+        async def broken_ocr(_path, _pages):
+            raise RuntimeError("Failed to load document")
+
+        monkeypatch.setattr(helpers, "ocr_availability", lambda: (True, "tesseract 5"))
+        monkeypatch.setattr(helpers, "ocr_pdf_pages", broken_ocr)
+        path = self._pdf(monkeypatch, tmp_path, {1: self.BODY, 2: ""}, [])
+
+        text, metadata = await extract_text_from_file(path)
+        assert self.BODY in text
+        assert metadata["ocr_skipped_pages"] == [2]
+
+    @pytest.mark.parametrize("name", ["scan.pdf", "scan.png"])
+    def test_a_refused_scan_keeps_the_reason_and_the_pages(
+        self, client, auth_headers, tmp_path, monkeypatch, name
+    ):
+        import backend.common.helpers as helpers
+
+        monkeypatch.setattr(helpers, "ocr_availability", lambda: (False, "OCR is off"))
+        path = tmp_path / name
+        _render_scan(SCAN_LINES).save(path)
+        document_id = client.post(
+            "/api/documents/upload",
+            headers=auth_headers,
+            files={"file": (name, path.read_bytes())},
+        ).json()["document_id"]
+
+        assert _wait(client, auth_headers, document_id)["status"] == "failed"
+        detail = client.get(f"/api/documents/{document_id}", headers=auth_headers).json()
+        metadata = detail["result"]["metadata"]
+        assert metadata["ocr_unavailable_reason"] == "OCR is off"
+        assert detail["ocr_skipped_pages"] == ([1] if name == "scan.pdf" else [])
+
+    @pytest.mark.asyncio
+    async def test_a_fully_read_document_lists_nothing(self, tmp_path, monkeypatch):
+        path = self._pdf(monkeypatch, tmp_path, {1: self.BODY}, [])
+        _text, metadata = await extract_text_from_file(path)
+        assert "ocr_skipped_pages" not in metadata
+
+    @pytest.mark.asyncio
+    async def test_an_image_ocr_fails_on_is_not_called_empty(self, tmp_path, monkeypatch):
+        image_module = pytest.importorskip("PIL.Image")
+        import backend.common.helpers as helpers_mod
+        import backend.common.ocr as ocr_mod
+
+        path = tmp_path / "scan.png"
+        image_module.new("L", (50, 50), 255).save(path)
+        monkeypatch.setattr(helpers_mod, "ocr_availability", lambda: (True, "tesseract"))
+        monkeypatch.setattr(ocr_mod, "ocr_is_available", lambda: True)
+
+        def time_out(_image):
+            raise RuntimeError("Tesseract process timeout")
+
+        monkeypatch.setattr(ocr_mod, "_image_to_text", time_out)
+        with pytest.raises(TextExtractionError, match="could not read this image"):
+            await extract_text_from_file(str(path))
+
+        monkeypatch.setattr(ocr_mod, "_image_to_text", lambda _image: "")
+        with pytest.raises(TextExtractionError, match="found no readable text"):
+            await extract_text_from_file(str(path))
+
+    @staticmethod
+    def _blank_pdf(tmp_path, sides):
+        """A PDF with one empty square page per entry of ``sides``, in points."""
+        pdfium = pytest.importorskip("pypdfium2")
+        document = pdfium.PdfDocument.new()
+        for side in sides:
+            document.new_page(side, side)
+        path = tmp_path / "pages.pdf"
+        document.save(str(path))
+        return str(path)
+
+    @pytest.mark.asyncio
+    async def test_a_page_is_rendered_within_the_pixel_limit_or_not_at_all(
+        self, tmp_path, monkeypatch
+    ):
+        import backend.common.ocr as ocr_mod
+
+        monkeypatch.setattr(ocr_mod, "ocr_is_available", lambda: True)
+        monkeypatch.setattr(ocr_mod, "MAX_IMAGE_PIXELS", 1_000_000)
+        rendered = []
+
+        def read(image):
+            rendered.append(image.size)
+            return "text"
+
+        monkeypatch.setattr(ocr_mod, "_image_to_text", read)
+        # At 300 DPI: within the limit, over it, and too large for 100 DPI.
+        path = self._blank_pdf(tmp_path, [144, 432, 1440])
+        assert set(await ocr_mod.ocr_pdf_pages(path, [1, 2, 3])) == {1, 2}
+
+        assert rendered[0] == (600, 600), "a normal page keeps its full quality"
+        assert rendered[1][0] * rendered[1][1] <= 1_010_000
+        assert len(rendered) == 2
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="runs a script by its first line")
+    @pytest.mark.asyncio
+    async def test_a_page_that_takes_too_long_is_given_up(self, tmp_path, monkeypatch):
+        pytesseract = pytest.importorskip("pytesseract")
+        import backend.common.ocr as ocr_mod
+
+        slow = tmp_path / "tesseract"
+        slow.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
+        slow.chmod(0o755)
+
+        monkeypatch.setattr(ocr_mod, "ocr_is_available", lambda: True)
+        monkeypatch.setattr(ocr_mod, "OCR_TIMEOUT_SECONDS", 1, raising=False)
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", str(slow))
+        path = self._blank_pdf(tmp_path, [100])
+        started = time.monotonic()
+        assert await ocr_mod.ocr_pdf_pages(path, [1]) == {}
+        assert time.monotonic() - started < 20
+
+    @pytest.mark.asyncio
+    async def test_ocr_tells_a_blank_page_from_one_that_failed(
+        self, tmp_path, monkeypatch
+    ):
+        pytest.importorskip("pypdfium2")
+        import backend.common.ocr as ocr_mod
+
+        pages = [_render_scan([], size=(200, 100)) for _ in range(2)]
+        path = tmp_path / "scan.pdf"
+        pages[0].save(path, "PDF", save_all=True, append_images=pages[1:])
+
+        calls = []
+
+        def read(_image):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("Error opening data file eng.traineddata")
+            return ""
+
+        monkeypatch.setattr(ocr_mod, "ocr_is_available", lambda: True)
+        monkeypatch.setattr(ocr_mod, "_image_to_text", read)
+        assert await ocr_mod.ocr_pdf_pages(str(path), [1, 2]) == {2: ""}
