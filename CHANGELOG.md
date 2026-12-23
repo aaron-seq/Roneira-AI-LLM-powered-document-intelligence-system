@@ -5,50 +5,91 @@ Changes that people who use or run Roneira will notice. The format follows
 
 ## [Unreleased]
 
+### Before you upgrade
+
+1. Back up the database, the upload folder and the old index folder (`VECTOR_STORE_PATH`).
+2. In production, set `DEMO_USER_PASSWORD` and `ADMIN_USER_PASSWORD` (at least 12 characters each), `ALLOWED_ORIGINS` and
+   `ALLOWED_HOSTS`. The server does not start without them. `docker-compose.production.yml` needs them too ([#58], [#60]).
+3. Remove `WORKERS`, or set it to 1. Anything higher stops the server, on PostgreSQL too ([#72]).
+4. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to its address. Otherwise all clients share one sign-in limit.
+5. With `DB_AUTO_MIGRATE=false`, run `alembic upgrade head` first. The server no longer starts on a database that has a
+   migration to apply ([#91]). A database from before migrations existed needs `alembic stamp 0001_baseline` before that.
+6. Expect a while of incomplete search after the first start. The search vectors move into the database, and
+   [Deployment](docs/DEPLOYMENT.md#search-vectors-upgrading-and-going-back) explains the move and the way back.
+7. Change any client of the document WebSocket: it has to [sign in](docs/SECURITY.md#sign-in-and-ownership) ([#75]).
+
 ### Added
 
-- Dashboard: move through pages of documents and filter them by status. Viewer: delete the open document ([#85]).
-- Upload: the page shows the server's accepted types, size limit and OCR status, and a failed upload can be retried ([#62], [#86]).
-- Chat stays on screen when you visit another page, and says that the server forgets it on restart ([#87]).
-- The upload page and the viewer name scanned pages that were not read. The upload page says why OCR is off, and health says why the language model is unavailable ([#76], [#77]).
-- `POST /api/documents/{id}/index` applies `chunk_size` and `chunk_overlap`, and uses the stored text when `content` is missing ([#78]).
+- Dashboard: load more documents, filter them by status or name, and delete them from the list or the viewer ([#85]).
+- Upload: shows the accepted types, the size limit and whether OCR works. Failed files can be sent again, also when the
+  processing failed ([#62], [#86]).
+- Pages that could not be read are named on the upload page, in the viewer, in exports and in comparisons ([#76], [#85]).
+- An answer that was cut off at the length limit says so (`answer_truncated` in the API).
+- A Docker image can include the search models (`BAKE_MODELS=true`), and `TORCH_INDEX_URL` selects the PyTorch build ([#49]).
+- Alert rules are loaded by the monitoring stack, and Ollama calls are measured ([#88]).
+- `DB_ECHO` logs SQL statements ([#51]).
+- A dev container, `make` shortcuts, issue forms, a code of conduct and a [documentation index](docs/README.md).
 
 ### Changed
 
-- `WORKERS` above 1 stops the server at start-up, on PostgreSQL too, because the search index and chat memory live in one process ([#72]).
-- Production refuses an empty `ALLOWED_HOSTS` ([#60]).
-- `npm run dev` listens on this machine only. Use `npm run dev -- --host` to open it to your network ([#87]).
+- Search compares the question with every passage, and its vectors are stored in the database. ChromaDB is gone
+  ([#46], [#97], [#99]).
+- The Docker image uses the CPU build of PyTorch, which leaves out about 5 GB of GPU libraries ([#49]).
+- `docker compose up` and `npm run dev` open their ports on this machine only. `BIND_ADDRESS=0.0.0.0` and
+  `npm run dev -- --host` open them to the network ([#87]).
+- `POST /api/documents/{id}/index` applies `chunk_size` and `chunk_overlap` and uses the server's values without them. New
+  `content` also replaces the stored text and summary. While the document is being processed the answer is 409 ([#78]).
+- Request bodies other than uploads are limited to 10 MB.
 - Regenerating an earlier answer removes the later turns, after asking ([#63]).
-- The Markdown export says that it is not redacted. It always contained the document's own text ([#65], [#95]).
+- Production logs are JSON on every line, and each line about a request has its correlation ID.
+- The Markdown export says that personal data is not removed from it ([#95]).
 
 ### Removed
 
-- Upload form fields `extract_tables` and `extract_images`, and the chat field `stream`. None of them did anything ([#87]).
+- The upload fields `extract_tables` and `extract_images` and the chat field `stream`. None of them did anything, and a
+  request that still sends them works ([#87]).
+- Three demo scripts in `scripts/` that did not use the research tools, and the unused agent orchestrator ([#89]).
 
 ### Fixed
 
-- Start-up: comma-separated settings, `postgres://` addresses, the container health check with a domain-only host list, and the data folder's owner ([#58], [#59], [#60], [#72]).
+- Start-up: comma-separated settings, `postgres://` addresses, the container health check, and the owner of the data folder
+  ([#58], [#59], [#60], [#72]).
 - The web container calls the API through its own address instead of `localhost:8000` ([#70]).
-- Rate-limited and rejected requests carry CORS and security headers and a correlation ID ([#71]).
-- Search: other users' documents no longer push yours out of the results, a search limited to chosen documents finds them, and keyword-only search matches on shared words ([#64], [#96], [#99]).
-- Deleting a document during processing leaves no chunks or vectors, and a delete that fails says so and can be repeated ([#65]).
-- Documents that a restart interrupted are marked failed instead of staying in progress ([#95]).
-- Page citations, chunk overlap and pages that hold only markup ([#74]).
-- Text files that are not UTF-8, very large images and oversized Word files are handled or refused with a reason ([#76]).
-- Comparison keeps pages apart and counts every change ([#80]).
-- Chat settings reach the model, a late answer cannot land in another chat, and an answer from a failed model call is never marked as grounded ([#61], [#63], [#77]).
-- You stay signed in when the server is briefly unavailable, and errors show the server's reason ([#83]).
+- Refused requests and server errors carry the same headers as other responses ([#71]).
+- Search: other users' documents no longer push yours out of the results, a search in chosen documents finds them, and
+  keyword search matches on shared words ([#64], [#96]).
+- Your question is searched as you typed it ([#82]).
+- A document deleted during processing leaves nothing behind, and a delete that fails says so and can be repeated ([#65]).
+- Documents that a restart interrupted are marked failed ([#95]).
+- Page numbers in citations, and the overlap between passages ([#74]).
+- Text files that are not UTF-8 or that hold JSON or code, very large images, and oversized Word files ([#76]).
+- Comparison keeps pages apart, counts every change and no longer leaves out short paragraphs ([#80]).
+- Exports work for every filename.
+- Chat: the settings reach the model, a late answer cannot land in another chat, and an answer is never marked as based on
+  your documents when the model failed ([#61], [#63], [#77]).
+- Chat stays on screen when you visit another page ([#87]).
+- `/api/health` notices when Ollama starts or stops, and says why it cannot be used ([#77]).
+- Uploads have no time limit in the browser. A brief outage no longer signs you out, signing out counts for every tab, and
+  errors show the server's reason ([#83], [#87]).
+- The web app works over plain HTTP on a local network ([#90]).
 - Document lists load without reading every document's text ([#81]).
-- Search questions are no longer altered by the personal-data filter ([#82]).
 - The chat message box stays inside the window, and text contrast meets WCAG AA ([#84]).
+- Every dashboard panel shows recorded data ([#88]).
+- The research tools: nDCG stays at or below 1 (thanks to [feiiiiii5](https://github.com/feiiiiii5)), and generated data sets
+  and the ontology handle edge cases ([#89]).
 
 ### Security
 
-- Chroma's anonymous telemetry is off ([#73]).
-- axios, Vite and semver are updated for published advisories ([#90]).
-- Deleted text is overwritten in the SQLite database. Chroma can keep some for a while; [docs/SECURITY.md](docs/SECURITY.md) says how to erase it ([#97]).
+- The document WebSocket requires a token, and conversations are kept per user.
+- Sign-in attempts are always counted per address, and an upload without a valid token is refused before it is read.
+- The web app is served with a Content-Security-Policy.
+- Deleted text is overwritten in the SQLite database ([#97]).
+- axios, Vite and semver are updated for published advisories, and CI fails on a new one ([#90]).
 
 [Unreleased]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/commits/main
+[#46]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/46
+[#49]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/49
+[#51]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/51
 [#58]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/58
 [#59]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/59
 [#60]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/60
@@ -60,8 +101,8 @@ Changes that people who use or run Roneira will notice. The format follows
 [#70]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/70
 [#71]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/71
 [#72]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/72
-[#73]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/73
 [#74]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/74
+[#75]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/75
 [#76]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/76
 [#77]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/77
 [#78]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/78
@@ -73,7 +114,10 @@ Changes that people who use or run Roneira will notice. The format follows
 [#85]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/85
 [#86]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/86
 [#87]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/87
+[#88]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/88
+[#89]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/89
 [#90]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/90
+[#91]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/91
 [#95]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/95
 [#96]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/96
 [#97]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/97
