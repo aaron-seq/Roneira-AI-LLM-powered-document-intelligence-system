@@ -16,11 +16,13 @@ delivers it.
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sqlite3
 from pathlib import Path
 
 import pytest
 
+import backend.core.database as database_module
 from backend.core.config import reload_settings
 from backend.core.database import Base, DatabaseManager
 
@@ -419,6 +421,77 @@ class TestAutoMigrateCanBeTurnedOff:
         message = str(excinfo.value)
         assert "documents" in message
         assert "alembic upgrade head" in message, "say what to do about it"
+
+    @pytest.mark.asyncio
+    async def test_it_refuses_to_start_when_a_migration_is_pending(
+        self, database, monkeypatch, tmp_path
+    ):
+        """Every table is there, but the release adds a migration.
+
+        Checking the tables alone let this start and fail inside a request.
+        """
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+
+        root = Path(__file__).resolve().parents[2]
+        shutil.copytree(root / "migrations", tmp_path / "migrations")
+        (tmp_path / "migrations" / "versions" / "0002_next.py").write_text(
+            "revision = '0002_next'\n"
+            "down_revision = '0001_baseline'\n"
+            "def upgrade(): pass\n"
+            "def downgrade(): pass\n",
+            encoding="utf-8",
+        )
+        config = database_module._alembic_config()
+        config.set_main_option("script_location", str(tmp_path / "migrations"))
+        monkeypatch.setattr(database_module, "_alembic_config", lambda: config)
+        monkeypatch.setenv("DB_AUTO_MIGRATE", "false")
+        reload_settings()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError) as excinfo:
+            await manager.initialize()
+
+        message = str(excinfo.value)
+        assert "0001_baseline" in message, "where the database is"
+        assert "0002_next" in message, "where it has to be"
+        assert "alembic upgrade head" in message, "say what to do about it"
+        assert _revision(database) == "0001_baseline", "it must not migrate by itself"
+
+    @pytest.mark.asyncio
+    async def test_it_refuses_a_revision_this_version_does_not_have(
+        self, database, monkeypatch
+    ):
+        """After a rollback, say, where `alembic upgrade head` cannot help."""
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+        connection = sqlite3.connect(database)
+        connection.execute("UPDATE alembic_version SET version_num = '0009_unknown'")
+        connection.commit()
+        connection.close()
+        monkeypatch.setenv("DB_AUTO_MIGRATE", "false")
+        reload_settings()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError, match="0009_unknown, which this version"):
+            await manager.initialize()
+
+    @pytest.mark.asyncio
+    async def test_a_database_from_before_migrations_is_told_to_stamp(
+        self, database, monkeypatch
+    ):
+        """``alembic upgrade head`` alone fails here: the tables already exist."""
+        await _build_legacy_database(f"sqlite+aiosqlite:///{database}")
+        monkeypatch.setenv("DB_AUTO_MIGRATE", "false")
+        reload_settings()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError, match="alembic stamp 0001_baseline"):
+            await manager.initialize()
+
+        assert _revision(database) is None, "it must not stamp by itself"
 
 
 class TestModelsAndMigrationsDoNotDrift:
