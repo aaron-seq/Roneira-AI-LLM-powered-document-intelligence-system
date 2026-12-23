@@ -632,7 +632,7 @@ class VectorStoreService:
         if len(results["ids"][0]) < n_results:
             # Chroma's index can fail to reach a chunk that is unlike the many
             # around it. A short page means a small scope or such a miss.
-            # ponytail: a full page can hide a miss too; that needs exact search
+            # A full page can hide a miss too; that needs exact search
             # throughout, about 0.5 s for 5,000 chunks.
             try:
                 results = await loop.run_in_executor(

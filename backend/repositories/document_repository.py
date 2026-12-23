@@ -221,7 +221,9 @@ class DocumentRepository:
         """Fail documents a previous run left unfinished. Call only at startup.
 
         Processing lives inside the server process, so nothing else will ever
-        finish them. Safe because a second worker is refused. Returns the
+        finish them. With several server processes, one that starts would also
+        fail what another is processing. ``WORKERS`` above 1 is refused, but
+        ``uvicorn --workers`` is not noticed, so do not use it. Returns the
         ``(document_id, storage_path)`` of each.
         """
         unfinished = Document.status.in_(

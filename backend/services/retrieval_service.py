@@ -730,7 +730,7 @@ class RetrievalService:
 # cancel, and the chunk holding the exact identifier stays where it was. A
 # weighted sum over normalised scores is predictable and directly tunable.
 #
-# ponytail: reorders the vector candidate pool, so it improves *precision* but
+# This reorders the vector candidate pool, so it improves *precision* but
 # not recall — a chunk vector search never returned cannot be recovered here.
 # For that, build a real BM25/FTS index over document_chunks and union the two
 # result sets.

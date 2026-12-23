@@ -188,8 +188,7 @@ class EmbeddingService:
         self.is_initialized = False
         self._dimension: Optional[int] = None
         #: When True, initialization raises instead of degrading to the
-        #: deterministic fallback. Deployments that serve real answers should
-        #: set this: pseudo-embeddings return confident nonsense.
+        #: deterministic fallback, which matches shared words but not meaning.
         self.require_real_model = require_real_model
         self._degraded_reason: Optional[str] = None
         #: Serialises loading. Startup kicks the load off in the background so
