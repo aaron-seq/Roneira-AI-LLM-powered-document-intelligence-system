@@ -1,4 +1,4 @@
-"""Rate-limit identity and request-body limits."""
+"""Rate-limit identity, request-body limits, and the answer to an unhandled error."""
 
 from __future__ import annotations
 
@@ -252,3 +252,46 @@ class TestRequestBodyLimits:
             UPLOAD_PATH, files={"file": ("a.exe", b"abc", "application/octet-stream")}
         )
         assert response.status_code == 400
+
+
+class TestUnhandledError:
+    ORIGIN = "https://app.example.com"
+
+    @pytest.fixture
+    def failing_client(self, workspace, monkeypatch):
+        from backend.core.config import reload_settings
+        from backend.main import create_application
+
+        monkeypatch.setenv("ALLOWED_ORIGINS", self.ORIGIN)
+        reload_settings()
+        app = create_application()
+
+        @app.get("/api/boom")
+        async def boom():
+            raise RuntimeError("the internal reason")
+
+        yield TestClient(app, raise_server_exceptions=False)
+        monkeypatch.undo()
+        reload_settings()
+
+    def _get(self, client):
+        return client.get(
+            "/api/boom", headers={"Origin": self.ORIGIN, "X-Correlation-ID": "find-me"}
+        )
+
+    def test_it_carries_the_headers_of_every_other_response(self, failing_client):
+        response = self._get(failing_client)
+
+        assert response.status_code == 500
+        assert response.headers["X-Correlation-ID"] == "find-me"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["X-Frame-Options"] == "DENY"
+        assert "default-src 'none'" in response.headers["Content-Security-Policy"]
+        assert response.headers["Access-Control-Allow-Origin"] == self.ORIGIN
+
+    def test_its_body_stays_generic(self, failing_client):
+        response = self._get(failing_client)
+
+        assert response.json()["error"] == "InternalServerError"
+        assert response.json()["correlation_id"] == "find-me"
+        assert "internal reason" not in response.text

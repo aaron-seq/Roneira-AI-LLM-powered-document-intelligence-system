@@ -29,6 +29,7 @@ from backend.api.middleware import (
     RateLimitMiddleware,
     RequestBodyLimitMiddleware,
     SecurityHeadersMiddleware,
+    UnhandledErrorMiddleware,
 )
 from backend.api.routers import api_router
 from backend.core.config import Settings, get_settings
@@ -122,7 +123,7 @@ def create_application() -> FastAPI:
     Middleware order matters: Starlette runs ``add_middleware`` in LIFO order
     (last registered runs outermost), so we register innermost-first and
     outermost-last to produce execution order:
-    ``[CorrelationId, SecurityHeaders, Metrics, CORS,
+    ``[CorrelationId, SecurityHeaders, Metrics, CORS, UnhandledError,
     ProbeExemptTrustedHost, RateLimit, RequestBodyLimit]``.
     """
     current_settings = get_settings()
@@ -153,6 +154,10 @@ def create_application() -> FastAPI:
             ProbeExemptTrustedHostMiddleware,
             allowed_hosts=current_settings.allowed_hosts,
         )
+
+    application.add_middleware(
+        UnhandledErrorMiddleware, handler=unhandled_exception_handler
+    )
 
     application.add_middleware(
         CORSMiddleware,

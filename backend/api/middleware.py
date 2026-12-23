@@ -163,6 +163,40 @@ class MetricsMiddleware(BaseHTTPMiddleware):
                 logger.debug("Failed to record request metrics: %s", exc)
 
 
+class UnhandledErrorMiddleware:
+    """Answer an unhandled exception from inside the other middleware.
+
+    Starlette calls the handler registered for ``Exception`` outside all of
+    them, where the response gets no security or CORS headers and the log line
+    no correlation ID. That handler stays as the net for an error raised by the
+    outer middleware, or after the response has started.
+    """
+
+    def __init__(self, app: ASGIApp, handler: Callable):
+        self.app = app
+        self.handler = handler
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal response_started
+            response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception as exc:
+            if response_started:
+                raise
+            response = await self.handler(Request(scope), exc)
+            await response(scope, receive, send)
+
+
 #: Multipart boundaries and part headers around the largest accepted file.
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 

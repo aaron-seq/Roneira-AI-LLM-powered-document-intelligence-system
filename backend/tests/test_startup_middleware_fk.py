@@ -379,6 +379,7 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
             "SecurityHeadersMiddleware",
             "MetricsMiddleware",
             "CORSMiddleware",
+            "UnhandledErrorMiddleware",
             "ProbeExemptTrustedHostMiddleware",
             "RateLimitMiddleware",
             "RequestBodyLimitMiddleware",
