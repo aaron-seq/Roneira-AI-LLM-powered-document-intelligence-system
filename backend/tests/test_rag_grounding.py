@@ -381,7 +381,7 @@ class TestChatGrounding:
         release_first.set()
         await asyncio.gather(abandoned, follow_up)
 
-        history = await service.get_session_history("s")
+        history = await service.get_session_history("s", owner_id=None)
         assert [m["content"] for m in history] == ["Question two", "Answer two."]
         del abandoned, follow_up
         assert not service._session_locks, "locks must not pile up"
@@ -404,11 +404,11 @@ class TestChatGrounding:
             service.chat("Question", session_id="s", use_rag=False)
         )
         await started.wait()
-        clearing = asyncio.create_task(service.clear_session("s"))
+        clearing = asyncio.create_task(service.clear_session("s", owner_id=None))
         await asyncio.sleep(0)
         release.set()
         await asyncio.gather(answering, clearing)
-        assert await service.get_session_history("s") == []
+        assert await service.get_session_history("s", owner_id=None) == []
 
     @pytest.mark.asyncio
     async def test_regenerating_the_first_answer_forgets_the_old_one(self):

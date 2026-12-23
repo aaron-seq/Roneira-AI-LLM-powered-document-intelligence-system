@@ -6,6 +6,7 @@ and conversation management.
 """
 
 import asyncio
+import json
 import logging
 import uuid
 from dataclasses import dataclass
@@ -19,6 +20,15 @@ from backend.services.retrieval_service import RetrievalService
 from backend.utils.exceptions import LLMUnavailableError
 
 logger = logging.getLogger(__name__)
+
+
+def conversation_key(owner_id: Optional[str], session_id: str) -> str:
+    """Name one user's conversation in memory.
+
+    The client picks the session id, so it names a conversation only together
+    with its owner. JSON keeps the two apart whatever characters they contain.
+    """
+    return json.dumps([owner_id, session_id])
 
 
 @dataclass
@@ -98,11 +108,11 @@ class ChatService:
 
         Args:
             message: User message
-            session_id: Conversation session ID
+            session_id: Conversation session ID, unique per owner
             use_rag: Whether to use retrieval augmentation
             rag_top_k: Number of chunks to retrieve
             document_filter: Restrict retrieval to a single document
-            owner_id: Restrict retrieval to this user's documents
+            owner_id: The user asking; scopes both history and retrieval
             allowed_document_ids: Explicit allow-list of retrievable documents
             truncate_history_to: Trim existing session history before appending
 
@@ -116,7 +126,8 @@ class ChatService:
 
         # A browser that leaves the page abandons its request, not the work. The
         # next question must wait, or the late answer lands after it in history.
-        async with self._session_lock(session_id):
+        key = conversation_key(owner_id, session_id)
+        async with self._session_lock(key):
             return await self._answer(
                 message,
                 session_id,
@@ -128,8 +139,8 @@ class ChatService:
                 truncate_history_to=truncate_history_to,
             )
 
-    def _session_lock(self, session_id: str) -> asyncio.Lock:
-        return self._session_locks.setdefault(session_id, asyncio.Lock())
+    def _session_lock(self, key: str) -> asyncio.Lock:
+        return self._session_locks.setdefault(key, asyncio.Lock())
 
     async def _answer(
         self,
@@ -144,11 +155,12 @@ class ChatService:
         truncate_history_to: Optional[int],
     ) -> ChatResponse:
         """Run one turn. The caller holds the session's lock."""
+        key = conversation_key(owner_id, session_id)
         if truncate_history_to is not None:
-            await self.memory.truncate_session(session_id, truncate_history_to)
+            await self.memory.truncate_session(key, truncate_history_to)
 
-        await self.memory.add_user_message(session_id, message)
-        history = await self.memory.get_context_messages(session_id)
+        await self.memory.add_user_message(key, message)
+        history = await self.memory.get_context_messages(key)
 
         context = ""
         sources: List[Dict[str, Any]] = []
@@ -225,7 +237,7 @@ class ChatService:
                 "read them directly to verify."
             )
 
-        await self.memory.add_assistant_message(session_id, response_text)
+        await self.memory.add_assistant_message(key, response_text)
 
         return ChatResponse(
             message=response_text,
@@ -266,14 +278,19 @@ class ChatService:
             response if response else "I couldn't generate a response. Please try again."
         )
 
-    async def get_session_history(self, session_id: str) -> List[Dict[str, Any]]:
-        """Get conversation history for a session."""
-        return await self.memory.get_conversation_history(session_id)
+    async def get_session_history(
+        self, session_id: str, owner_id: Optional[str]
+    ) -> List[Dict[str, Any]]:
+        """Get one user's conversation. Empty if they have none by that id."""
+        return await self.memory.get_conversation_history(
+            conversation_key(owner_id, session_id)
+        )
 
-    async def clear_session(self, session_id: str) -> bool:
-        """Clear conversation history for a session."""
-        async with self._session_lock(session_id):
-            return await self.memory.clear_session(session_id)
+    async def clear_session(self, session_id: str, owner_id: Optional[str]) -> bool:
+        """Clear one user's conversation. False if they have none by that id."""
+        key = conversation_key(owner_id, session_id)
+        async with self._session_lock(key):
+            return await self.memory.clear_session(key)
 
     async def search_documents(
         self,
