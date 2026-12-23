@@ -7,6 +7,11 @@ from pydantic import ValidationError
 
 from backend.core.config import get_settings
 from backend.models.chat_models import IndexDocumentRequest
+from backend.models.responses import (
+    DocumentChange,
+    DocumentStatusResponse,
+    DocumentUploadResponse,
+)
 
 
 def _upload(client, headers, name="lease.txt", body=b"The zebra lease. " * 200):
@@ -165,6 +170,33 @@ class TestReplacementText:
         after = client.get(url, headers=auth_headers).json()
         assert after["ai_insights"] == before["ai_insights"]
         assert after["word_count"] == before["word_count"]
+
+
+class TestFixedValues:
+    """The web app decides what to show by these, so none may be unexpected."""
+
+    def test_an_unknown_value_cannot_be_sent(self):
+        for model, values in (
+            (DocumentStatusResponse, {"document_id": "a", "status": "done"}),
+            (
+                DocumentUploadResponse,
+                {"document_id": "a", "filename": "a.txt", "status": "done"},
+            ),
+            (DocumentChange, {"kind": "moved"}),
+        ):
+            with pytest.raises(ValidationError):
+                model(**values)
+
+    def test_the_api_description_lists_them(self, client):
+        schemas = client.get("/api/openapi.json").json()["components"]["schemas"]
+        assert schemas["DocumentStatus"]["enum"] == [
+            "queued",
+            "processing",
+            "completed",
+            "failed",
+        ]
+        kinds = schemas["DocumentChange"]["properties"]["kind"]["enum"]
+        assert kinds == ["added", "removed", "changed"]
 
 
 class TestLateLanguageModel:

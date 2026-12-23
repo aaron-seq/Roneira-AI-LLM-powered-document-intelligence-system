@@ -7,9 +7,11 @@ advertises and what clients can rely on.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from backend.core.models import DocumentStatus
 
 # ---------------------------------------------------------------- system
 
@@ -64,7 +66,7 @@ class DocumentUploadResponse(BaseModel):
     """Response model for document upload."""
 
     document_id: str = Field(description="Unique document identifier")
-    status: str = Field(default="queued")
+    status: DocumentStatus = DocumentStatus.QUEUED
     message: str = Field(default="Document accepted and queued for processing")
     filename: str = Field(description="Original filename")
     size_bytes: int = Field(default=0, description="Accepted size in bytes")
@@ -96,7 +98,7 @@ class DocumentStatusResponse(BaseModel):
     """Processing state of a document."""
 
     document_id: str
-    status: str = Field(description="queued, processing, completed, or failed")
+    status: DocumentStatus
     progress: int = Field(default=0, ge=0, le=100)
     message: Optional[str] = None
     filename: Optional[str] = None
@@ -171,7 +173,7 @@ class DocumentChange(BaseModel):
     can be checked against the originals the same way a citation can.
     """
 
-    kind: str = Field(description="added, removed or changed")
+    kind: Literal["added", "removed", "changed"]
     left: List[str] = Field(
         default_factory=list, description="Paragraphs in the first document"
     )

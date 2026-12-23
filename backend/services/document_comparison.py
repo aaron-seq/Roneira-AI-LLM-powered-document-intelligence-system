@@ -17,7 +17,7 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from backend.common.helpers import PAGE_MARKER, iter_pages
 
@@ -47,8 +47,7 @@ class Paragraph:
 class Change:
     """One difference between the two documents."""
 
-    #: "added", "removed" or "changed".
-    kind: str
+    kind: Literal["added", "removed", "changed"]
     left: List[str] = field(default_factory=list)
     right: List[str] = field(default_factory=list)
     left_page: Optional[int] = None

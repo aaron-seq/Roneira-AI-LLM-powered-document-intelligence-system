@@ -31,6 +31,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from backend.api.dependencies import get_document_processor, get_websocket_manager
 from backend.api.security import CurrentUser, get_current_user
 from backend.common.ocr import ocr_is_available
+from backend.core.models import DocumentStatus
 from backend.models.responses import (
     DocumentChange,
     DocumentComparisonResponse,
@@ -106,7 +107,7 @@ async def upload_document(
 
     return DocumentUploadResponse(
         document_id=document_id,
-        status="queued",
+        status=DocumentStatus.QUEUED,
         message="Document accepted and queued for processing",
         filename=os.path.basename(file.filename),
         size_bytes=stored.size_bytes,
