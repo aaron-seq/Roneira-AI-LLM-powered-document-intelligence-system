@@ -2,26 +2,68 @@ export interface DashboardIndicators {
     feedback?: { total: number; satisfaction_rate: number | null };
 }
 
-/** Rows per page of the document list. */
+/** Rows added to the document list each time. */
 export const PAGE_SIZE = 10;
 
-export function listQuery(page: number, statusFilter: string): Record<string, string | number> {
-    return {
-        limit: PAGE_SIZE,
-        offset: page * PAGE_SIZE,
-        ...(statusFilter === 'all' ? {} : { status_filter: statusFilter }),
-    };
+/** The most rows the API returns for one request. */
+const MAX_ROWS_PER_REQUEST = 100;
+
+/**
+ * The requests that list the first `rowCount` documents.
+ *
+ * A refresh asks for all of them again, so rows loaded earlier stay and a deleted
+ * or finished document cannot leave a gap.
+ */
+export function listQueries(
+    rowCount: number,
+    statusFilter: string,
+): Array<Record<string, string | number>> {
+    const queries = [];
+    for (let offset = 0; offset < rowCount; offset += MAX_ROWS_PER_REQUEST) {
+        queries.push({
+            limit: Math.min(MAX_ROWS_PER_REQUEST, rowCount - offset),
+            offset,
+            ...(statusFilter === 'all' ? {} : { status_filter: statusFilter }),
+        });
+    }
+    return queries;
 }
 
-/** The page to show instead of one that emptied out: a delete, or a status that moved on. */
-export function lastPageIfEmptied(page: number, rows: number, total: number): number | null {
-    return rows === 0 && total > 0 && page > 0 ? Math.ceil(total / PAGE_SIZE) - 1 : null;
+/** One list from the answers to `listQueries`. A row that moved in between counts once. */
+export function mergeListings<T extends { document_id: string }>(
+    answers: Array<{ documents?: T[]; total?: number }>,
+): { documents: T[]; total: number } {
+    const rows = new Map<string, T>();
+    for (const row of answers.flatMap((answer) => answer.documents ?? [])) {
+        rows.set(row.document_id, row);
+    }
+    return { documents: [...rows.values()], total: answers.at(-1)?.total ?? 0 };
 }
 
-export function rangeLabel(page: number, rows: number, total: number): string {
+export function filterByName<T extends { document_id: string; filename?: string | null }>(
+    documents: T[],
+    text: string,
+): T[] {
+    const wanted = text.trim().toLowerCase();
+    return documents.filter((doc) =>
+        (doc.filename || doc.document_id).toLowerCase().includes(wanted),
+    );
+}
+
+/** `matches` is how many of the loaded rows a name filter left, if there is one. */
+export function rangeLabel(loaded: number, total: number, matches?: number): string {
     if (total === 0) return '0 documents';
-    const start = page * PAGE_SIZE;
-    return `Showing ${start + 1}–${Math.min(total, start + rows)} of ${total}`;
+    if (matches === undefined) return `Showing ${loaded} of ${total}`;
+    return `${matches} match${matches === 1 ? '' : 'es'} in the first ${loaded} of ${total}`;
+}
+
+/** What the server says is wrong with the search index, if it works only in part. */
+export function searchIndexNotice(
+    components?: Record<string, { status?: string; detail?: string | null }>,
+): string | null {
+    const index = components?.vector_store;
+    if (index?.status !== 'degraded') return null;
+    return index.detail || 'The search index is incomplete, so some documents may not be found.';
 }
 
 export function formatFeedback(metrics?: DashboardIndicators | null): string {

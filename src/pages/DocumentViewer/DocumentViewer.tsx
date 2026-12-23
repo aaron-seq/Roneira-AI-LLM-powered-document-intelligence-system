@@ -34,8 +34,9 @@ import {
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
+import { deleteDocument } from '../../api/documents';
 import { palette } from '../../styles/palette';
-import { extractErrorMessage, isUnauthorized, normalizeApiError } from '../../utils/errors';
+import { extractErrorMessage, isNotFound, isUnauthorized } from '../../utils/errors';
 import { answerFields, CUT_OFF_NOTE } from '../AIChat/chatHelpers';
 import { POLL_INTERVAL_MS, pollDelayAfterError, startPolling } from '../DocumentUpload/uploadHelpers';
 import {
@@ -216,7 +217,7 @@ const DocumentViewer = () => {
                 return POLL_INTERVAL_MS;
             } catch (error) {
                 if (isUnauthorized(error)) return null;
-                if (normalizeApiError(error).statusCode !== 404) return pollDelayAfterError(error);
+                if (!isNotFound(error)) return pollDelayAfterError(error);
                 // Deleted elsewhere while this page waited for it.
                 if (!stopped()) {
                     setDocumentData(null);
@@ -306,11 +307,13 @@ const DocumentViewer = () => {
     };
 
     const handleConfirmDelete = async () => {
+        if (!documentId) return;
         const targetId = documentId;
         setIsDeleting(true);
         try {
-            await apiClient.delete(`/documents/${targetId}`);
-            toast.success(`Deleted ${documentData?.filename || targetId}`);
+            const { alreadyGone } = await deleteDocument(targetId);
+            const name = documentData?.filename || targetId;
+            toast.success(alreadyGone ? `${name} was already deleted` : `Deleted ${name}`);
             if (activeDocumentIdRef.current === targetId) navigate('/dashboard');
         } catch (error) {
             toast.error(extractErrorMessage(error, 'Could not delete this document.'));
