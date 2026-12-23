@@ -10,16 +10,16 @@ Generates HTML visualizations for:
 import sys
 from pathlib import Path
 
-# Add project root to path
+# Add project root to path. The imports below need it, so they come after (E402).
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-from research.ontology.knowledge_ontology import (
+from backend.services.prompt_service import PromptService, PromptTemplate  # noqa: E402
+from research.ontology.knowledge_ontology import (  # noqa: E402
     KnowledgeOntology,
     NodeType,
     RelationType,
 )
-from backend.services.prompt_service import PromptService, PromptTemplate
 
 
 def create_enhanced_ontology():

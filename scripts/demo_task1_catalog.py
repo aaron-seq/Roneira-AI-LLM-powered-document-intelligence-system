@@ -9,24 +9,15 @@ Generates professional visual dashboards and reports for documentation:
 Run this script to generate the visualizations.
 """
 
-import sys
-import os
 from pathlib import Path
 
-# Add project root to path
 project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
-
-from research.data_catalog import DataSourceCatalog
 
 
-def generate_catalog_dashboard(catalog, output_path: str) -> str:
+def generate_catalog_dashboard(output_path: str) -> str:
     """Generate a professional HTML dashboard for the data catalog."""
-    stats = catalog.get_statistics()
-
-    # Use realistic sample data for demonstration
+    # Made-up sample data, not the statistics of a real catalog
     type_data = {"structured": 12, "semi_structured": 8, "unstructured": 27}
-    format_data = {"pdf": 18, "json": 6, "csv": 10, "txt": 9, "docx": 4}
 
     total_sources = sum(type_data.values())
     total_size_mb = 125.4
@@ -860,7 +851,7 @@ def generate_lineage_graph(output_path: str) -> str:
             <div class="node node-source">JSON Configs</div>
             <div class="node node-source">Text Files</div>
         </div>
-        
+
         <div class="connector">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 5v14M5 12l7 7 7-7"/>
@@ -872,7 +863,7 @@ def generate_lineage_graph(output_path: str) -> str:
         <div class="layer">
             <div class="node node-process">Data Discovery Engine</div>
         </div>
-        
+
         <div class="connector">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 5v14M5 12l7 7 7-7"/>
@@ -886,7 +877,7 @@ def generate_lineage_graph(output_path: str) -> str:
             <div class="node node-process">Type Classification</div>
             <div class="node node-process">Schema Inference</div>
         </div>
-        
+
         <div class="connector">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 5v14M5 12l7 7 7-7"/>
@@ -899,7 +890,7 @@ def generate_lineage_graph(output_path: str) -> str:
             <div class="node node-process">Quality Profiler</div>
             <div class="node node-process">Statistics Calculator</div>
         </div>
-        
+
         <div class="connector">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 5v14M5 12l7 7 7-7"/>
@@ -913,7 +904,7 @@ def generate_lineage_graph(output_path: str) -> str:
             <div class="node node-output">Quality Report</div>
             <div class="node node-output">Lineage Graph</div>
         </div>
-        
+
         <div class="metrics-bar">
             <div class="metric-item">
                 <div class="value">47</div>
@@ -970,11 +961,9 @@ def main():
     print("Task 1: Data Source Discovery - Visual Generator")
     print("=" * 60)
 
-    catalog = DataSourceCatalog("document_intelligence")
-
     print("\nGenerating Catalog Dashboard...")
     catalog_path = generate_catalog_dashboard(
-        catalog, str(output_dir / "task1_catalog_dashboard.html")
+        str(output_dir / "task1_catalog_dashboard.html")
     )
     print(f"   Created: {catalog_path}")
 
