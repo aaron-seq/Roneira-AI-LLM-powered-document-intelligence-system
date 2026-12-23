@@ -41,6 +41,9 @@ class RetrievalContext:
     combined_context: str
     total_chunks: int
     avg_score: float
+    #: The leading ``results`` whose text is in ``combined_context``. Only these
+    #: reached the model, so an answer may cite only these.
+    context_results: List[SearchResult] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -566,7 +569,7 @@ class RetrievalService:
 
         filtered_results = candidates[:top_k]
 
-        combined_context = self._combine_context(filtered_results, max_context_length)
+        fitted = len(self._context_parts(filtered_results, max_context_length))
 
         avg_score = (
             sum(r.score for r in filtered_results) / len(filtered_results)
@@ -579,9 +582,10 @@ class RetrievalService:
         return RetrievalContext(
             query=query,
             results=filtered_results,
-            combined_context=combined_context,
+            combined_context=self._combine_context(filtered_results, max_context_length),
             total_chunks=len(filtered_results),
             avg_score=avg_score,
+            context_results=filtered_results[:fitted],
         )
 
     @staticmethod
@@ -598,7 +602,12 @@ class RetrievalService:
             logger.debug("Could not record retrieval metrics: %s", exc)
 
     def _combine_context(self, results: List[SearchResult], max_length: int) -> str:
-        """Combine search results into a labelled context block.
+        """Join the passages that fit into one context block."""
+        return "\n\n".join(self._context_parts(results, max_length))
+
+    @staticmethod
+    def _context_parts(results: List[SearchResult], max_length: int) -> List[str]:
+        """Label the leading results that fit in ``max_length`` characters.
 
         Each chunk is prefixed with its citation marker so the model can
         reference a specific source, and the whole block is fenced with an
@@ -606,9 +615,6 @@ class RetrievalService:
         straight into the prompt, where instructions inside a document read
         exactly like instructions from the operator.
         """
-        if not results:
-            return ""
-
         context_parts: List[str] = []
         current_length = 0
 
@@ -627,7 +633,7 @@ class RetrievalService:
             context_parts.append(f"{header}\n{chunk_text}")
             current_length += len(header) + len(chunk_text) + 2
 
-        return "\n\n".join(context_parts)
+        return context_parts
 
     async def delete_document(self, document_id: str) -> bool:
         """

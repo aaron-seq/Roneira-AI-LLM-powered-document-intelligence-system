@@ -420,3 +420,23 @@ class TestModelAnalysisOfTheWrongShape:
             is_available=True, is_initialized=True, enhance_document_data=enhance
         )
         return await processor._enrich(TEXT, {}, {})
+
+
+class TestSourcesMatchThePrompt:
+    @pytest.mark.asyncio
+    async def test_only_passages_in_the_context_count_as_sources(self, tmp_path):
+        async with _services(tmp_path) as processor:
+            clauses = [
+                f"Clause {i} of the zebra lease covers rent item {i}. " + "Detail. " * 90
+                for i in range(12)
+            ]
+            await _add(processor, tmp_path, text="\n\n".join(clauses))
+            found = await processor.retrieval_service.retrieve(
+                "zebra lease rent", top_k=8, owner_id=OWNER
+            )
+
+        in_context = found.combined_context.count("[Source ")
+        assert 0 < in_context < 8
+        assert found.context_results == found.results[:in_context]
+        # Search shows every match; only an answer is limited by the prompt.
+        assert len(found.results) == 8
