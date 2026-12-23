@@ -522,6 +522,8 @@ class TestMetricsDashboard:
         # Escaped for HTML, not changed: a JSON reader still sees the original.
         labels = re.search(r"labels: (\[.*\]),", html).group(1)
         assert json.loads(labels) == [attack]
+        # Browsers also end the element at "</script " and "</script/".
+        assert "<" not in labels
 
     def test_bar_chart_does_not_cut_off_values_above_one(self):
         """Latencies and costs are not on a 0 to 1 scale."""

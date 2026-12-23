@@ -212,8 +212,7 @@ class TestSyntheticDataGenerator:
         )
 
         questions = [p.question for p in augmented]
-        assert len(questions) == len(set(questions)) > 0
-        assert "When did it start?" not in questions
+        assert questions == ["At what time did it start?", "On what date did it start?"]
 
     def test_a_paraphrased_negative_stays_negative(self):
         """Losing the flag would label an unanswerable question answerable."""
@@ -297,7 +296,7 @@ class TestSyntheticDataGenerator:
         generator = SyntheticDataGenerator()
         generator.generate_qa_pairs(["Content."], num_samples=5)
 
-        assert len(generator.generated_pairs) > 0
+        assert len(generator.generated_pairs) == 5
 
         generator.clear()
 

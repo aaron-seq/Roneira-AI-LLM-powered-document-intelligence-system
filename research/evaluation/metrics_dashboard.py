@@ -22,11 +22,10 @@ logger = logging.getLogger(__name__)
 def _script_json(value: Any) -> str:
     """JSON that is safe inside a <script> element.
 
-    `json.dumps` leaves `</script>` as it is, which ends the element early. The
-    escapes below read back as the same characters.
+    `json.dumps` leaves `</script>` as it is, which ends the element early.
+    Without a "<" nothing can, and the escape reads back as the same character.
     """
-    text = json.dumps(value)
-    return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    return json.dumps(value).replace("<", "\\u003c")
 
 
 class ChartType(str, Enum):
