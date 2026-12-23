@@ -226,6 +226,23 @@ class TestOwnership:
         for frames in received:
             assert frames[-1]["status"] == "completed"
 
+    def test_another_user_with_the_same_client_id_leaves_the_connection_alone(
+        self, client, auth_headers, admin_headers, queued_document, process
+    ):
+        document_id, owner_id, path = queued_document()
+
+        with (
+            client.websocket_connect(SOCKET, headers=auth_headers) as owner,
+            client.websocket_connect(SOCKET, headers=admin_headers) as other,
+        ):
+            for socket in (owner, other):
+                socket.receive_json()
+            assert _subscribe(owner, document_id)[0]["type"] == "subscribed"
+            assert _subscribe(other, document_id)[0]["error_code"] == "not_found"
+            process(document_id, owner_id, path)
+            assert _drain(owner)[-1]["status"] == "completed"
+            assert _drain(other) == []
+
 
 class TestLimits:
     def test_a_connection_follows_a_limited_number_of_documents(
