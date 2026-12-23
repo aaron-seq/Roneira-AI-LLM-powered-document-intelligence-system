@@ -1,8 +1,12 @@
-"""The Compose files pass on settings that exist, and publish what they should."""
+"""The Compose files and gunicorn.conf.py do what the deployment guide says."""
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Set
 
@@ -98,3 +102,30 @@ def test_images_are_pinned(compose):
         if "image" in service:
             assert not service["image"].endswith(":latest"), service["image"]
             assert ":" in service["image"], service["image"]
+
+
+def test_gunicorn_logs_json_in_production():
+    """Through Gunicorn's own logger, which also hands its handlers to Uvicorn."""
+    script = """
+import runpy
+from gunicorn.config import Config
+from gunicorn.glogging import Logger
+
+config = Config()
+for name, value in runpy.run_path("gunicorn.conf.py").items():
+    if name in config.settings:
+        config.set(name, value)
+Logger(config).error("worker %s stopped", 7)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env={**os.environ, "ENVIRONMENT": "production"},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    entry = json.loads(result.stdout)
+    assert entry["message"] == "worker 7 stopped"
+    assert entry["level"] == "ERROR"
