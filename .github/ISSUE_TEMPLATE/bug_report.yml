@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove tokens, `.env` values and text from real documents. For a security problem, use the link on the previous page instead.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a file from `docs/samples` or a made-up document if the problem needs one.
+      placeholder: |
+        1. Upload docs/samples/INV-2025-1001.pdf
+        2. Ask "What is the total amount due?"
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Commit or version
+      description: Output of `git rev-parse --short HEAD`
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - Local Python and Node
+        - docker compose up (development)
+        - docker-compose.production.yml
+        - Dev container or Codespaces
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Ubuntu 24.04, Python 3.12, Node 22, Firefox 140
+  - type: textarea
+    id: logs
+    attributes:
+      label: Health output and logs
+      description: Output of `/api/health`, the related log lines, and the `X-Correlation-ID` response header if there is one.
+      render: text
