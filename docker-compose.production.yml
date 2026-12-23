@@ -11,6 +11,10 @@ services:
       context: .
       dockerfile: Dockerfile
       target: production
+      args:
+        # true puts the search models in the image, so a new container needs no
+        # download. The build then needs huggingface.co.
+        BAKE_MODELS: ${BAKE_MODELS:-false}
     restart: unless-stopped
     ports:
       - "${APP_PORT:-8000}:8000"
