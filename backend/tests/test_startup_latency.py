@@ -269,8 +269,13 @@ class TestTheLoadAlwaysSettles:
         monkeypatch.setattr(module, "_SENTENCE_TRANSFORMERS_AVAILABLE", None)
         monkeypatch.setattr(module, "_IMPORT_FAILURE", None)
 
-        def failing_import(name: str):
-            raise failure
+        import_module = module.importlib.import_module
+
+        def failing_import(name: str, *args):
+            # Only this library: the vector store needs its own imports.
+            if name == "sentence_transformers":
+                raise failure
+            return import_module(name, *args)
 
         monkeypatch.setattr(module.importlib, "import_module", failing_import)
 
