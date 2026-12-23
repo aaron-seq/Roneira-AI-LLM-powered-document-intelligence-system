@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from backend.core.config import get_settings
+from backend.observability.metrics import get_metrics
 from backend.observability.structured_logging import get_logger, with_correlation_id
 from backend.utils.exceptions import LLMUnavailableError
 
@@ -242,6 +243,9 @@ Respond ONLY with valid JSON, no additional text.
     async def _generate_response(self, prompt: str) -> LLMReply:
         """Generate response from local LLM with runtime degradation tracking."""
         reason: Optional[str] = None
+        started = time.perf_counter()
+        outcome = "error"
+        body: Dict[str, Any] = {}
         try:
             payload = {
                 "model": self.settings.ollama_model,
@@ -263,6 +267,7 @@ Respond ONLY with valid JSON, no additional text.
             body = response.json()
             text = body.get("response")
             self._mark_available()
+            outcome = "success"
             return LLMReply(
                 text=text if isinstance(text, str) else "",
                 truncated=body.get("done_reason") == "length",
@@ -271,6 +276,7 @@ Respond ONLY with valid JSON, no additional text.
         except Exception as exc:
             if isinstance(exc, httpx.TimeoutException):
                 reason = "Ollama request timed out"
+                outcome = "timeout"
             elif isinstance(exc, httpx.HTTPError):
                 reason = f"Ollama transport error ({type(exc).__name__})"
             self._mark_degraded(
@@ -279,6 +285,16 @@ Respond ONLY with valid JSON, no additional text.
             )
             logger.error("Error generating LLM response", exc_info=True)
             raise
+        finally:
+            get_metrics().record_llm_request(
+                provider="ollama",
+                model=self.settings.ollama_model,
+                latency_seconds=time.perf_counter() - started,
+                status=outcome,
+                # Ollama leaves the prompt count out when the prompt was cached.
+                prompt_tokens=body.get("prompt_eval_count") or 0,
+                completion_tokens=body.get("eval_count") or 0,
+            )
 
     async def _parse_ai_response(
         self, ai_response: str, original_text: str

@@ -8,6 +8,7 @@ document uploaded by anyone.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from typing import Any, Dict, Optional
@@ -23,17 +24,22 @@ from fastapi import (
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
+    WebSocketException,
     status,
 )
 from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.security.utils import get_authorization_scheme_param
 
 from backend.api.dependencies import (
+    get_auth_service,
     get_chat_service,
     get_document_processor,
     get_websocket_manager,
 )
 from backend.api.security import CurrentUser, get_current_user
 from backend.common.ocr import ocr_is_available
+from backend.core.config import get_settings
 from backend.models.responses import (
     DocumentChange,
     DocumentComparisonResponse,
@@ -43,6 +49,7 @@ from backend.models.responses import (
     DocumentStatusResponse,
     DocumentUploadResponse,
 )
+from backend.services.auth_service import AuthService
 from backend.services.chat_service import ChatService
 from backend.services.document_comparison import compare_documents
 from backend.services.document_export import (
@@ -58,6 +65,12 @@ from backend.services.websocket_manager import WebSocketManager
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+#: How long a connection without an ``Authorization`` header has to sign in.
+WEBSOCKET_AUTH_SECONDS = 10.0
+
+#: Longest WebSocket message read, in characters. Room for a token and no more.
+MAX_WEBSOCKET_MESSAGE = 8192
 
 
 @router.post(
@@ -396,20 +409,97 @@ async def supported_formats() -> Dict[str, Any]:
 @router.websocket("/ws/{client_id}")
 async def websocket_document_updates(
     websocket: WebSocket,
-    client_id: str,
+    auth_service: AuthService = Depends(get_auth_service),
+    processor: DocumentProcessorService = Depends(get_document_processor),
     websocket_manager: WebSocketManager = Depends(get_websocket_manager),
 ):
-    """Stream processing progress to a connected client."""
+    """Stream the caller's own documents' processing progress.
+
+    Sign in with an ``Authorization: Bearer`` header or, where the client cannot
+    set one (browsers), with ``{"type": "auth", "token": "..."}`` as the first
+    message. Then send ``{"type": "subscribe", "document_id": "..."}``.
+
+    ``client_id`` stays in the path for existing clients and has no effect: the
+    server gives every connection its own id.
+    """
+    user = await _accept_signed_in(websocket, auth_service)
+    if user is None:
+        return
+
+    async def find_document(document_id: str) -> Optional[Dict[str, Any]]:
+        return await processor.get_document_status(document_id, owner_id=user.user_id)
+
+    connection_id = await websocket_manager.connect(websocket, find_document)
     try:
-        await websocket_manager.connect(websocket, client_id)
         while True:
-            message = await websocket.receive_text()
-            await websocket_manager.handle_client_message(client_id, message)
+            message = await _receive_text(websocket)
+            await websocket_manager.handle_client_message(connection_id, message)
     except WebSocketDisconnect:
-        await websocket_manager.disconnect(client_id)
-    except Exception as exc:
-        logger.warning("WebSocket error for client %s: %s", client_id, exc)
-        await websocket_manager.disconnect(client_id)
+        pass
+    finally:
+        await websocket_manager.disconnect(connection_id)
+
+
+async def _accept_signed_in(
+    websocket: WebSocket, auth_service: AuthService
+) -> Optional[CurrentUser]:
+    """Accept a connection and identify its user, by the HTTP routes' rules.
+
+    Returns ``None`` when the client left first.
+
+    Raises:
+        WebSocketException: closes the connection with 1008 (policy violation).
+    """
+    settings = get_settings()
+    # CORS does not cover WebSockets, so the browser's Origin is checked here.
+    origin = websocket.headers.get("origin")
+    if origin and not {origin, "*"} & set(settings.allowed_origins):
+        raise WebSocketException(status.WS_1008_POLICY_VIOLATION, "Origin not allowed")
+
+    await websocket.accept()
+    scheme, token = get_authorization_scheme_param(websocket.headers.get("authorization"))
+    if scheme.lower() != "bearer":
+        token = ""
+    try:
+        if not token and settings.require_authentication:
+            token = await _token_from_first_message(websocket)
+        return await get_current_user(
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
+            auth_service,
+        )
+    except HTTPException as exc:
+        raise WebSocketException(
+            status.WS_1008_POLICY_VIOLATION, "Not authenticated"
+        ) from exc
+    except WebSocketDisconnect:
+        return None
+
+
+async def _token_from_first_message(websocket: WebSocket) -> str:
+    """The token in a first ``auth`` message, or "" when there is none in time."""
+    try:
+        message = json.loads(
+            await asyncio.wait_for(_receive_text(websocket), WEBSOCKET_AUTH_SECONDS)
+        )
+    except (asyncio.TimeoutError, ValueError, RecursionError):
+        return ""
+    if not isinstance(message, dict) or message.get("type") != "auth":
+        return ""
+    token = message.get("token")
+    return token if isinstance(token, str) else ""
+
+
+async def _receive_text(websocket: WebSocket) -> str:
+    """The next text message, closing the connection on anything else."""
+    try:
+        message = await websocket.receive_text()
+    except KeyError:
+        message = None
+    if message is None:
+        raise WebSocketException(status.WS_1003_UNSUPPORTED_DATA, "Text messages only")
+    if len(message) > MAX_WEBSOCKET_MESSAGE:
+        raise WebSocketException(status.WS_1009_MESSAGE_TOO_BIG, "Message too long")
+    return message
 
 
 async def _process_document_task(

@@ -47,8 +47,8 @@ groups:
             Users are asking questions the index cannot answer. Check that
             documents finished processing and that the embedding model loaded.
 
-      # A silent, total quality collapse: placeholder vectors mean keyword-only
-      # matching, and users are never told from the UI alone.
+      # Search still works, but on keywords only. The UI says so on the document
+      # and with each answer; this tells whoever runs the service.
       - alert: RoneiraEmbeddingsDegraded
         expr: roneira_embedding_backend_real == 0
         for: 10m
@@ -63,7 +63,7 @@ groups:
 
       - alert: RoneiraDocumentProcessingFailures
         expr: |
-          sum(rate(roneira_documents_processed_total{status="error"}[15m])) > 0.1
+          sum(rate(roneira_documents_processed_total{status="error"}[15m])) by (document_type) > 0.1
         for: 10m
         labels:
           severity: warning

@@ -6,9 +6,7 @@ LLM latency, request counts, cache performance, and system health.
 """
 
 import logging
-import time
-from functools import wraps
-from typing import Any, Callable, Optional
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -167,8 +165,8 @@ class MetricsService:
             registry=self._registry,
         )
 
-        # 1 when embeddings come from a real model, 0 when the deterministic
-        # development fallback is active and search results are meaningless.
+        # 1 when embeddings come from a real model, 0 when search matches
+        # keywords only, so a question worded differently finds nothing.
         self.embedding_backend_real = Gauge(
             f"{self.namespace}_embedding_backend_real",
             "Whether a real embedding model is loaded (1) or the fallback (0)",
@@ -182,7 +180,7 @@ class MetricsService:
 
         Args:
             method: HTTP verb.
-            endpoint: Route template, e.g. ``/api/documents/{document_id}``.
+            endpoint: Full route template, e.g. ``/api/documents/{document_id}``.
             status_code: Response status.
             duration_seconds: Wall-clock handling time.
         """
@@ -259,7 +257,7 @@ class MetricsService:
         """Record a cache access.
 
         Args:
-            cache_type: Type of cache ('embedding', 'response', 'document').
+            cache_type: Type of cache ('embedding').
             hit: Whether the cache access was a hit.
         """
         if not self.enabled:
@@ -294,7 +292,7 @@ class MetricsService:
         """Set active connection count.
 
         Args:
-            connection_type: Type of connection ('websocket', 'sse').
+            connection_type: Type of connection ('websocket').
             count: Number of active connections.
         """
         if not self.enabled:
@@ -342,40 +340,6 @@ class MetricsService:
         if not self.enabled:
             return "text/plain"
         return CONTENT_TYPE_LATEST
-
-
-def timed_operation(metrics: "MetricsService", provider: str, model: str) -> Callable:
-    """Decorator for timing LLM operations.
-
-    Args:
-        metrics: MetricsService instance.
-        provider: Provider name.
-        model: Model name.
-
-    Returns:
-        Decorator function.
-    """
-
-    def decorator(func: Callable) -> Callable:
-        @wraps(func)
-        async def wrapper(*args, **kwargs) -> Any:
-            start = time.perf_counter()
-            status = "success"
-            try:
-                result = await func(*args, **kwargs)
-                return result
-            except Exception:
-                status = "error"
-                raise
-            finally:
-                latency = time.perf_counter() - start
-                metrics.record_llm_request(
-                    provider=provider, model=model, latency_seconds=latency, status=status
-                )
-
-        return wrapper
-
-    return decorator
 
 
 # Global metrics instance

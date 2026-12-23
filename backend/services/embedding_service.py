@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from backend.observability.metrics import get_metrics
+
 logger = logging.getLogger(__name__)
 
 #: Word-ish tokens for the lexical fallback vectorizer.
@@ -126,6 +128,7 @@ class EmbeddingCache:
     def get(self, text: str, model_name: str) -> Optional[List[float]]:
         """Get embedding from cache."""
         key = self._compute_hash(text, model_name)
+        get_metrics().record_cache_access("embedding", hit=key in self._cache)
         if key in self._cache:
             # Move to end of access order (LRU)
             self._access_order.remove(key)

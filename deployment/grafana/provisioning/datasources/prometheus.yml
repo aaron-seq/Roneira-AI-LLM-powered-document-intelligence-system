@@ -2,8 +2,16 @@
 # something to query the moment Grafana starts.
 apiVersion: 1
 
+# Replaces the datasource an earlier version created without a uid. Grafana
+# refuses to start when a uid is added to one that already exists.
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+
 datasources:
   - name: Prometheus
+    # The dashboard's panels refer to the datasource by this uid.
+    uid: prometheus
     type: prometheus
     access: proxy
     url: http://prometheus:9090
