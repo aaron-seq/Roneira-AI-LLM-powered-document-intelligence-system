@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Optional, Set
 
 from fastapi import WebSocket
+from fastapi.encoders import jsonable_encoder
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +234,9 @@ class WebSocketManager:
     async def _send(self, connection: _Connection, message: Dict[str, Any]) -> None:
         """Send one message. A failure is logged, and stops nobody else's."""
         try:
-            await connection.websocket.send_json(message)
+            # Encoded as the HTTP routes encode: a document's status holds
+            # datetimes, which plain JSON refuses.
+            await connection.websocket.send_json(jsonable_encoder(message))
         except Exception as exc:
             logger.warning(
                 "Could not send WebSocket %s message for document %s to %s: %s: %s",

@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import uuid
+from datetime import datetime
 from typing import Any, Dict, List
 
 import pytest
@@ -55,6 +56,25 @@ def queued_document(client, container, auth_headers):
 
     for document_id in created:
         client.delete(f"/api/documents/{document_id}", headers=auth_headers)
+
+
+@pytest.fixture
+def process(client, container):
+    """Run the pipeline the way the upload route schedules it."""
+
+    def run(document_id: str, owner_id: str, path: str) -> None:
+        client.portal.call(
+            documents._process_document_task,
+            container.document_processor,
+            container.websocket_manager,
+            document_id,
+            owner_id,
+            path,
+            {"enhance_with_ai": False},
+            "terms.txt",
+        )
+
+    return run
 
 
 def _drain(socket) -> List[Dict[str, Any]]:
@@ -187,6 +207,25 @@ class TestOwnership:
             (reply,) = _subscribe(socket, document_id)
         assert reply["error_code"] == "not_found"
 
+    def test_two_clients_with_the_same_client_id_both_get_updates(
+        self, client, auth_headers, queued_document, process
+    ):
+        document_id, owner_id, path = queued_document()
+
+        with (
+            client.websocket_connect(SOCKET, headers=auth_headers) as first,
+            client.websocket_connect(SOCKET, headers=auth_headers) as second,
+        ):
+            ids = [socket.receive_json()["client_id"] for socket in (first, second)]
+            for socket in (first, second):
+                assert _subscribe(socket, document_id)[0]["type"] == "subscribed"
+            process(document_id, owner_id, path)
+            received = [_drain(socket) for socket in (first, second)]
+
+        assert ids[0] != ids[1]
+        for frames in received:
+            assert frames[-1]["status"] == "completed"
+
 
 class TestLimits:
     def test_a_connection_follows_a_limited_number_of_documents(
@@ -227,6 +266,88 @@ class TestLimits:
         assert reply["error_code"] == "invalid_message"
 
 
+class TestTerminalStatusReachesSubscribers:
+    def test_completed_document_sends_its_status_with_iso_timestamps(
+        self, client, auth_headers, queued_document, process
+    ):
+        document_id, owner_id, path = queued_document()
+
+        with client.websocket_connect(SOCKET, headers=auth_headers) as socket:
+            socket.receive_json()
+            assert [f["type"] for f in _subscribe(socket, document_id)] == ["subscribed"]
+            process(document_id, owner_id, path)
+            frames = _drain(socket)
+
+        assert [f["progress"] for f in frames if f["type"] == "progress"][-1] == 100
+        assert frames[-1]["type"] == "status"
+        assert [f["status"] for f in frames if f["type"] == "status"] == ["completed"]
+
+        data = frames[-1]["data"]
+        assert datetime.fromisoformat(data["created_at"]) <= datetime.fromisoformat(
+            data["completed_at"]
+        )
+        # The socket and the status endpoint must describe a document alike.
+        status = client.get(
+            f"/api/documents/{document_id}/status", headers=auth_headers
+        ).json()
+        assert data == {key: status[key] for key in data}
+
+    def test_failed_document_sends_its_status_and_reason(
+        self, client, auth_headers, queued_document, process
+    ):
+        document_id, owner_id, path = queued_document()
+
+        with client.websocket_connect(SOCKET, headers=auth_headers) as socket:
+            socket.receive_json()
+            _subscribe(socket, document_id)
+            # The stored upload is gone by the time processing starts.
+            process(document_id, owner_id, path + ".missing")
+            frames = _drain(socket)
+
+        assert [f["status"] for f in frames if f["type"] == "status"] == ["failed"]
+        assert frames[-1]["data"]["error"]
+        datetime.fromisoformat(frames[-1]["data"]["created_at"])
+
+    def test_subscribing_after_the_end_sends_the_final_status(
+        self, client, auth_headers, queued_document, process
+    ):
+        """A small file can finish before its uploader has subscribed."""
+        document_id, owner_id, path = queued_document()
+        process(document_id, owner_id, path)
+
+        with client.websocket_connect(SOCKET, headers=auth_headers) as socket:
+            socket.receive_json()
+            subscribed, final = _subscribe(socket, document_id)
+
+        assert subscribed["type"] == "subscribed"
+        assert (final["type"], final["status"]) == ("status", "completed")
+        assert final["data"]["document_id"] == document_id
+
+    def test_broadcast_status_accepts_a_real_document_payload(
+        self, client, container, auth_headers, queued_document
+    ):
+        document_id, _, _ = queued_document()
+
+        async def broadcast():
+            document = await container.document_repository.get(document_id)
+            payload = document.to_status_dict()
+            await container.websocket_manager.broadcast_status(
+                document_id, "completed", data=payload
+            )
+            return payload
+
+        with client.websocket_connect(SOCKET, headers=auth_headers) as socket:
+            socket.receive_json()
+            _subscribe(socket, document_id)
+            payload = client.portal.call(broadcast)
+            (frame,) = _drain(socket)
+
+        assert frame["status"] == "completed"
+        assert (
+            datetime.fromisoformat(frame["data"]["created_at"]) == payload["created_at"]
+        )
+
+
 class _Socket:
     """A connection whose sends can fail, which a healthy client never shows."""
 
@@ -253,6 +374,22 @@ async def _follow(manager: WebSocketManager, socket: _Socket, document_id: str) 
 
 
 class TestBroadcast:
+    @pytest.mark.asyncio
+    async def test_every_message_type_is_sent(self):
+        manager, socket = WebSocketManager(), _Socket()
+        await _follow(manager, socket, "doc-1")
+        await manager.broadcast_progress("doc-1", 40, stage="Extracting text")
+        await manager.broadcast_status("doc-1", "queued", {"created_at": datetime.now()})
+        await manager.broadcast_error("doc-1", "Could not read it", "E1")
+        await manager.broadcast_error("doc-2", "Not followed")
+
+        connection, subscribed, progress, status, error = socket.sent
+        assert connection["type"] == "connection"
+        assert subscribed["type"] == "subscribed"
+        assert (progress["type"], progress["progress"]) == ("progress", 40)
+        datetime.fromisoformat(status["data"]["created_at"])
+        assert (error["error"], error["error_code"]) == ("Could not read it", "E1")
+
     @pytest.mark.asyncio
     async def test_a_failed_send_is_logged_and_others_still_get_the_message(self, caplog):
         async def closed(message):
