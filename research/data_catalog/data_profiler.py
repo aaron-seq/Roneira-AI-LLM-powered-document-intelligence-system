@@ -258,7 +258,11 @@ class DataProfiler:
         return report
 
     def _profile_json(self, path: Path, source_id: str) -> DataQualityReport:
-        """Profile a JSON file."""
+        """Profile a JSON file.
+
+        A list of objects is a table with a column per key, a single object is
+        a table of one row, and a list of plain values is one column.
+        """
         report = DataQualityReport(
             source_id=source_id,
             source_name=path.name,
@@ -269,26 +273,23 @@ class DataProfiler:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
 
+            if isinstance(data, dict):
+                report.statistics["structure"] = "single_object"
+                data = [data]
+
             if isinstance(data, list):
                 report.row_count = len(data)
-                if data and isinstance(data[0], dict):
-                    keys = set()
-                    for item in data:
-                        if isinstance(item, dict):
-                            keys.update(item.keys())
-                    report.column_count = len(keys)
+                rows = [item for item in data if isinstance(item, dict)]
+                if rows:
+                    keys = dict.fromkeys(key for row in rows for key in row)
+                    columns = {key: [row.get(key) for row in rows] for key in keys}
+                else:
+                    columns = {"value": data} if data else {}
 
-                    # Profile each key as a column
-                    for key in keys:
-                        values = [
-                            item.get(key) for item in data if isinstance(item, dict)
-                        ]
-                        profile = self._profile_column(key, values)
-                        report.column_profiles.append(profile)
-            elif isinstance(data, dict):
-                report.row_count = 1
-                report.column_count = len(data)
-                report.statistics["structure"] = "single_object"
+                report.column_count = len(columns)
+                report.column_profiles = [
+                    self._profile_column(name, values) for name, values in columns.items()
+                ]
 
             report.completeness = self._calculate_completeness(report.column_profiles)
             report.consistency = 0.9  # JSON structure is inherently consistent
