@@ -58,13 +58,12 @@ jobs:
           pip install -r requirements.txt
 
       - name: Lint (ruff)
-        # `research/` is in scope now that it is no longer inside the frontend
-        # source root. It was excluded from ruff and mypy while it sat in
-        # `src/`, so 5,500 lines of Python were checked by nothing.
-        run: ruff check backend/ research/ migrations/
+        # Every Python tree in the repository. A directory left out of this list
+        # is checked by nothing.
+        run: ruff check backend/ research/ migrations/ tests/ scripts/
 
       - name: Format check (ruff)
-        run: ruff format --check backend/ research/ migrations/
+        run: ruff format --check backend/ research/ migrations/ tests/ scripts/
 
       - name: Type check (mypy)
         # --follow-imports=silent keeps the gate on the packages named here
