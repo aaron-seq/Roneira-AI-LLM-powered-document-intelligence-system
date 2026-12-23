@@ -73,12 +73,6 @@ ignore = [
     # here is a secret or a token, and reproducibility is the point.
     "S311",
 ]
-"research/orchestration/agent_orchestrator.py" = [
-    # `Agent.cleanup` is an optional hook with a working no-op default, not an
-    # unimplemented abstract method. @abstractmethod would force every agent
-    # to write `pass`.
-    "B027",
-]
 
 [tool.ruff.lint.isort]
 known-first-party = ["backend"]

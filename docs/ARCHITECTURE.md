@@ -389,12 +389,9 @@ Entity extraction, PII flags, and extractive summaries are active through
 offsets rather than persisting matched personal values. Feedback uses the
 persisted `FeedbackRepository`, not in-memory service counters.
 
-`research/` contains the separate data-catalogue, synthetic-data, ontology,
-orchestration, and evaluation utilities; `pytest tests/ --no-cov` covers them.
-They are not imported by the web application. Retained demo scripts are
-examples/illustrations, not measured production or performance evidence.
-`python scripts/demo_task1_catalog.py` recreates the ignored Task 1 HTML
-outputs under `docs/roadmap/screenshots/`.
+`research/` contains separate data-catalogue, synthetic-data, ontology and
+evaluation utilities; `pytest tests/ --no-cov` covers them. The web application
+does not import them. `python scripts/demo_task3_ontology.py` shows the ontology.
 
 ## Dependencies
 
