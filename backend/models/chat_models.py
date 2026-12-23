@@ -86,6 +86,10 @@ class ChatResponse(BaseModel):
             "False means the model answered without supporting sources."
         ),
     )
+    answer_truncated: bool = Field(
+        default=False,
+        description="True when the model stopped at its length limit mid-answer.",
+    )
     embeddings_are_real: bool = Field(
         default=False,
         description=(

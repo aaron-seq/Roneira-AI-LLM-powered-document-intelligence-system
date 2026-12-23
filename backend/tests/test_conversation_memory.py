@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 
 from backend.core.config import get_settings
+from backend.services.local_llm_service import LLMReply
 
 
 @pytest.fixture
@@ -21,9 +22,9 @@ def prompts(app, client, monkeypatch) -> list[str]:
     """Answer every question with "Noted." and record the prompts sent."""
     sent: list[str] = []
 
-    async def generate(prompt: str) -> str:
+    async def generate(prompt: str) -> LLMReply:
         sent.append(prompt)
-        return "Noted."
+        return LLMReply("Noted.")
 
     monkeypatch.setattr(
         app.state.container.llm_service, "generate_chat_response", generate
@@ -113,7 +114,7 @@ class TestEachUserHasTheirOwnConversation:
             if "Slow" in prompt:
                 started.set()
                 await release.wait()
-            return "Done."
+            return LLMReply("Done.")
 
         service = ChatService(
             retrieval_service=SimpleNamespace(embeddings_are_real=True),

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 from weakref import WeakValueDictionary
 
-from backend.services.local_llm_service import LocalLLMService
+from backend.services.local_llm_service import LLMReply, LocalLLMService
 from backend.services.memory_service import MemoryService
 from backend.services.prompt_service import PromptService
 from backend.services.retrieval_service import RetrievalService
@@ -208,10 +208,11 @@ class ChatService:
         retrieved_anything = grounded
         llm_failed = False
         try:
-            response_text = await self._generate_response(chat_messages)
+            reply = await self._generate_response(chat_messages)
         except LLMUnavailableError as exc:
             llm_failed = True
-            response_text = exc.message
+            reply = LLMReply(exc.message)
+        response_text = reply.text
 
         # `grounded` promises the answer was *built from* the retrieved
         # passages. Retrieval succeeding is not enough: if generation failed
@@ -248,11 +249,12 @@ class ChatService:
                 "context_chunks": len(sources),
                 "history_messages": len(history),
                 "grounded": grounded,
+                "answer_truncated": reply.truncated,
                 "embeddings_are_real": self.retrieval.embeddings_are_real,
             },
         )
 
-    async def _generate_response(self, messages: List[Dict[str, str]]) -> str:
+    async def _generate_response(self, messages: List[Dict[str, str]]) -> LLMReply:
         """Generate response from LLM."""
         # Combine messages into a single prompt
         prompt_parts = []
@@ -272,11 +274,7 @@ class ChatService:
         full_prompt = "\n\n".join(prompt_parts)
 
         # Use LLM service's chat-specific method
-        response = await self.llm.generate_chat_response(full_prompt)
-
-        return (
-            response if response else "I couldn't generate a response. Please try again."
-        )
+        return await self.llm.generate_chat_response(full_prompt)
 
     async def get_session_history(
         self, session_id: str, owner_id: Optional[str]

@@ -15,6 +15,7 @@ from backend.services.embedding_service import (
     EmbeddingModelUnavailable,
     EmbeddingService,
 )
+from backend.services.local_llm_service import LLMReply
 from backend.services.retrieval_service import (
     RetrievalService,
     _rank_hybrid,
@@ -334,7 +335,7 @@ class TestChatGrounding:
             ),
             llm_service=SimpleNamespace(
                 settings=SimpleNamespace(ollama_model="llama3.2:3b"),
-                generate_chat_response=AsyncMock(return_value="First answer."),
+                generate_chat_response=AsyncMock(return_value=LLMReply("First answer.")),
             ),
         )
         service.is_initialized = True
@@ -363,8 +364,8 @@ class TestChatGrounding:
             if "Question one" in prompt and "Question two" not in prompt:
                 first_started.set()
                 await release_first.wait()
-                return "Answer one."
-            return "Answer two."
+                return LLMReply("Answer one.")
+            return LLMReply("Answer two.")
 
         service.llm.generate_chat_response = generate
         abandoned = asyncio.create_task(
@@ -397,7 +398,7 @@ class TestChatGrounding:
         async def generate(_prompt):
             started.set()
             await release.wait()
-            return "Late answer."
+            return LLMReply("Late answer.")
 
         service.llm.generate_chat_response = generate
         answering = asyncio.create_task(

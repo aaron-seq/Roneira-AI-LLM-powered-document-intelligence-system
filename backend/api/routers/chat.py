@@ -93,6 +93,7 @@ async def chat_completion(
         sources=[ChatSource.model_validate(source) for source in response.sources],
         model=response.model,
         grounded=bool(response.usage.get("grounded")),
+        answer_truncated=bool(response.usage.get("answer_truncated")),
         embeddings_are_real=bool(response.usage.get("embeddings_are_real")),
     )
 
