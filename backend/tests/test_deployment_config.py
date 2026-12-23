@@ -71,7 +71,6 @@ def test_render_blueprint_names_every_required_variable_and_no_unknown_one():
     "name",
     [
         "DB_AUTO_MIGRATE",
-        "FORWARDED_ALLOW_IPS",
         "GRACEFUL_TIMEOUT",
         "KEEPALIVE",
         "LOG_LEVEL",

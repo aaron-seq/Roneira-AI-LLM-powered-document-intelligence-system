@@ -41,7 +41,7 @@ services:
       SOURCE_RETENTION_DAYS:
       # Address of the reverse proxy in front, if there is one. Only then are
       # its X-Forwarded-* headers used, and callers told apart by address.
-      FORWARDED_ALLOW_IPS:
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
       # Above 1 is refused, with any database.
       WORKERS:
       WORKER_TIMEOUT:
