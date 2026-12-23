@@ -211,6 +211,62 @@ class TestAvailabilityFollowsOllama:
         assert (await service.generate_chat_response("Hi")).text == "Yes."
 
     @pytest.mark.asyncio
+    async def test_an_outage_and_back(self, ollama):
+        """Up, down, up: seen by the health check and by questions alike."""
+        service = await _started()
+        for _ in range(2):
+            ollama.running = False
+            with pytest.raises(LLMUnavailableError):
+                await service.generate_chat_response("Hi")
+            assert not service.is_available
+
+            ollama.running = True
+            _let_the_next_check_run(service)
+            assert await service.check_recovery() is True
+            assert (await service.generate_chat_response("Hi")).text == "Yes."
+
+        ollama.running = False
+        with pytest.raises(LLMUnavailableError):
+            await service.generate_chat_response("Hi")
+        ollama.running = True
+        # A question does not wait for the next check.
+        assert (await service.generate_chat_response("Hi")).text == "Yes."
+        assert service.is_available
+
+    @pytest.mark.asyncio
+    async def test_a_failed_start_leaves_no_open_client(self, ollama):
+        """Recovery keeps the first client, and shutdown closes it."""
+        ollama.running = False
+        service = await _started()
+        client = service.client
+
+        ollama.running = True
+        _let_the_next_check_run(service)
+        assert await service.check_recovery() is True
+        assert service.client is client
+
+        await service.close()
+        assert client.is_closed
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_starting_without_ollama_logs_one_plain_warning(self, ollama, caplog):
+        """Ollama is optional, so its absence is not an error with a traceback."""
+        ollama.running = False
+        with caplog.at_level("DEBUG", logger="backend.services.local_llm_service"):
+            await _started()
+
+        loud = [r for r in caplog.records if r.levelname not in ("DEBUG", "INFO")]
+        assert [r.levelname for r in loud] == ["WARNING"]
+        assert "No LLM reachable" in loud[0].getMessage()
+        assert "searched" in loud[0].getMessage()
+        assert not loud[0].exc_info
+        assert any(
+            r.levelname == "DEBUG" and "Could not list" in r.getMessage()
+            for r in caplog.records
+        )
+
+    @pytest.mark.asyncio
     async def test_recovery_needs_the_model_not_only_the_server(self, ollama):
         service = await _started()
         ollama.models, ollama.status = [], 404

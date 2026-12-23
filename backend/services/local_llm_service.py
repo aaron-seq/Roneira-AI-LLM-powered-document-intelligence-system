@@ -83,7 +83,10 @@ class LocalLLMService:
 
     def _mark_degraded(self, reason: str, retry_after: float) -> None:
         if reason != self._degraded_reason:
-            logger.warning(f"Local LLM service unavailable: {reason}")
+            logger.warning(
+                f"Local LLM service unavailable: {reason}. Documents can still be "
+                "searched, without answers or generated summaries"
+            )
         self._runtime_degraded = True
         self._degraded_reason = reason
         self._next_probe_at = time.monotonic() + retry_after
@@ -112,7 +115,6 @@ class LocalLLMService:
             self._mark_available()
         else:
             self._mark_degraded(problem, self.PROBE_INTERVAL_SECONDS)
-            logger.warning("Continuing without answers or generated summaries")
 
     @property
     def _model_missing(self) -> str:
