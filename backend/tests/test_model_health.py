@@ -7,6 +7,7 @@ requests the service sends as well as how it reads the replies.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -35,6 +36,7 @@ class FakeOllama:
         self.status = 200
         self.delay = 0.0
         self.calls: list[str] = []
+        self.sent: dict = {}
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         if not self.running:
@@ -49,6 +51,7 @@ class FakeOllama:
             if self.pulled_model:
                 self.models.append(self.pulled_model)
             return httpx.Response(200, text=self.pull)
+        self.sent = json.loads(request.content)
         return httpx.Response(self.status, json=self.reply)
 
 
@@ -178,6 +181,16 @@ class TestRepliesThatAreNotAnswers:
         )
         assert result["summary"] == "The lease ends on 4 March 2027."
         assert result["key_points"] == []
+
+    async def test_ollama_must_return_json_for_a_summary_but_not_for_chat(self, ollama):
+        """Without it, Llama 3.2 3B leaves out the last brace and nothing parses."""
+        llm = await _started()
+
+        await llm.enhance_document_data("The rent is due on Monday.", {})
+        assert ollama.sent["format"] == "json"
+
+        await llm.generate_chat_response("When is the rent due?")
+        assert "format" not in ollama.sent
 
 
 class TestAvailabilityFollowsOllama:
