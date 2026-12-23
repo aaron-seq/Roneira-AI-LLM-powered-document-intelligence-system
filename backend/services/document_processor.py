@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
 import os
 import time
 import uuid
@@ -48,6 +49,25 @@ REINDEX_UNFINISHED = (
     "Indexing this document again failed and its earlier index was lost, so it "
     "cannot be searched. Index it again."
 )
+
+
+def _drop_malformed(analysis: Dict[str, Any]) -> None:
+    """Remove model output of the wrong type, as if the model had left it out."""
+    for name in ("summary", "document_type", "sentiment", "urgency"):
+        value = analysis.get(name)
+        if not isinstance(value, str) or not value.strip():
+            analysis.pop(name, None)
+    for name in ("key_points", "action_items"):
+        value = analysis.get(name)
+        analysis[name] = (
+            [item for item in value if isinstance(item, str)]
+            if isinstance(value, list)
+            else []
+        )
+    # json.loads accepts NaN, and a response holding one cannot be sent.
+    confidence = analysis.get("confidence")
+    if not (isinstance(confidence, float) and math.isfinite(confidence)):
+        analysis["confidence"] = None
 
 
 def _one_at_a_time(method):
@@ -410,11 +430,9 @@ class DocumentProcessorService:
         # The full text is already stored on the document row; keeping a second
         # copy inside the JSON column doubled the storage for no benefit.
         result.pop("enhanced_text", None)
+        _drop_malformed(result)
 
-        if (
-            result.get("enrichment") != "completed"
-            or not (result.get("summary") or "").strip()
-        ):
+        if result.get("enrichment") != "completed" or not result.get("summary"):
             result.update(self._extractive_summary(extracted_text))
             result.setdefault("enrichment", "unavailable")
         else:

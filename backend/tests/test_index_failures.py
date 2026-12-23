@@ -376,3 +376,47 @@ class TestDeletingTheOriginalFile:
         async with _services(tmp_path) as processor:
             (await _add(processor, tmp_path)).unlink()
             assert await processor.delete_document("doc", OWNER) is True
+
+
+class TestModelAnalysisOfTheWrongShape:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "summary", [["A", "list"], {"text": "a dict"}, 7, True, None, "  "]
+    )
+    async def test_a_summary_that_is_not_text_counts_as_missing(self, tmp_path, summary):
+        async with _services(tmp_path) as processor:
+            analysis = await self._enrich(processor, {"summary": summary})
+            assert analysis["summary_source"] in ("extractive", "verbatim")
+            assert "zebra" in analysis["summary"]
+
+    @pytest.mark.asyncio
+    async def test_other_fields_of_the_wrong_type_are_dropped(self, tmp_path):
+        async with _services(tmp_path) as processor:
+            analysis = await self._enrich(
+                processor,
+                {
+                    "summary": "A lease.",
+                    "key_points": "not a list",
+                    "action_items": ["Renew", {"a": 1}, None, "Pay"],
+                    "confidence": float("nan"),
+                    "document_type": ["lease"],
+                    "sentiment": None,
+                },
+            )
+            assert analysis["summary"] == "A lease."
+            assert analysis["summary_source"] == "llm"
+            assert analysis["key_points"] == []
+            assert analysis["action_items"] == ["Renew", "Pay"]
+            assert analysis["confidence"] is None
+            assert "document_type" not in analysis
+            assert "sentiment" not in analysis
+
+    @staticmethod
+    async def _enrich(processor, answer):
+        async def enhance(_text, _metadata):
+            return {"enrichment": "completed", "enhanced_text": "x", **answer}
+
+        processor.llm_service = SimpleNamespace(
+            is_available=True, is_initialized=True, enhance_document_data=enhance
+        )
+        return await processor._enrich(TEXT, {}, {})
