@@ -383,8 +383,10 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
             "SecurityHeadersMiddleware",
             "MetricsMiddleware",
             "CORSMiddleware",
+            "UnhandledErrorMiddleware",
             "ProbeExemptTrustedHostMiddleware",
             "RateLimitMiddleware",
+            "RequestBodyLimitMiddleware",
         ]
 
         with TestClient(app) as client:

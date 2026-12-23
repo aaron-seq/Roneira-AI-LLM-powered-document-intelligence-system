@@ -1,10 +1,11 @@
 """
-Gunicorn Configuration for the LLM Document Intelligence System
+Gunicorn configuration for the production image.
 
-This file provides a centralized configuration for the Gunicorn production server.
-It is optimized for performance and reliability in a containerized environment.
+Every variable here is read from the process environment, never from ``.env``.
+The Uvicorn worker does its own networking and takes only some of Gunicorn's
+settings: ``worker_connections`` and the ``limit_request_*`` family do nothing
+with it.
 
-For more information on Gunicorn settings, see the official documentation:
 https://docs.gunicorn.org/en/stable/settings.html
 """
 
@@ -28,41 +29,51 @@ if workers > 1:
         "single-process only. Set WORKERS=1."
     )
 
-# The type of worker to use. 'uvicorn.workers.UvicornWorker' is ideal for
-# running ASGI applications like FastAPI.
+# FastAPI is an ASGI application, so the worker has to be an ASGI one.
 worker_class = "uvicorn.workers.UvicornWorker"
-
-# The maximum number of simultaneous connections a worker can handle.
-worker_connections = 1000
 
 # No max_requests: with one worker, recycling it drops every conversation and
 # interrupts whatever document is being processed.
 
-# Document processing and LLM inference run inside the worker. Gunicorn's
-# 30s default would kill a worker mid-inference on a slow model, so the
-# timeout is raised and made configurable.
+# Seconds the event loop may stand still before Gunicorn replaces the worker.
+# This does not limit a request: one that waits for the model leaves the loop
+# free, and OLLAMA_TIMEOUT limits that wait.
 timeout = int(os.getenv('WORKER_TIMEOUT', '180'))
+# Seconds a stopping worker may take to finish its requests.
 graceful_timeout = int(os.getenv('GRACEFUL_TIMEOUT', '30'))
-# Keep-alive slightly above a typical load balancer idle timeout so the
-# balancer, not the worker, closes idle connections.
+# Seconds an idle connection stays open. Behind a load balancer that reuses
+# connections, set this above the balancer's own idle timeout, or it can send a
+# request on a connection that the worker is closing.
 keepalive = int(os.getenv('KEEPALIVE', '5'))
 
 # --- Logging ---
-# Redirect access and error logs to stdout and stderr, which is standard
-# for containerized applications.
-accesslog = "-"
+# No access log: the application writes that line, with the correlation ID.
 errorlog = "-"
 loglevel = os.getenv('LOG_LEVEL', 'info').lower()
 
-# --- Process Naming ---
-# A descriptive name for the Gunicorn process.
-proc_name = 'llm-doc-intelligence-server'
-
-# --- Security ---
-# Limits on request line and header sizes to mitigate certain types of attacks.
-limit_request_line = 8190
-limit_request_fields = 100
-limit_request_field_size = 8190
+# The application logs JSON in production. The worker hands Gunicorn's handlers
+# to Uvicorn, so this makes the lines of both servers JSON as well.
+if os.getenv("ENVIRONMENT") == "production":
+    logconfig_dict = {
+        "formatters": {
+            "json": {"()": "backend.observability.structured_logging.StructuredFormatter"}
+        },
+        "handlers": {
+            "console": {
+                "class": "logging.StreamHandler",
+                "formatter": "json",
+                "stream": "ext://sys.stdout",
+            }
+        },
+        "root": {"level": loglevel.upper(), "handlers": ["console"]},
+        "loggers": {
+            "gunicorn.error": {
+                "level": loglevel.upper(),
+                "handlers": ["console"],
+                "propagate": False,
+            }
+        },
+    }
 
 # --- Server Hooks ---
 # These functions are called at different points in the server's lifecycle.

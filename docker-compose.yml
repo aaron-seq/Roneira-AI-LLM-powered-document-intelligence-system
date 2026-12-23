@@ -3,10 +3,13 @@
 #   docker compose up
 #
 # Brings up the API, the React frontend and PostgreSQL. Ollama is expected on
-# the host (see README) and reached via host.docker.internal; the API degrades
-# to extraction-and-search-only if it is not running, rather than failing.
+# the host (see README) and reached via host.docker.internal. Without it the
+# API still extracts, indexes and searches documents.
 #
 # Optional monitoring stack:  docker compose --profile observability up
+#
+# This stack has demo accounts with public passwords, so its ports are open to
+# this machine only. BIND_ADDRESS=0.0.0.0 opens them to the network.
 
 services:
   api:
@@ -17,16 +20,15 @@ services:
     container_name: roneira-api
     restart: unless-stopped
     ports:
-      - "${APP_PORT:-8000}:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8000}:8000"
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DEBUG: ${DEBUG:-true}
-      # asyncpg is in requirements.txt; without it this URL fails at startup
-      # with "the asyncio extension requires an async driver".
+      # The scheme must name an async driver.
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-document_intelligence}
       SECRET_KEY: ${SECRET_KEY:-local-development-secret-key-change-me-0123456789}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_MODEL:
       UPLOAD_DIRECTORY: /app/uploads
       VECTOR_STORE_PATH: /app/chroma_db
       ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173
@@ -58,7 +60,7 @@ services:
     container_name: roneira-frontend
     restart: unless-stopped
     ports:
-      - "${FRONTEND_PORT:-3000}:80"
+      - "${BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-3000}:80"
     depends_on:
       api:
         condition: service_healthy
@@ -74,11 +76,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    # Deliberately not published to the host: a database reachable on
-    # 0.0.0.0:5432 with a default password is the most common way a
-    # development stack gets compromised. Uncomment for direct psql access.
+    # Not published, because the default password is public. Uncomment for
+    # direct psql access from this machine.
     # ports:
-    #   - "5432:5432"
+    #   - "127.0.0.1:5432:5432"
     networks: [roneira]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
@@ -88,12 +89,12 @@ services:
 
   # --- Observability (optional profile) -----------------------------------
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     container_name: roneira-prometheus
     profiles: [observability]
     restart: unless-stopped
     ports:
-      - "9090:9090"
+      - "${BIND_ADDRESS:-127.0.0.1}:9090:9090"
     volumes:
       - ./deployment/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deployment/prometheus/rules:/etc/prometheus/rules:ro
@@ -101,12 +102,12 @@ services:
     networks: [roneira]
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4.1
     container_name: roneira-grafana
     profiles: [observability]
     restart: unless-stopped
     ports:
-      - "3001:3000"
+      - "${BIND_ADDRESS:-127.0.0.1}:3001:3000"
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"

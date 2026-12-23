@@ -1,9 +1,7 @@
-"""Request authentication and authorization dependencies.
+"""Request authentication and authorization.
 
-``AuthService`` could mint and verify tokens before this module existed, but
-nothing ever called it from a route: every document and chat endpoint was
-reachable anonymously and uploads were hard-coded to a ``demo_user`` owner.
-These dependencies are what actually attach an identity to a request.
+``AuthService`` mints and verifies tokens; the dependencies here attach the
+identity to a request, and every protected route needs one of them.
 """
 
 from __future__ import annotations
@@ -14,6 +12,8 @@ from typing import List, Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security.utils import get_authorization_scheme_param
+from starlette.requests import HTTPConnection
 
 from backend.api.dependencies import get_auth_service
 from backend.core.config import get_settings
@@ -48,6 +48,22 @@ def _unauthorized(detail: str) -> HTTPException:
         detail=detail,
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def verified_subject(connection: HTTPConnection) -> Optional[str]:
+    """Return the subject of the caller's bearer token, or ``None`` without a valid one.
+
+    For middleware, which decides before the route and its dependencies run. It
+    checks the signature and the expiry and reads no database.
+    """
+    scheme, token = get_authorization_scheme_param(
+        connection.headers.get("Authorization")
+    )
+    container = getattr(connection.app.state, "container", None)
+    if scheme.lower() != "bearer" or not token or container is None:
+        return None
+    payload = container.auth_service.verify_token(token)
+    return (payload or {}).get("sub") or None
 
 
 async def get_current_user(

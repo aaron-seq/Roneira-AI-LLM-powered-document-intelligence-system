@@ -27,7 +27,9 @@ from backend.api.middleware import (
     CorrelationIdMiddleware,
     MetricsMiddleware,
     RateLimitMiddleware,
+    RequestBodyLimitMiddleware,
     SecurityHeadersMiddleware,
+    UnhandledErrorMiddleware,
 )
 from backend.api.routers import api_router
 from backend.core.config import Settings, get_settings
@@ -54,6 +56,8 @@ INFRASTRUCTURE_PROBE_PATHS: frozenset[str] = frozenset(
         "/api/metrics",
     }
 )
+
+UPLOAD_PATH = "/api/documents/upload"
 
 
 class ProbeExemptTrustedHostMiddleware:
@@ -119,7 +123,8 @@ def create_application() -> FastAPI:
     Middleware order matters: Starlette runs ``add_middleware`` in LIFO order
     (last registered runs outermost), so we register innermost-first and
     outermost-last to produce execution order:
-    ``[CorrelationId, SecurityHeaders, Metrics, CORS, ProbeExemptTrustedHost, RateLimit]``.
+    ``[CorrelationId, SecurityHeaders, Metrics, CORS, UnhandledError,
+    ProbeExemptTrustedHost, RateLimit, RequestBodyLimit]``.
     """
     current_settings = get_settings()
     application = FastAPI(
@@ -135,6 +140,12 @@ def create_application() -> FastAPI:
         lifespan=application_lifespan,
     )
 
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        upload_path=UPLOAD_PATH,
+        max_file_size=current_settings.max_file_size,
+    )
+
     _install_rate_limiting(application, current_settings)
 
     # Host validation only helps when it is actually restrictive.
@@ -143,6 +154,10 @@ def create_application() -> FastAPI:
             ProbeExemptTrustedHostMiddleware,
             allowed_hosts=current_settings.allowed_hosts,
         )
+
+    application.add_middleware(
+        UnhandledErrorMiddleware, handler=unhandled_exception_handler
+    )
 
     application.add_middleware(
         CORSMiddleware,
@@ -188,7 +203,7 @@ def _install_rate_limiting(
         requests_per_minute=active_settings.rate_limit_per_minute,
         expensive_per_minute=active_settings.rate_limit_expensive_per_minute,
         expensive_paths=(
-            "/api/documents/upload",
+            UPLOAD_PATH,
             "/api/chat",
             "/api/search",
         ),

@@ -2,22 +2,8 @@
 #
 #   docker compose -f docker-compose.production.yml up -d
 #
-# The previous version of this file could not have started the application.
-# Every one of these was independently fatal:
-#
-#   - DATABASE_URL used `sqlite://`, a *synchronous* driver. SQLAlchemy's async
-#     engine rejects it at startup with "the asyncio extension requires an
-#     async driver". The scheme must be `sqlite+aiosqlite://`.
-#   - The healthcheck polled `/health`. Every route is mounted under `/api`,
-#     so it 404'd and the container was permanently unhealthy.
-#   - It started a Redis container and passed REDIS_URL. Nothing in `backend/`
-#     imports redis; it was a service to run, patch and pay for that no code
-#     could talk to.
-#   - It passed four AZURE_* variables. There is no Azure code path and
-#     `backend/core/config.py` does not define those fields, so pydantic
-#     ignored them — an operator could set an endpoint and see no effect.
-#   - It mounted no volume for the vector store, so the entire index was lost
-#     on every restart while the documents that built it survived.
+# A variable without a value below is passed on only if you set it, in the shell
+# or in .env. Its default is in backend/core/config.py or gunicorn.conf.py.
 
 services:
   api:
@@ -31,23 +17,41 @@ services:
     environment:
       ENVIRONMENT: production
       DEBUG: "false"
-      # Async driver. WORKERS above 1 is refused with any database.
+      # The scheme must name an async driver.
       DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////app/data/documents.db}
-      # Production refuses to start with the placeholder key, with DEBUG on,
-      # or with "*" for hosts or origins. Set all three before deploying.
+      # Production refuses to start with unsafe values for these five.
+      # docs/DEPLOYMENT.md lists the rules.
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set for production}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:?ALLOWED_HOSTS must be set, wildcards are refused}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?ALLOWED_ORIGINS must be set, wildcards are refused}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:?DEMO_USER_PASSWORD must be set, with at least 12 characters}
+      ADMIN_USER_PASSWORD: ${ADMIN_USER_PASSWORD:?ADMIN_USER_PASSWORD must be set, with at least 12 characters}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_MODEL:
+      OLLAMA_TIMEOUT:
       UPLOAD_DIRECTORY: /app/uploads
       VECTOR_STORE_PATH: /app/chroma_db
-      WORKERS: ${WORKERS:-1}
+      DB_AUTO_MIGRATE:
+      LOG_LEVEL:
+      MAX_FILE_SIZE:
+      RATE_LIMIT_PER_MINUTE:
+      RATE_LIMIT_EXPENSIVE_PER_MINUTE:
+      REQUIRE_REAL_EMBEDDINGS:
+      RETAIN_SOURCE_FILES:
+      SOURCE_RETENTION_DAYS:
+      # Address of the reverse proxy in front, if there is one. Only then are
+      # its X-Forwarded-* headers used, and callers told apart by address.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
+      # Above 1 is refused, with any database.
+      WORKERS:
+      WORKER_TIMEOUT:
+      GRACEFUL_TIMEOUT:
+      KEEPALIVE:
     volumes:
       - app_data:/app/data
       - upload_data:/app/uploads
-      # Without this the index is rebuilt-from-nothing on every restart while
-      # the documents stay in the database: uploads present, search empty.
+      # Without this the index is lost when the container is replaced, while the
+      # documents stay in the database: uploads present, search empty.
       - vector_data:/app/chroma_db
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -58,13 +62,8 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      # The model downloads moved out of the startup path and into a
-      # background task, so liveness answers within a couple of seconds of
-      # the process starting. This no longer has to cover a ~170MB download;
-      # it only covers process start.
-      #
-      # Gate traffic on /api/health/ready instead, which does wait for the
-      # models — that is the probe a load balancer or orchestrator wants.
+      # Covers process start only: the models load in the background. Gate
+      # traffic on /api/health/ready, which waits for them.
       start_period: 30s
 
 volumes:
