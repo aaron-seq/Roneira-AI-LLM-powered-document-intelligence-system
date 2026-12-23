@@ -1,4 +1,4 @@
-"""The Compose files and gunicorn.conf.py do what the deployment guide says."""
+"""The deployment files do what the deployment guide says."""
 
 from __future__ import annotations
 
@@ -19,6 +19,13 @@ from backend.core.config import Settings
 ROOT = Path(__file__).resolve().parents[2]
 DEVELOPMENT = "docker-compose.yml"
 PRODUCTION = "docker-compose.production.yml"
+REQUIRED_IN_PRODUCTION = [
+    "SECRET_KEY",
+    "ALLOWED_HOSTS",
+    "ALLOWED_ORIGINS",
+    "DEMO_USER_PASSWORD",
+    "ADMIN_USER_PASSWORD",
+]
 
 
 def _services(name: str) -> dict:
@@ -45,19 +52,19 @@ def test_compose_sets_only_variables_the_service_reads(compose):
     )
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "SECRET_KEY",
-        "ALLOWED_HOSTS",
-        "ALLOWED_ORIGINS",
-        "DEMO_USER_PASSWORD",
-        "ADMIN_USER_PASSWORD",
-    ],
-)
+@pytest.mark.parametrize("name", REQUIRED_IN_PRODUCTION)
 def test_production_compose_requires_what_production_startup_requires(name):
     value = _services(PRODUCTION)["api"]["environment"].get(name) or ""
     assert value.startswith(f"${{{name}:?")
+
+
+def test_render_blueprint_names_every_required_variable_and_no_unknown_one():
+    text = (ROOT / "deployment/render.yaml").read_text(encoding="utf-8")
+    (service,) = yaml.safe_load(text)["services"]
+    names = {variable["key"] for variable in service["envVars"]}
+    assert names >= set(REQUIRED_IN_PRODUCTION)
+    # The last one is read by Python itself.
+    assert names <= _variables_read_by_the_service() | {"PYTHONPATH"}
 
 
 @pytest.mark.parametrize(
