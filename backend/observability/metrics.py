@@ -165,8 +165,8 @@ class MetricsService:
             registry=self._registry,
         )
 
-        # 1 when embeddings come from a real model, 0 when the deterministic
-        # development fallback is active and search results are meaningless.
+        # 1 when embeddings come from a real model, 0 when search matches
+        # keywords only, so a question worded differently finds nothing.
         self.embedding_backend_real = Gauge(
             f"{self.namespace}_embedding_backend_real",
             "Whether a real embedding model is loaded (1) or the fallback (0)",
@@ -180,7 +180,7 @@ class MetricsService:
 
         Args:
             method: HTTP verb.
-            endpoint: Route template, e.g. ``/api/documents/{document_id}``.
+            endpoint: Full route template, e.g. ``/api/documents/{document_id}``.
             status_code: Response status.
             duration_seconds: Wall-clock handling time.
         """

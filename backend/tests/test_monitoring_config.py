@@ -15,7 +15,12 @@ from typing import Dict, Iterator, List, NamedTuple, Set, Tuple
 import httpx
 import pytest
 import yaml
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from prometheus_client.parser import text_string_to_metric_families
+
+from backend.api.middleware import MetricsMiddleware, RateLimitMiddleware
+from backend.api.routers import api_router
 
 DEPLOYMENT = Path(__file__).resolve().parents[2] / "deployment"
 DASHBOARD = DEPLOYMENT / "grafana/dashboards/roneira-overview.json"
@@ -267,6 +272,47 @@ class TestWhatIsRecorded:
             assert reported() == ("degraded", 0.0)
         finally:
             llm._runtime_degraded = False
+
+    @pytest.mark.parametrize(
+        ("method", "path", "endpoint", "status"),
+        [
+            ("GET", "/api/documents", "/api/documents", 200),
+            (
+                "GET",
+                "/api/documents/no-such-id/status",
+                "/api/documents/{document_id}/status",
+                404,
+            ),
+            ("POST", "/api/auth/token", "/api/auth/token", 422),
+            ("DELETE", "/api/health", "/api/health", 405),
+            ("GET", "/api/health", "/api/health", 200),
+            ("GET", "/no/such/page", "unmatched", 404),
+        ],
+    )
+    def test_requests_are_labelled_with_the_full_route_template(
+        self, client, auth_headers, method, path, endpoint, status
+    ):
+        labels = {"method": method, "endpoint": endpoint, "status": str(status)}
+        before = _value(client, "roneira_http_requests_total", **labels)
+        response = client.request(method, path, headers=auth_headers)
+        assert response.status_code == status
+        assert _value(client, "roneira_http_requests_total", **labels) == before + 1
+
+    def test_a_rate_limited_request_keeps_its_route_template(self, client):
+        """It is refused before the router has seen it."""
+        app = FastAPI()
+        app.include_router(api_router, prefix="/api")
+        app.add_middleware(
+            RateLimitMiddleware, requests_per_minute=1, expensive_per_minute=1
+        )
+        app.add_middleware(MetricsMiddleware)
+
+        labels = {"endpoint": "/api/documents/{document_id}", "status": "429"}
+        before = _value(client, "roneira_http_requests_total", **labels)
+        limited = TestClient(app)
+        assert limited.get("/api/documents/one").status_code == 503  # not started
+        assert limited.get("/api/documents/two").status_code == 429
+        assert _value(client, "roneira_http_requests_total", **labels) == before + 1
 
     def test_open_websockets_are_counted(self, client, auth_headers):
         def count():

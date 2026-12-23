@@ -13,9 +13,11 @@ import time
 import uuid
 from typing import Callable
 
+from fastapi.routing import iter_route_contexts
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.routing import Match
 from starlette.types import ASGIApp
 
 from backend.observability.structured_logging import (
@@ -151,17 +153,32 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             return response
         finally:
             duration = time.perf_counter() - started
-            route = request.scope.get("route")
-            endpoint = getattr(route, "path", None) or "unmatched"
             try:
                 get_metrics().record_request(
                     method=request.method,
-                    endpoint=endpoint,
+                    endpoint=self._route_template(request),
                     status_code=status_code,
                     duration_seconds=duration,
                 )
             except Exception as exc:  # pragma: no cover - metrics must never 500
                 logger.debug("Failed to record request metrics: %s", exc)
+
+    @staticmethod
+    def _route_template(request: Request) -> str:
+        """The full template of the route this request is for, or "unmatched".
+
+        Looked up in the application's routes. The matched route in the request
+        scope lacks the prefixes it was included with, and a request refused
+        before routing, by the rate limiter for one, has none at all.
+        """
+        wrong_method = None
+        for route in iter_route_contexts(request.app.routes):
+            match, _ = route.matches(request.scope)
+            if match == Match.FULL:
+                return route.path or "unmatched"
+            if match == Match.PARTIAL:
+                wrong_method = wrong_method or route.path
+        return wrong_method or "unmatched"
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
