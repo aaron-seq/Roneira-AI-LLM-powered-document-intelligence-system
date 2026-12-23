@@ -110,7 +110,10 @@ class DatabaseManager:
         from backend.core import models  # noqa: F401  (import for side effects)
 
         engine_kwargs: Dict[str, Any] = {
-            "echo": settings.debug and settings.environment == "development",
+            "echo": settings.db_echo,
+            # Statement values include document text. Development logs may show
+            # it; production logs may not.
+            "hide_parameters": settings.is_production,
             "pool_pre_ping": True,
         }
         if not self._is_sqlite(url):
