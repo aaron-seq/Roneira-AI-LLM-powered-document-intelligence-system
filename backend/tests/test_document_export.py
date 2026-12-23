@@ -75,6 +75,15 @@ class TestMarkdownExport:
         assert "Nothing is redacted" in markdown
         assert "123-45-6789" in markdown
 
+    @pytest.mark.parametrize("found", [0, 2])
+    def test_a_partial_check_for_personal_data_is_disclosed(self, found):
+        pii = {"found": found, "by_type": {"SSN": found}, "truncated": True}
+        document = {**DOCUMENT, "ai_insights": {"pii": pii}}
+        assert "Only the first part" in render_markdown(document)
+
+        pii["truncated"] = False
+        assert "Only the first part" not in render_markdown(document)
+
     def test_pages_that_were_not_read_are_named(self):
         document = {**DOCUMENT, "ocr_skipped_pages": [3, 7]}
         assert "Page(s) 3, 7 could not be read" in render_markdown(document)

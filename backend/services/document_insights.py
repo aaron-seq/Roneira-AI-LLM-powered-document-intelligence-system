@@ -88,6 +88,8 @@ def detect_pii(text: str) -> Dict[str, Any]:
             confident += 1
 
     return {
+        # Finding nothing in the first part says nothing about the rest.
+        "truncated": len(text) > MAX_ANALYSIS_CHARS,
         "found": len(matches),
         "confident": confident,
         "by_type": by_type,

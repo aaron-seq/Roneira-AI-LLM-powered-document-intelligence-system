@@ -25,17 +25,23 @@ def _lines_for_entities(entities: Dict[str, List[str]]) -> List[str]:
 
 
 def _lines_for_pii(pii: Dict[str, Any]) -> List[str]:
-    if not pii or not pii.get("found"):
+    if not pii.get("found") and not pii.get("truncated"):
         return []
     counts = ", ".join(
         f"{count} x {kind.lower().replace('_', ' ')}"
         for kind, count in sorted(pii.get("by_type", {}).items())
     )
+    partial = (
+        ["> Only the first part of this long document was checked.", ">"]
+        if pii.get("truncated")
+        else []
+    )
     return [
         "## Possible personal data",
         "",
-        f"{counts}.",
+        f"{counts or 'None found'}.",
         "",
+        *partial,
         "> Found by pattern matching, so treat this as a prompt to check rather",
         "> than a verdict. Nothing is redacted: this file includes the",
         "> document's own text.",
