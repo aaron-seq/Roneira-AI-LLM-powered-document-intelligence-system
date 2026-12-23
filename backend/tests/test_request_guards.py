@@ -1,7 +1,9 @@
-"""Rate-limit identity."""
+"""Rate-limit identity and request-body limits."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from types import SimpleNamespace
 
@@ -12,7 +14,10 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from backend.api.middleware import RateLimitMiddleware
+from backend.core.config import get_settings
 from backend.services.auth_service import AuthService
+
+UPLOAD_PATH = "/api/documents/upload"
 
 
 def _bearer(token: str) -> dict:
@@ -119,3 +124,131 @@ class TestRateLimitIdentity:
         for token in tokens:
             assert token not in caplog.text
             assert token not in str(layer._buckets)
+
+
+class _Body:
+    """An ASGI ``receive`` that counts how much of a body the app takes."""
+
+    def __init__(self, size: int, prefix: bytes = b"", chunk_size: int = 1 << 20):
+        self.left = size
+        self.prefix = prefix
+        self.chunk_size = chunk_size
+        self.taken = 0
+
+    async def __call__(self) -> dict:
+        chunk = self.prefix or b"a" * min(self.chunk_size, self.left)
+        self.prefix = b""
+        self.left -= len(chunk)
+        self.taken += len(chunk)
+        return {"type": "http.request", "body": chunk, "more_body": self.left > 0}
+
+
+def _send(app, path, body, headers, method="POST"):
+    """Drive the ASGI app directly, where the reading of the body can be seen."""
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": ("192.0.2.1", 1234),
+        "server": ("testserver", 80),
+    }
+    asyncio.run(asyncio.wait_for(app(scope, body, send), 60))
+    start = next(m for m in messages if m["type"] == "http.response.start")
+    payload = b"".join(m.get("body", b"") for m in messages)
+    response_headers = {k.decode().lower(): v.decode() for k, v in start["headers"]}
+    return start["status"], response_headers, json.loads(payload)
+
+
+MULTIPART_PREFIX = (
+    b'--x\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n'
+    b"Content-Type: text/plain\r\n\r\n"
+)
+MULTIPART = {"Host": "testserver", "Content-Type": "multipart/form-data; boundary=x"}
+JSON = {"Host": "testserver", "Content-Type": "application/json"}
+
+
+class TestRequestBodyLimits:
+    @pytest.mark.parametrize("token", [None, "junk"])
+    def test_an_upload_without_a_valid_token_is_refused_unread(self, client, app, token):
+        body = _Body(5 << 20, prefix=MULTIPART_PREFIX)
+        headers = {**MULTIPART, "Content-Length": str(5 << 20)}
+        if token:
+            headers |= _bearer(token)
+
+        status, response_headers, payload = _send(app, UPLOAD_PATH, body, headers)
+
+        assert status == 401
+        assert body.taken == 0
+        assert response_headers["www-authenticate"] == "Bearer"
+        assert response_headers["x-content-type-options"] == "nosniff"
+        assert payload["detail"]
+
+    def test_an_upload_declared_over_the_cap_is_refused_unread(
+        self, client, app, auth_headers
+    ):
+        size = get_settings().max_file_size + (2 << 20)
+        body = _Body(size, prefix=MULTIPART_PREFIX)
+        headers = {**MULTIPART, **auth_headers, "Content-Length": str(size)}
+
+        status, response_headers, payload = _send(app, UPLOAD_PATH, body, headers)
+
+        assert status == 413
+        assert body.taken == 0
+        assert response_headers["x-correlation-id"]
+        assert "50" in payload["detail"]
+
+    def test_an_upload_without_a_declared_size_is_cut_off_at_the_cap(
+        self, client, app, auth_headers
+    ):
+        cap = get_settings().max_file_size + (1 << 20)
+        body = _Body(4 * cap, prefix=MULTIPART_PREFIX)
+
+        status, _, payload = _send(app, UPLOAD_PATH, body, {**MULTIPART, **auth_headers})
+
+        assert status == 413
+        assert body.taken <= cap + body.chunk_size
+        assert "50" in payload["detail"]
+
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_other_bodies_have_a_smaller_cap(self, client, app, auth_headers, declared):
+        size = 40 << 20
+        body = _Body(size)
+        headers = {**JSON, **auth_headers}
+        if declared:
+            headers["Content-Length"] = str(size)
+
+        status, _, _ = _send(app, "/api/search", body, headers)
+
+        assert status == 413
+        assert body.taken == 0 if declared else body.taken <= 11 << 20
+
+    def test_a_file_of_exactly_the_maximum_size_reaches_the_file_check(
+        self, client, auth_headers, monkeypatch
+    ):
+        """The multipart framing must not count against the documented limit."""
+        size = get_settings().max_file_size
+        response = client.post(
+            UPLOAD_PATH,
+            headers=auth_headers,
+            files={"file": ("a.exe", b"a" * size, "application/octet-stream")},
+        )
+        assert response.status_code == 400
+
+    def test_authentication_turned_off_needs_no_token(self, client, app, monkeypatch):
+        monkeypatch.setattr(get_settings(), "require_authentication", False)
+        response = client.post(
+            UPLOAD_PATH, files={"file": ("a.exe", b"abc", "application/octet-stream")}
+        )
+        assert response.status_code == 400

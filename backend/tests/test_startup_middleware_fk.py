@@ -381,6 +381,7 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
             "CORSMiddleware",
             "ProbeExemptTrustedHostMiddleware",
             "RateLimitMiddleware",
+            "RequestBodyLimitMiddleware",
         ]
 
         with TestClient(app) as client:

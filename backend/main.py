@@ -27,6 +27,7 @@ from backend.api.middleware import (
     CorrelationIdMiddleware,
     MetricsMiddleware,
     RateLimitMiddleware,
+    RequestBodyLimitMiddleware,
     SecurityHeadersMiddleware,
 )
 from backend.api.routers import api_router
@@ -54,6 +55,8 @@ INFRASTRUCTURE_PROBE_PATHS: frozenset[str] = frozenset(
         "/api/metrics",
     }
 )
+
+UPLOAD_PATH = "/api/documents/upload"
 
 
 class ProbeExemptTrustedHostMiddleware:
@@ -119,7 +122,8 @@ def create_application() -> FastAPI:
     Middleware order matters: Starlette runs ``add_middleware`` in LIFO order
     (last registered runs outermost), so we register innermost-first and
     outermost-last to produce execution order:
-    ``[CorrelationId, SecurityHeaders, Metrics, CORS, ProbeExemptTrustedHost, RateLimit]``.
+    ``[CorrelationId, SecurityHeaders, Metrics, CORS,
+    ProbeExemptTrustedHost, RateLimit, RequestBodyLimit]``.
     """
     current_settings = get_settings()
     application = FastAPI(
@@ -133,6 +137,12 @@ def create_application() -> FastAPI:
         redoc_url="/api/redoc" if current_settings.docs_enabled else None,
         openapi_url="/api/openapi.json" if current_settings.docs_enabled else None,
         lifespan=application_lifespan,
+    )
+
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        upload_path=UPLOAD_PATH,
+        max_file_size=current_settings.max_file_size,
     )
 
     _install_rate_limiting(application, current_settings)
@@ -188,7 +198,7 @@ def _install_rate_limiting(
         requests_per_minute=active_settings.rate_limit_per_minute,
         expensive_per_minute=active_settings.rate_limit_expensive_per_minute,
         expensive_paths=(
-            "/api/documents/upload",
+            UPLOAD_PATH,
             "/api/chat",
             "/api/search",
         ),

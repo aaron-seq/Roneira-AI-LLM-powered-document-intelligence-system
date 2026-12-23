@@ -10,12 +10,15 @@ import time
 import uuid
 from typing import Callable, Optional
 
+from fastapi import HTTPException, status
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.api.security import verified_subject
+from backend.core.config import get_settings
 from backend.observability.structured_logging import (
     correlation_id_var,
     request_path_var,
@@ -158,6 +161,86 @@ class MetricsMiddleware(BaseHTTPMiddleware):
                 )
             except Exception as exc:  # pragma: no cover - metrics must never 500
                 logger.debug("Failed to record request metrics: %s", exc)
+
+
+#: Multipart boundaries and part headers around the largest accepted file.
+_MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+
+#: Cap for every request that is not an upload. The largest legitimate one is
+#: the text sent to ``/api/documents/{id}/index``.
+MAX_BODY_BYTES = 10 * 1024 * 1024
+
+
+class RequestBodyLimitMiddleware:
+    """Refuse a request body before it is stored.
+
+    FastAPI reads the whole body, and spools an upload to a temporary file,
+    before it runs the route's authentication and size checks. So an upload
+    without a valid token is answered 401 with its body unread, and any body
+    over its cap 413: at once when ``Content-Length`` says so, otherwise at the
+    chunk that passes the cap.
+    """
+
+    def __init__(self, app: ASGIApp, upload_path: str, max_file_size: int):
+        self.app = app
+        self.upload_path = upload_path
+        self.max_file_size = max_file_size
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        is_upload = scope["path"] == self.upload_path and scope["method"] == "POST"
+        if (
+            is_upload
+            and get_settings().require_authentication
+            and verified_subject(HTTPConnection(scope)) is None
+        ):
+            refusal = HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Not authenticated. Supply a valid 'Authorization: Bearer' token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            await self._refuse(refusal, scope, receive, send)
+            return
+
+        if is_upload:
+            limit = self.max_file_size + _MULTIPART_OVERHEAD_BYTES
+            advertised = self.max_file_size
+        else:
+            limit = advertised = MAX_BODY_BYTES
+        too_large = HTTPException(
+            status_code=413,
+            detail=f"Request exceeds the maximum size of {advertised / 1024**2:g}MB.",
+        )
+
+        # The server has already refused a value that is not a number.
+        if int(Headers(scope=scope).get("content-length", 0)) > limit:
+            await self._refuse(too_large, scope, receive, send)
+            return
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > limit:
+                # FastAPI passes an HTTPException on; the parser drops its file.
+                raise too_large
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+    @staticmethod
+    async def _refuse(
+        error: HTTPException, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        response = JSONResponse(
+            {"detail": error.detail}, status_code=error.status_code, headers=error.headers
+        )
+        await response(scope, receive, send)
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
