@@ -129,10 +129,7 @@ class DocumentProcessorService:
         # deferral the container just chose; indexing awaits the model itself.
         await self.retrieval_service.ensure_store_ready()
 
-        if self.llm_service.is_initialized:
-            logger.info("Document processor ready (AI enrichment enabled)")
-        else:
-            logger.warning("Document processor ready in BASIC mode (no AI enrichment)")
+        logger.info("Document processor ready", ai_enrichment=self.ai_enabled)
 
     @property
     def ai_enabled(self) -> bool:
@@ -420,7 +417,7 @@ class DocumentProcessorService:
                 **insights,
             }
 
-        if not self.ai_enabled and self.llm_service.is_initialized:
+        if not self.ai_enabled:
             await self.llm_service.check_recovery()
 
         if not self.ai_enabled:
