@@ -7,10 +7,12 @@ assembly, and the honesty signals attached to every response.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from backend.common.helpers import extract_text_from_file
 from backend.services.embedding_service import (
     EmbeddingModelUnavailable,
     EmbeddingService,
@@ -175,6 +177,32 @@ class TestHybridRanking:
         ranked = _rank_hybrid("zzz nonexistent term", candidates)
 
         assert [r.chunk_id for r in ranked] == ["a", "b"]
+
+    def test_words_that_only_ask_are_not_keywords(self):
+        """Otherwise the passage with the most small words comes first."""
+        candidates = [
+            self._result("policy", "What it is: the leave on the day is due.", 0.12),
+            self._result("invoice", "Invoice INV-2025-1001 comes to 4200 USD.", 0.27),
+        ]
+
+        ranked = _rank_hybrid("What is the total on INV-2025-1001?", candidates)
+        assert ranked[0].chunk_id == "invoice"
+
+        by_score = sorted(candidates, key=lambda result: -result.score)
+        assert _rank_hybrid("What is it about?", by_score) == by_score
+
+    async def test_an_invoice_is_found_by_its_number_without_a_model(self, open_library):
+        """Over the sample documents, where policies share more small words."""
+        samples = Path(__file__).parents[2] / "docs" / "samples"
+        async with open_library(model=None) as library:
+            for path in sorted(samples.glob("*.pdf")):
+                text, _ = await extract_text_from_file(str(path))
+                await library.add(path.stem, text)
+            for number in ("INV-2025-1001", "INV-2025-1007"):
+                found = await library.retrieval.retrieve(
+                    f"What is the total due on {number}?", owner_id="owner"
+                )
+                assert found.results[0].document_id == number
 
     def test_identifiers_survive_tokenisation(self):
         """Splitting on '-' would make INV-2025-1001 match any invoice."""

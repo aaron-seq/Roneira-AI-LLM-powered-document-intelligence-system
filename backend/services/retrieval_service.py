@@ -507,9 +507,7 @@ _BM25_K1 = 1.5
 _BM25_B = 0.75
 
 #: Weight given to keyword match. At 0.5 an exact-identifier hit reliably
-#: overtakes a slightly more similar chunk that lacks the term, while a chunk
-#: matching only common words cannot displace a strong semantic match — those
-#: terms get an IDF of zero within the pool.
+#: overtakes a slightly more similar chunk that lacks the term.
 _LEXICAL_WEIGHT = 0.5
 
 _TOKEN = re.compile(r"[a-z0-9]+(?:[-_./][a-z0-9]+)*")
@@ -534,27 +532,20 @@ def _keywords(query: str) -> set[str]:
     return {t for t in _tokenise(query) if len(t) > 1 and t not in _FILLER}
 
 
-def _bm25_scores(query: str, documents: List[List[str]]) -> List[float]:
-    """BM25 of ``query`` against each token list, scored within this pool."""
-    if not documents:
-        return []
-
-    query_terms = set(_tokenise(query))
-    if not query_terms:
-        return [0.0] * len(documents)
-
+def _bm25_scores(keywords: set[str], documents: List[List[str]]) -> List[float]:
+    """BM25 of ``keywords`` against each token list, scored within this pool."""
     lengths = [len(tokens) for tokens in documents]
     average_length = sum(lengths) / len(lengths) or 1.0
     total = len(documents)
 
     scores = [0.0] * len(documents)
-    for term in query_terms:
+    for term in keywords:
         containing = sum(1 for tokens in documents if term in tokens)
         if containing == 0:
             continue
-        # Robertson/Sparck Jones IDF, floored at zero so a term present in
-        # every candidate contributes nothing rather than going negative.
-        idf = max(0.0, math.log(1 + (total - containing + 0.5) / (containing + 0.5)))
+        # The 1 keeps a term that most candidates contain from counting against
+        # them.
+        idf = math.log(1 + (total - containing + 0.5) / (containing + 0.5))
         for index, tokens in enumerate(documents):
             frequency = tokens.count(term)
             if not frequency:
@@ -576,11 +567,10 @@ def _rank_hybrid(query: str, candidates: List[SearchResult]) -> List[SearchResul
     if len(candidates) < 2:
         return candidates
 
-    lexical = _bm25_scores(query, [_tokenise(c.content) for c in candidates])
-    best = max(lexical, default=0.0)
-    if best <= 0.0:
-        # No query term discriminates between these candidates; keyword
-        # ranking has no opinion, so leave the semantic order alone.
+    lexical = _bm25_scores(_keywords(query), [_tokenise(c.content) for c in candidates])
+    best = max(lexical)
+    if best == 0.0:
+        # No candidate has a keyword of the question, so leave the order alone.
         return candidates
 
     combined = [
