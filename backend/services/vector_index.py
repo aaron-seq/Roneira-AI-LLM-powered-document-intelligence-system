@@ -46,11 +46,14 @@ _SIGNS = (
 _MARKS = r"\u0300-\u036f\u0591-\u05c7\u0610-\u061a\u064b-\u0670\u0900-\u0963\u0966-\u0dff"
 _LETTERS = rf"[^\W_{_SIGNS}]+(?:[{_MARKS}]+[^\W_{_SIGNS}]*)*"
 _WORD = re.compile(rf"{_LETTERS}(?:(?<=[a-zA-Z0-9])[-_./](?=[a-zA-Z0-9]){_LETTERS})*")
-#: Thai, Lao, Burmese, Khmer, Chinese, Japanese and Korean. A name or number in such a
-#: text often has no space around it.
-_WITHOUT_SPACES = re.compile(
-    r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff"
-    r"\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff66-\uff9f]+"
+#: Greek, Cyrillic, Arabic, Chinese and so on: every script but the Latin one.
+_OTHER_SCRIPTS = (
+    r"\u00b5\u0370-\u1dff\u1f00-\u1fff\u2c80-\ud7ff\uf900-\ufaff\ufb1d-\ufdff"
+    r"\ufe70-\ufefc\uff66-\uffdc"
+)
+#: Where a number or a Latin name touches one of them, a new word begins, as in "4月".
+_SCRIPT_CHANGE = re.compile(
+    rf"[a-zA-Z0-9](?=[{_OTHER_SCRIPTS}])|[{_OTHER_SCRIPTS}](?=[a-zA-Z0-9])"
 )
 
 
@@ -61,7 +64,7 @@ def tokenise(text: str) -> List[str]:
     character or as two, or with one character for "fi".
     """
     if not text.isascii():
-        text = _WITHOUT_SPACES.sub(r" \g<0> ", unicodedata.normalize("NFC", text))
+        text = _SCRIPT_CHANGE.sub(r"\g<0> ", unicodedata.normalize("NFC", text))
     words = "\n".join(_WORD.findall(text))
     # Only now, because it turns signs into letters.
     return unicodedata.normalize("NFKC", words).casefold().split()

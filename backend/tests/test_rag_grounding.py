@@ -244,12 +244,17 @@ class TestHybridRanking:
             ("Welche Größe hat es?", "Die GRÖSSE: 120 m²."),
             # The same letters, as some PDF files and macOS write them.
             ("Größe", "Die Gro\u0308ße: 120 m²."),
+            ("Übersicht", "E-Mail-U\u0308bersicht"),
             ("Когда срок аренды?", "Срок аренды истекает 31 марта."),
             ("किराया कितना है?", "मासिक किराया: 500"),
-            # Next to letters of a script without spaces between words.
+            # Next to letters of another script.
+            ("Что истекает 31.12.2027?", "Аренда действует до 31.12.2027г."),  # noqa: RUF001
+            ("7500", "Штраф составляет 7500руб."),  # noqa: RUF001
+            ("2031", "عام 2031م"),
+            ("Cisco", "הסכם לCisco"),
+            ("500 µg", "Dose: 500µg"),
             ("INV-2025-1001", "請求書INV-2025-1001を4月に送付しました"),
             ("Samsung", "공급업체는 Samsung과 계약합니다"),
-            ("Samsung", "Samsung\u1100\u116a 계약합니다"),
             ("Samsung", "สัญญาSamsungเช่า"),
             # A sign that is not part of the word.
             ("Acme", "Acme™ keeps the deposit."),
