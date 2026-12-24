@@ -110,17 +110,29 @@ test('a delete that fails says why and keeps the document', async () => {
 });
 
 test('an answer about one document comes from that one and says so', async () => {
+    const source = { chunk_id: 'c1', page_number: 4, score: 0.62, content_preview: 'Ends in March.' };
+    const replies = [true, false].map((embeddings_are_real) => ({
+        message: 'On 4 March.',
+        grounded: true,
+        embeddings_are_real,
+        sources: [source],
+    }));
     const server = serve({
         'GET /documents/*': { document_id: 'd1', filename: 'lease.pdf', status: 'completed' },
         'GET /memory/*': { messages: [] },
-        'POST /chat': { message: 'On 4 March.', grounded: true, sources: [] },
+        'POST /chat': () => replies.shift(),
     });
     openApp('/documents/d1');
-    await user.type(
-        await screen.findByLabelText('Ask a question about the document'),
-        'When does it end?{Enter}',
-    );
+    const box = await screen.findByLabelText('Ask a question about the document');
+    await user.type(box, 'When does it end?{Enter}');
 
     await screen.findByText('Written from this document. Check the cited pages.');
     expect(server.to('POST', '/chat')[0].body).toMatchObject({ document_id: 'd1' });
+    screen.getByText('62% similar in meaning');
+    screen.getByText(/^Matching words count too/);
+
+    await user.type(box, 'And without a search model?{Enter}');
+    await screen.findByText('Keyword-only search');
+    expect(screen.getAllByText('Sources (1)')).toHaveLength(2);
+    expect(screen.getAllByText(/similar in meaning/)).toHaveLength(1);
 });

@@ -40,7 +40,7 @@ import UploadFile from '@mui/icons-material/UploadFile';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
-import { deleteDocument } from '../../api/documents';
+import { deleteDocument, UNNAMED_DOCUMENT } from '../../api/documents';
 import { palette } from '../../styles/palette';
 import type { DocumentStatus } from '../../utils/documentStatus';
 import { extractErrorMessage } from '../../utils/errors';
@@ -322,7 +322,7 @@ const Dashboard = () => {
         setIsDeleting(true);
         try {
             const { alreadyGone } = await deleteDocument(deleteTarget.document_id);
-            const name = deleteTarget.filename || deleteTarget.document_id;
+            const name = deleteTarget.filename || UNNAMED_DOCUMENT;
             toast.success(alreadyGone ? `${name} was already deleted` : `Deleted ${name}`);
             setDeleteTarget(null);
             await fetchData();
@@ -698,7 +698,7 @@ const Dashboard = () => {
                                         <List disablePadding>
                                             {documents.map((doc, idx) => {
                                                 const meta = getStatusMeta(doc.status);
-                                                const docLabel = doc.filename || doc.document_id;
+                                                const docLabel = doc.filename || UNNAMED_DOCUMENT;
                                                 return (
                                                     <ListItem
                                                         key={doc.document_id}
@@ -842,7 +842,7 @@ const Dashboard = () => {
                 <DialogContent>
                     <DialogContentText id="delete-document-dialog-description">
                         Delete{' '}
-                        <strong>{deleteTarget?.filename || deleteTarget?.document_id}</strong>?
+                        <strong>{deleteTarget?.filename || UNNAMED_DOCUMENT}</strong>?
                         This removes the stored file, extracted text, and search index entries permanently.
                     </DialogContentText>
                 </DialogContent>

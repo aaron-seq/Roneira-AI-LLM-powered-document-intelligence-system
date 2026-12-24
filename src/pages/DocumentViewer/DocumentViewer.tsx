@@ -32,11 +32,16 @@ import WarningAmber from '@mui/icons-material/WarningAmber';
 import toast from 'react-hot-toast';
 import AnswerBasisChip from '../../components/UI/AnswerBasisChip';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
-import { deleteDocument } from '../../api/documents';
+import { deleteDocument, UNNAMED_DOCUMENT } from '../../api/documents';
 import { palette } from '../../styles/palette';
 import { DocumentStatus, isInProgress } from '../../utils/documentStatus';
 import { extractErrorMessage, isNotFound, isUnauthorized } from '../../utils/errors';
-import { answerFields, CUT_OFF_NOTE } from '../AIChat/chatHelpers';
+import {
+    answerFields,
+    CUT_OFF_NOTE,
+    similarityLabel,
+    SOURCE_ORDER_NOTE,
+} from '../AIChat/chatHelpers';
 import { POLL_INTERVAL_MS, pollDelayAfterError, startPolling } from '../DocumentUpload/uploadHelpers';
 import {
     buildDocumentChatPayload,
@@ -262,7 +267,7 @@ const DocumentViewer = () => {
             const response = await apiClient.get(`/documents/${documentId}/source`, {
                 responseType: 'blob',
             });
-            saveBlob(response.data, documentData?.filename || String(documentId));
+            saveBlob(response.data, documentData?.filename || UNNAMED_DOCUMENT);
         } catch (error) {
             toast.error(
                 extractErrorMessage(
@@ -278,7 +283,7 @@ const DocumentViewer = () => {
             const response = await apiClient.get(`/documents/${documentId}/export`, {
                 responseType: 'blob',
             });
-            saveBlob(response.data, `${documentData?.filename || documentId}.md`);
+            saveBlob(response.data, `${documentData?.filename || UNNAMED_DOCUMENT}.md`);
         } catch (error) {
             toast.error(extractErrorMessage(error, 'Could not export this document.'));
         }
@@ -310,7 +315,7 @@ const DocumentViewer = () => {
         setIsDeleting(true);
         try {
             const { alreadyGone } = await deleteDocument(targetId);
-            const name = documentData?.filename || targetId;
+            const name = documentData?.filename || UNNAMED_DOCUMENT;
             toast.success(alreadyGone ? `${name} was already deleted` : `Deleted ${name}`);
             if (activeDocumentIdRef.current === targetId) navigate('/dashboard');
         } catch (error) {
@@ -603,8 +608,7 @@ const DocumentViewer = () => {
                         )}
                     </Box>
                     <Typography variant="caption" color="text.secondary" sx={{ mb: 1.5 }}>
-                        Session <Box component="code">doc-{documentId}</Box> lasts for the current
-                        server process.
+                        This conversation lasts until the server restarts.
                     </Typography>
 
                     <Box
@@ -710,6 +714,15 @@ const DocumentViewer = () => {
                                             >
                                                 Sources ({entry.sources.length})
                                             </Typography>
+                                            {entry.embeddingsAreReal && (
+                                                <Typography
+                                                    variant="caption"
+                                                    color="text.secondary"
+                                                    sx={{ display: 'block' }}
+                                                >
+                                                    {SOURCE_ORDER_NOTE}
+                                                </Typography>
+                                            )}
                                             {entry.sources.map((src) => (
                                                 <Box key={src.chunk_id} sx={{ mt: 0.5 }}>
                                                     <Stack
@@ -730,7 +743,10 @@ const DocumentViewer = () => {
                                                             variant="caption"
                                                             color="text.secondary"
                                                         >
-                                                            {Math.round(src.score * 100)}% match
+                                                            {similarityLabel(
+                                                                src.score,
+                                                                entry.embeddingsAreReal,
+                                                            )}
                                                         </Typography>
                                                     </Stack>
                                                     <Typography
@@ -807,7 +823,7 @@ const DocumentViewer = () => {
                             </MenuItem>
                             {otherDocuments.map((doc) => (
                                 <MenuItem key={doc.document_id} value={doc.document_id}>
-                                    {doc.filename || doc.document_id}
+                                    {doc.filename || UNNAMED_DOCUMENT}
                                 </MenuItem>
                             ))}
                         </Select>
@@ -908,7 +924,7 @@ const DocumentViewer = () => {
                 <DialogTitle id="delete-document-dialog-title">Delete document</DialogTitle>
                 <DialogContent>
                     <DialogContentText id="delete-document-dialog-description">
-                        Delete <strong>{documentData.filename || documentId}</strong>? This removes
+                        Delete <strong>{documentData.filename || UNNAMED_DOCUMENT}</strong>? This removes
                         the stored file, extracted text, and search index entries permanently.
                     </DialogContentText>
                 </DialogContent>

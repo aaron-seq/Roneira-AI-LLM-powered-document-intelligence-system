@@ -233,6 +233,21 @@ class TestComparing:
         assert len(result["changes"]) == MAX_CHANGES
         assert result["truncated"] is True
 
+    def test_a_refusal_names_the_file_and_not_its_id(self, client, person):
+        ann = person()
+        left, right = ann.upload("One clause."), ann.upload("Another clause.")
+        ann.sql(f"UPDATE documents SET extracted_text = '' WHERE id = '{right}'")
+
+        def detail(other):
+            return client.get(
+                "/api/documents/compare",
+                headers=ann.headers,
+                params={"left": left, "right": other},
+            ).json()["detail"]
+
+        assert detail(right).startswith("document.txt has no extracted text")
+        assert detail("missing-id") == "Document not found."
+
 
 class TestPersonalData:
     def test_a_guess_is_not_counted_as_certain(self, person):

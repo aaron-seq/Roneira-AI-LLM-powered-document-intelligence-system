@@ -31,7 +31,12 @@ function chatServer(answers: Parameters<typeof serve>[0] = {}) {
             const answer = `Answer ${history.length / 2 + 1} to: ${message}`;
             history.push({ role: 'user', content: message });
             history.push({ role: 'assistant', content: answer });
-            return { message: answer, grounded: true, sources: [SOURCE] };
+            return {
+                message: answer,
+                grounded: true,
+                embeddings_are_real: true,
+                sources: [SOURCE],
+            };
         },
         'GET /memory/*': () => ({ messages: history }),
         'DELETE /memory/*': {},
@@ -195,6 +200,61 @@ test('only documents that can be searched are counted', async () => {
     });
     openApp('/chat');
     await screen.findByText(/^2 documents available/);
+});
+
+test('the number of documents is not shown before it is known', async () => {
+    const count = later<object>();
+    serve({ 'GET /documents': () => count.answer });
+    openApp('/chat');
+    await questionBox();
+    expect(screen.queryByText(/documents? available/)).toBeNull();
+
+    count.send({ documents: [], total: 1 });
+    await screen.findByText(/^1 document available/);
+});
+
+test('a number of documents that cannot be loaded is not shown as none', async () => {
+    serve({ 'GET /documents': fail(503, 'Database unavailable') });
+    openApp('/chat');
+    await screen.findByText(/^Could not count your documents/);
+    expect(screen.queryByText(/documents? available/)).toBeNull();
+});
+
+test('a percentage says what it measures, and why the order differs', async () => {
+    chatServer({
+        'POST /chat': {
+            message: 'On 4 March.',
+            grounded: true,
+            embeddings_are_real: true,
+            sources: [
+                { ...SOURCE, chunk_id: 'c1', score: 0.62 },
+                { ...SOURCE, chunk_id: 'c2', score: 0.71 },
+            ],
+        },
+    });
+    openApp('/chat');
+    await ask('When does it end?');
+
+    await screen.findByText('62% similar in meaning');
+    screen.getByText('71% similar in meaning');
+    screen.getByText(/^Matching words count too/);
+});
+
+test('a search by words alone claims no similarity of meaning', async () => {
+    chatServer({
+        'POST /chat': {
+            message: 'On 4 March.',
+            grounded: true,
+            embeddings_are_real: false,
+            sources: [SOURCE],
+        },
+    });
+    openApp('/chat');
+    await ask('When does it end?');
+
+    await screen.findByText('Sources (1)');
+    screen.getByText('Keyword-only search');
+    expect(screen.getByRole('log').textContent).not.toMatch(/%|similar|percentages/);
 });
 
 test('your own words are easy to read in their bubble', async () => {

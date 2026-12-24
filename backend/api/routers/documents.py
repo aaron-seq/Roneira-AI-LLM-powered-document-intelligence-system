@@ -223,7 +223,7 @@ async def compare(
         if document is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Document not found: {document_id}",
+                detail="Document not found.",
             )
         if not (document.extracted_text or "").strip():
             status_value = (
@@ -234,7 +234,7 @@ async def compare(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    f"Document {document_id} has no extracted text to compare. "
+                    f"{document.filename} has no extracted text to compare. "
                     f"Its status is '{status_value}'."
                 ),
             )
