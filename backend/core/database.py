@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, Optional
 from weakref import WeakKeyDictionary
 
+from sqlalchemy import event, text
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -38,10 +38,15 @@ _SCHEMA_CREATE_ATTEMPTS = 5
 #: Base back-off between attempts, multiplied by the attempt number.
 _SCHEMA_RETRY_DELAY = 0.1
 
+#: How long a write waits for its turn in SQLite, which allows one at a time and
+#: does not serve them in order. The driver's 5 seconds were too short for 12 users.
+_SQLITE_LOCK_SECONDS = 30
+
 #: The first revision, which creates the schema as it stood when migrations
 #: were introduced. Databases built by the previous ``create_all`` bootstrap
 #: are stamped here rather than migrated, since their tables already exist.
 _BASELINE_REVISION = "0001_baseline"
+_BASELINE_TABLES = frozenset({"documents", "document_chunks", "chat_feedback"})
 
 #: Repository root, which is where alembic.ini and migrations/ live.
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -109,15 +114,37 @@ class DatabaseManager:
         from backend.core import models  # noqa: F401  (import for side effects)
 
         engine_kwargs: Dict[str, Any] = {
-            "echo": settings.debug and settings.environment == "development",
+            "echo": settings.db_echo,
+            # Statement values include document text. Development logs may show
+            # it; production logs may not.
+            "hide_parameters": settings.is_production,
             "pool_pre_ping": True,
         }
-        if not self._is_sqlite(url):
+        if self._is_sqlite(url):
+            engine_kwargs["connect_args"] = {"timeout": _SQLITE_LOCK_SECONDS}
+        else:
             # QueuePool options are invalid for SQLite's NullPool/StaticPool.
             engine_kwargs.update(pool_size=5, max_overflow=10, pool_recycle=1800)
 
         try:
             self._engine = create_async_engine(url, **engine_kwargs)
+            if self._is_sqlite(url):
+                # SQLite disables foreign key enforcement per connection by
+                # default; ON DELETE CASCADE on document_chunks and
+                # document_vectors depends on it across runtime sessions,
+                # migrations, and health checks.
+                @event.listens_for(self._engine.sync_engine, "connect")
+                def _enable_sqlite_foreign_keys(
+                    dbapi_connection: Any, _connection_record: Any
+                ) -> None:
+                    cursor = dbapi_connection.cursor()
+                    try:
+                        cursor.execute("PRAGMA foreign_keys=ON")
+                        # Overwrite deleted text instead of leaving it in the file.
+                        cursor.execute("PRAGMA secure_delete=ON")
+                    finally:
+                        cursor.close()
+
             self._session_factory = async_sessionmaker(
                 bind=self._engine,
                 class_=AsyncSession,
@@ -128,41 +155,49 @@ class DatabaseManager:
             await self._create_schema(url)
 
             self._is_initialized = True
-            logger.info("Database initialized (%s)", self._safe_url(url))
+            # Never the whole address: it can hold a password in several places.
+            address = self._engine.url
+            logger.info(
+                "Database initialized (%s, %s)", address.drivername, address.database
+            )
 
         except Exception:
             logger.exception("Database initialization failed")
+            if self._engine is not None:
+                await self._engine.dispose()
+                self._engine = None
+            self._session_factory = None
+            self._is_initialized = False
             raise
 
     async def _create_schema(self, url: str) -> None:
         """Bring the schema up to date, tolerating a concurrent migrator.
 
         Gunicorn starts every worker at once and each one runs this, so
-        whatever happens here has to survive losing a race. The previous
-        implementation used ``create_all``, whose ``checkfirst=True`` probes
-        for the table and *then* issues CREATE TABLE — two workers could both
-        see it missing, both try, and the loser's process died during startup
-        with "table documents already exists". That race is timing-dependent,
-        so the same image passed CI on one run and exited on the next.
-
-        Alembic has the same shape of problem (two workers both finding the
-        database below head) and the same resolution: losing is harmless as
-        long as the schema actually arrived, which the recheck establishes. An
-        error for any other reason still raises.
+        whatever happens here has to survive losing a race: two workers can
+        both find the database below head. Losing is harmless as long as the
+        schema actually arrived, which the recheck establishes. An error for
+        any other reason still raises.
         """
         settings = get_settings()
         if not settings.db_auto_migrate:
             # The deployment runs `alembic upgrade head` as its own step.
-            # Verify rather than assume: coming up against a schema that is
-            # missing tables fails later, in a request, with a worse message.
+            # Verify rather than assume: coming up against an outdated schema
+            # fails later, in a request, with a worse message.
             missing = await self._missing_tables()
+            # An empty database needs other advice than one that has the first
+            # tables already.
+            if _BASELINE_TABLES.isdisjoint(missing) and not await self._is_at_head():
+                raise RuntimeError(
+                    f"DB_AUTO_MIGRATE is off and {await self._why_not_at_head()}"
+                )
             if missing:
                 raise RuntimeError(
                     "DB_AUTO_MIGRATE is off and the database is missing tables: "
                     f"{', '.join(sorted(missing))}. Run `alembic upgrade head` "
                     "before starting the application."
                 )
-            logger.info("DB_AUTO_MIGRATE is off; assuming migrations were applied")
+            logger.info("DB_AUTO_MIGRATE is off; the database is up to date")
             return
 
         last_error: Optional[Exception] = None
@@ -200,22 +235,51 @@ class DatabaseManager:
         basis for deciding that a failure was another worker winning the race
         rather than a migration that genuinely did not apply.
         """
-
-        def _check(sync_conn) -> bool:
-            from alembic.migration import MigrationContext
-            from alembic.script import ScriptDirectory
-
-            current = MigrationContext.configure(sync_conn).get_current_revision()
-            head = ScriptDirectory.from_config(_alembic_config()).get_current_head()
-            return current is not None and current == head
-
         try:
-            async with self._require_engine().connect() as conn:
-                return await conn.run_sync(_check)
+            current, head = await self._revisions()
         except Exception as exc:
             # Cannot read the version table, so cannot claim success.
             logger.debug("Could not read the current Alembic revision: %s", exc)
             return False
+        return current is not None and current == head
+
+    async def _revisions(self) -> tuple[Optional[str], Optional[str]]:
+        """The database's recorded revision, and the latest one in this code."""
+
+        def _read(sync_conn) -> tuple[Optional[str], Optional[str]]:
+            from alembic.migration import MigrationContext
+            from alembic.script import ScriptDirectory
+
+            return (
+                MigrationContext.configure(sync_conn).get_current_revision(),
+                ScriptDirectory.from_config(_alembic_config()).get_current_head(),
+            )
+
+        async with self._require_engine().connect() as conn:
+            return await conn.run_sync(_read)
+
+    async def _why_not_at_head(self) -> str:
+        """What is wrong with the recorded revision, and what to do about it."""
+        from alembic.script import ScriptDirectory
+
+        current, head = await self._revisions()
+        if current is None:
+            return (
+                "the database has no recorded migration. If it was created before "
+                f"migrations existed, run `alembic stamp {_BASELINE_REVISION}` "
+                "once, then `alembic upgrade head`, before starting the application."
+            )
+        scripts = ScriptDirectory.from_config(_alembic_config()).walk_revisions()
+        if current not in {script.revision for script in scripts}:
+            return (
+                f"the database is at migration {current}, which this version of the "
+                f"application does not have; its latest is {head}. Start the version "
+                "that added it, or use that version to run `alembic downgrade`."
+            )
+        return (
+            f"the database is at migration {current}, but this version needs {head}. "
+            "Run `alembic upgrade head` before starting the application."
+        )
 
     async def _run_migrations(self, url: str) -> None:
         """Apply pending Alembic revisions through our own engine.
@@ -295,7 +359,7 @@ class DatabaseManager:
         context = MigrationContext.configure(sync_conn)
         if context.get_current_revision() is None:
             existing = set(sa_inspect(sync_conn).get_table_names())
-            expected = set(Base.metadata.tables)
+            expected = set(_BASELINE_TABLES)
             present = expected & existing
 
             if present == expected:
@@ -378,6 +442,24 @@ class DatabaseManager:
             logger.warning("Database health check failed: %s", exc)
             return False
 
+    async def vacuum(self) -> None:
+        """Rewrite a SQLite file once, so nothing deleted is left in unused parts.
+
+        Older versions left it there. This one overwrites it, so once is enough,
+        and ``user_version`` in the file says that it was done. Does nothing on
+        PostgreSQL, where the same step, VACUUM FULL, belongs to whoever runs the
+        server.
+        """
+        engine = self._require_engine()
+        if engine.dialect.name != "sqlite":
+            return
+        async with engine.connect() as conn:
+            autocommit = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            if (await autocommit.execute(text("PRAGMA user_version"))).scalar_one():
+                return
+            await autocommit.execute(text("VACUUM"))
+            await autocommit.execute(text("PRAGMA user_version = 1"))
+
     @property
     def is_initialized(self) -> bool:
         return self._is_initialized
@@ -386,11 +468,3 @@ class DatabaseManager:
     @staticmethod
     def _is_sqlite(url: str) -> bool:
         return url.startswith("sqlite")
-
-    @staticmethod
-    def _safe_url(url: str) -> str:
-        """Strip credentials so connection strings never reach the logs."""
-        if "@" not in url:
-            return url
-        scheme, _, rest = url.partition("://")
-        return f"{scheme}://***@{rest.rpartition('@')[2]}"

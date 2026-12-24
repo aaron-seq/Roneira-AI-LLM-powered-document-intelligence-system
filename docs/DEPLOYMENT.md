@@ -1,276 +1,238 @@
 # Deployment
 
-Getting this into production without the surprises.
-
----
+How to run Roneira for real use: one server process, its own disk, and a proxy with TLS in front.
 
 ## Pre-flight checklist
 
-Work through this before exposing the service. Items marked **required** will
-prevent startup if missed — that is deliberate.
+Set `ENVIRONMENT=production` first. Without it the server runs in development mode and checks nothing. With it, a
+**required** item that is missing stops startup. The error names every problem at once and never shows a value.
 
-- [ ] **Required.** `SECRET_KEY` set to ≥32 random characters
-      (`python -c "import secrets; print(secrets.token_urlsafe(48))"`)
-- [ ] **Required.** `ENVIRONMENT=production` and `DEBUG=false`
-- [ ] **Required.** `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` set to real domains
-      (not `*`)
-- [ ] **Required.** `REQUIRE_AUTHENTICATION=true`
-- [ ] Replace the built-in demo accounts — see [SECURITY.md](SECURITY.md)
-- [ ] `DATABASE_URL` pointing at PostgreSQL if you run more than one worker
-- [ ] `REQUIRE_REAL_EMBEDDINGS=true` so a missing model fails loudly rather
-      than silently degrading every search to keyword matching
-- [ ] TLS terminated in front of the service
-- [ ] `UPLOAD_DIRECTORY` and `VECTOR_STORE_PATH` on persistent, backed-up
-      storage
-- [ ] Prometheus scraping `/api/metrics`
-- [ ] A scheduled call to source-retention purging (see below)
+- [ ] `ENVIRONMENT=production`
+- [ ] **Required.** `DEBUG=false`
+- [ ] **Required.** `SECRET_KEY`, at least 32 random characters:
+      `python -c "import secrets; print(secrets.token_urlsafe(48))"`
+- [ ] **Required.** `ALLOWED_ORIGINS`, the web app's address, and `ALLOWED_HOSTS`, the API's host names. Neither can be `*`
+- [ ] **Required.** `DEMO_USER_PASSWORD` and `ADMIN_USER_PASSWORD`, at least 12 characters each. Both accounts exist
+      in production too; see [Security](SECURITY.md#before-you-use-real-documents)
+- [ ] **Required.** `REQUIRE_AUTHENTICATION` left at `true`
+- [ ] TLS in front, and `FORWARDED_ALLOW_IPS` set to [the proxy's address](#behind-a-proxy)
+- [ ] `REQUIRE_REAL_EMBEDDINGS=true`, so that a missing search model stops startup instead of leaving keyword search only
+- [ ] The database and `UPLOAD_DIRECTORY` on storage that lasts and is [backed up](#backups)
+- [ ] Traffic sent only while [`/api/health/ready`](#health-checks) answers 200
+- [ ] The [retention command](#retention) on a schedule, and Prometheus reading `/api/metrics`
 
-With `ENVIRONMENT=production`, the settings validator refuses to start on a
-placeholder key, a short key, disabled auth, wildcard CORS/hosts, or debug
-mode. Read the startup error — it names every problem at once.
-
----
-
-## Health endpoints
-
-Wire these to the right things; they are not interchangeable.
-
-| Endpoint | Use for | Behaviour |
-|---|---|---|
-| `/api/health/live` | Liveness probe | 200 as soon as the process is up, ~1.5s from start. **Touches neither the database nor the embedding model** — a transient DB outage must not trigger a restart loop, and a model download must not look like a dead container. |
-| `/api/health/ready` | Readiness probe, and anything that routes traffic | 503 when the database is unreachable **or the embedding model is still loading**, so traffic stops arriving. |
-| `/api/health` | Dashboards and alerting | Per-component detail; `starting`, `degraded` or `unhealthy`. |
-
-**Route traffic on readiness, not liveness.** The embedding model loads in a
-background task so the server can start answering immediately, and a search
-arriving before it finishes waits for it — a slow request, not a failed one,
-but not something to send traffic into while another replica is ready. The
-platform configs in `deployment/` use `/api/health/ready` for this reason;
-Docker's own `HEALTHCHECK` uses liveness, because there its job is to decide
-whether to restart the container.
-
-Readiness resolves either way. A model that cannot be downloaded at all leaves
-the service keyword-only and **ready** rather than failing readiness forever,
-so a deployment with no model access still passes its health check.
-
-`/api/health` reporting `degraded` is a real signal, not noise. It means the
-service is answering requests while something is wrong — usually a missing
-embedding model (search is keyword-only) or an unreachable LLM (no summaries).
-Both are invisible to a plain up/down check. `starting` is distinct and not a
-cause for alarm: nothing is missing, the model is still arriving.
-
----
-
-## Scaling
-
-**The default configuration is single-node.** Two constraints:
-
-1. **SQLite** — one writer. Move to PostgreSQL before adding workers.
-2. **ChromaDB persists to a local directory.** Multiple processes writing the
-   same directory will corrupt it.
-
-For a single instance:
-
-```bash
-WORKERS=1 gunicorn backend.main:app --config gunicorn.conf.py
-```
-
-To scale horizontally you need, in order:
-
-1. PostgreSQL (`DATABASE_URL=postgresql+asyncpg://…`).
-2. A shared vector store — ChromaDB in server mode, or Qdrant/Weaviate/pgvector.
-   This requires a change to `VectorStoreService`.
-3. Redis-backed conversation memory (currently in-process, so chat history is
-   lost on restart and not shared between workers).
-4. Redis-backed rate limiting (currently per-process, so N replicas give N ×
-   the configured limit).
-5. Shared object storage for uploads (S3 or similar) instead of a local
-   directory.
-
-Steps 3–5 are not implemented. Until they are, run one instance and scale
-vertically — an honest single node beats a cluster with a corrupted index.
-
-### Sizing
-
-Document processing and LLM inference happen **inside the worker**, so a slow
-model holds a worker for the duration. `WORKER_TIMEOUT` defaults to 180s for
-that reason (Gunicorn's own default of 30s would kill workers mid-inference).
-
-Rough starting point: 2 vCPU / 4GB RAM without a local embedding model,
-4 vCPU / 8GB with one. The `all-MiniLM-L6-v2` model is roughly 90MB on disk and
-several hundred MB resident.
-
----
+[.env.example](../.env.example) describes the other settings. The production Compose file passes on only the variables
+it lists, so add any other one under `environment:`. Gunicorn does not read `.env`: outside Compose, set `PORT`,
+`WORKER_TIMEOUT`, `GRACEFUL_TIMEOUT`, `KEEPALIVE`, `FORWARDED_ALLOW_IPS` and its `LOG_LEVEL` in the real environment.
 
 ## Docker
 
-```bash
-docker build --target production -t roneira:latest .
+Put the required settings in `.env`, then:
 
-docker run -d -p 8000:8000 \
-  -e ENVIRONMENT=production \
-  -e DEBUG=false \
-  -e SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" \
-  -e DATABASE_URL="postgresql+asyncpg://user:pass@db:5432/roneira" \
-  -e ALLOWED_ORIGINS="https://app.example.com" \
-  -e ALLOWED_HOSTS="api.example.com" \
-  -e REQUIRE_REAL_EMBEDDINGS=true \
-  -v roneira-uploads:/app/uploads \
-  -v roneira-vectors:/app/chroma_db \
-  roneira:latest
+```bash
+docker compose -f docker-compose.production.yml up -d --build
 ```
 
-The image runs as a non-root user and its healthcheck uses `/api/health/live`.
-**Mount volumes for `/app/uploads` and `/app/chroma_db`** — without them,
-uploaded documents and the entire search index vanish when the container is
-replaced.
+This runs the API only, with SQLite on a volume. Set `DATABASE_URL` for PostgreSQL; the `postgres://` and `postgresql://`
+addresses that hosting providers give out work as they are. The driver cannot do `channel_binding=require` and connects
+without it. To check the server's certificate instead, use `sslmode=verify-full` and set `PGSSLROOTCERT` to the path of
+its root certificate, in the environment of the process and not in `.env`. With Compose, add it under `environment:` and
+mount the file.
 
-Both the `production` and `development` stages build and run the same
-application. They used to run different ones: `production` served `app.main:app`
-and did not copy `backend/` at all.
+For the web app, `Dockerfile.frontend` builds an nginx image that passes `/api` to a host named `api` on port 8000.
 
----
+| Build argument | Effect |
+|---|---|
+| `BAKE_MODELS=true` | Puts the search models (about 180 MB) in the image. Without it, each new container downloads them before it is ready. The build needs `huggingface.co`. If you change `EMBEDDING_MODEL` or `RERANK_MODEL`, pass the same names here |
+| `TORCH_INDEX_URL` | Selects the PyTorch build. The default is CPU only; the usual Linux package adds about 5 GB of NVIDIA libraries. For a GPU, use a CUDA address from [pytorch.org](https://pytorch.org/get-started/locally/) |
 
-## Platform notes
+The image includes Tesseract and runs as a user without root rights.
 
-`deployment/` holds starting configurations for Railway and Render. Both run
-`uvicorn backend.main:app`, health-check `/api/health/ready`, and are pinned to
-one instance because the vector store and uploaded files live on the
-instance's own disk — a second replica would answer from an empty index.
+## Behind a proxy
 
-**There is no Vercel config, deliberately.** One used to be here and could
-never have worked: it pointed at the deleted `app/main.py` and passed Azure
-and Redis variables the application does not read. Beyond that the platform is
-the wrong shape for this workload — document processing runs as a background
-task *after* the response is sent, and a serverless function is frozen once it
-responds, so uploads would be accepted and never processed. There is also no
-persistent disk for the vector store, and the sentence-transformers stack
-alone exceeds the bundle limit. Removing it was the honest fix; a config that
-looks supported but cannot run is worse than none.
+- **Client addresses.** `FORWARDED_ALLOW_IPS` names the proxies whose `X-Forwarded-*` headers are believed, each one in
+  the chain. Until it is set, everyone behind the proxy shares one limit for sign-in. Use the proxy's own address, never
+  `*` or a network that clients connect from.
+- **Upload size.** Raise `client_max_body_size` in `deployment/nginx/frontend.conf` (64 MB) together with `MAX_FILE_SIZE`
+  (50 MB).
+- **Waiting time.** Allow 300 seconds for an answer, as the supplied nginx file and the web app do. An `OLLAMA_TIMEOUT`
+  above that has no use.
+- **Kept connections.** Set `KEEPALIVE` above the proxy's own idle timeout, or it can send a request on a connection that
+  is closing.
 
-Any platform you choose needs: persistent volumes, an environment where the
-process outlives the request, and outbound access to Ollama if you want
-generated answers.
+## Health checks
 
----
+| Endpoint | Use it for | Answer |
+|---|---|---|
+| `/api/health/live` | Deciding whether to restart the container | 200 while the process runs. It checks nothing else, so a database outage cannot cause a restart loop. With `REQUIRE_REAL_EMBEDDINGS=true` it answers only after the models are loaded: build them in with `BAKE_MODELS=true`, or allow time for the download |
+| `/api/health/ready` | Deciding whether to send traffic | 503 while the database is unreachable or the search model is loading. It waits at most 5 seconds for the re-ranking model, which only improves the order |
+| `/api/health` | Finding out what is wrong | Each part with its reason: `healthy`, `starting`, `degraded` or `unhealthy` |
 
-## Observability
+If the search model cannot be loaded, the service becomes ready anyway, reports `degraded` and searches by keyword, unless
+`REQUIRE_REAL_EMBEDDINGS=true`. `degraded` always means that something needs attention, although requests are answered.
+
+The health and metrics paths ignore `ALLOWED_HOSTS`, so a probe can use the container's IP address.
+
+## Ollama
+
+Ollama writes the answers and summaries. Without it, search, comparison, export and extractive summaries still work.
+
+Install it from [ollama.com](https://ollama.com/download), then get the default model. If it is missing, the app downloads it
+in the background and `/api/health` says so:
+
+```bash
+ollama pull llama3.2:3b
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Where it runs. Inside a container, `localhost` is the container; both Compose files use `host.docker.internal` instead |
+| `OLLAMA_MODEL` | `llama3.2:3b` | The exact name that `ollama list` shows |
+| `OLLAMA_TIMEOUT` | 120 | Seconds to wait for a reply |
+| `OLLAMA_NUM_CTX` | 8192 | Tokens that a question, its passages, earlier messages and the answer may take together. A model with a smaller limit uses its own. `llama3.2:3b` takes 2.7 GB of memory with 2,048, 2.9 GB with 4,096 and 3.5 GB with 8,192 |
+
+On Linux, Ollama listens only on its own machine's loopback address, which containers cannot reach. Start it with
+`OLLAMA_HOST` set to the Docker bridge address. It has no sign-in, so do not open it to a network.
+
+The app notices within half a minute when Ollama starts or stops, and `/api/health` gives the reason when it cannot be used.
+
+## Scaling
+
+**Run one process.** Conversations, upload progress and rate limits are kept in the memory of that process, and
+documents are processed in it. Startup refuses `WORKERS` above 1. It cannot see `gunicorn -w` or `uvicorn --workers`, so
+do not use those. PostgreSQL alone does not change this.
+
+Documents are processed and models run inside that process, so a larger machine helps. `WORKER_TIMEOUT` (180 seconds)
+replaces a process that has stopped responding; it does not limit slow answers, which `OLLAMA_TIMEOUT` does.
+
+## Hosting platforms
+
+`deployment/render.yaml` and `deployment/railway.toml` are untested starting points. Without a disk, each deploy loses
+the uploaded files, and a SQLite database with them.
+
+Serverless platforms do not fit: processing continues after the upload request ends, files need a disk that lasts, and
+the search libraries are too large for most function limits.
+
+## Monitoring
 
 ```bash
 docker compose --profile observability up
 ```
 
-Brings up Prometheus (`:9090`) scraping `/api/metrics`, and Grafana (`:3001`)
-with the datasource and dashboard provisioned.
+This adds Prometheus (port 9090) and Grafana (port 3001, user `admin`, password from `GRAFANA_PASSWORD`) with a dashboard
+to the development stack. The alert rules are in `deployment/prometheus/rules/alerts.yml`. Nothing sends them to you: add
+an Alertmanager for that.
 
-The metrics worth alerting on — all defined in
-`deployment/prometheus/rules/alerts.yml`:
-
-| Signal | Why it matters |
+| Alert | Fires when |
 |---|---|
-| `roneira_embedding_backend_real == 0` | Running keyword-only. Every search is worse and nobody is told. |
-| `roneira_retrieval_queries_total{outcome="empty"}` ratio | Users are asking questions the index cannot answer. |
-| `roneira_documents_processed_total{status="error"}` | Documents are failing to process. |
-| `roneira_http_requests_total{status=~"5.."}` ratio | Ordinary error-rate alerting. |
-| `roneira_http_request_latency_seconds` p95 | Latency regression. |
+| `RoneiraApiDown` | Metrics cannot be read for 2 minutes |
+| `RoneiraHighErrorRate` | More than 5% of requests end in a server error |
+| `RoneiraSlowRequests` | The slowest 5% of requests to an endpoint take over 10 seconds |
+| `RoneiraEmbeddingsDegraded` | Search has been keyword-only for 10 minutes |
+| `RoneiraRetrievalReturningNothing` | More than half of all searches find nothing |
+| `RoneiraDocumentProcessingFailures` | More than two documents of a type fail within an hour, and they are most of that type |
 
-The first two are the ones a generic monitoring setup would miss entirely: the
-service stays "up" and returns 200s while giving bad answers.
+Watch the two search alerts in particular: the service then still answers with status 200, but with worse results.
 
-Logs are JSON in production (text locally) and carry `correlation_id`, which
-matches the `X-Correlation-ID` response header. When a user reports an error,
-ask for that ID.
+### Logs
 
-The application logs to stdout. Use the Compose service name to inspect it:
+The app logs to standard output, as JSON in production. Every line about a request has its `correlation_id`, which the
+user finds in the `X-Correlation-ID` response header.
 
 ```bash
-docker compose logs --tail 100 --timestamps api
-docker compose logs --follow api
+docker compose -f docker-compose.production.yml logs --tail 100 api
 ```
 
-For production, use `docker compose -f docker-compose.production.yml logs api`.
-The Compose files do not configure log rotation. Set a bounded Docker logging
-policy before long-running use; for example, the
-[json-file driver's `max-size` and `max-file` options](https://docs.docker.com/engine/logging/drivers/json-file/).
-A host file mount is not required for stdout
-collection. Configure any external log collector for the data it will receive.
-
----
+The Compose files set no log rotation. Set Docker's [`max-size` and `max-file`](https://docs.docker.com/engine/logging/drivers/json-file/)
+before long use.
 
 ## Backups
 
-Three things must be backed up together, or a restore will be inconsistent:
-
-1. **The database** — document records, chunk citation metadata, feedback.
-2. **`UPLOAD_DIRECTORY`** — the original files.
-3. **`VECTOR_STORE_PATH`** — the search index.
-
-The vector store is the least critical: it is derived data and can be rebuilt
-from the extracted text held in the database. There is no rebuild command yet;
-re-indexing means calling `POST /api/documents/{id}/index` per document.
+Back up the database and `UPLOAD_DIRECTORY` together. The database holds the text, passages, search vectors and feedback;
+the directory holds the original files. Conversations are not saved anywhere.
 
 ### Retention
 
-`SOURCE_RETENTION_DAYS` bounds how long original files are kept, but **nothing
-calls the purge automatically**. Schedule it:
+Original files older than `SOURCE_RETENTION_DAYS` (30) are removed only when this runs. Schedule it, from the
+directory of the service and with the same environment:
 
 ```bash
 python -c "
 import asyncio
-from backend.api.dependencies import initialize_services, cleanup_services
+from backend.core.database import DatabaseManager
+from backend.repositories.document_repository import DocumentRepository
+from backend.services.document_processor import DocumentProcessorService
+from backend.services.retrieval_service import RetrievalService
 
 async def main():
-    container = await initialize_services()
-    removed = await container.document_processor.purge_expired_sources()
-    print(f'removed {removed} expired source files')
+    database = DatabaseManager()
+    await database.initialize()
+    try:
+        repository = DocumentRepository(database)
+        processor = DocumentProcessorService(repository, RetrievalService(repository))
+        removed = await processor.purge_expired_sources()
+        print(f'removed {removed} expired source files')
+    finally:
+        await database.close()
 
 asyncio.run(main())
 "
 ```
 
----
+It is safe while the service runs, because it uses only the database and the upload directory. A warning names every
+file that it could not find or delete, and the next run tries those again. If it finds none of them, it runs in the wrong
+directory or without the upload volume.
 
 ## Database migrations
 
-The schema is managed by Alembic, in `migrations/`. By default the application
-applies any pending revisions during startup, so a single-container deployment
-needs no extra step.
-
-**For anything with more than one replica, turn that off:**
-
-```bash
-DB_AUTO_MIGRATE=false
-```
-
-and run migrations as their own deploy step, before the new version starts:
+The app applies pending migrations when it starts. To run them as a step of their own instead, set
+`DB_AUTO_MIGRATE=false` and run this before the new version starts:
 
 ```bash
 alembic upgrade head
 ```
 
-A schema change is then a visible, ordered action with a log and an exit code,
-rather than something applied by whichever replica happens to boot first. With
-`DB_AUTO_MIGRATE=false`, startup checks that the tables exist and refuses to
-start if they do not — naming the missing ones — instead of failing later
-inside a request.
-
-### Upgrading from a release before migrations existed
-
-Nothing to do. The schema used to be created with `Base.metadata.create_all()`,
-which leaves a database with all the tables and no `alembic_version` row.
-Startup detects exactly that and stamps it at the baseline revision rather than
-replaying the baseline against tables that already exist. Your data is
-untouched.
-
-### Reviewing a migration before it runs
+Startup then refuses a database that is not at this version's latest migration, and says which one is missing. A process
+still on the old version cannot restart after the migration, so finish the rollout.
 
 ```bash
-alembic upgrade head --sql    # print the SQL instead of executing it
-alembic current               # which revision this database is at
-alembic history --verbose     # what exists
-alembic downgrade -1          # step back one revision
+alembic current               # the migration this database is at
+alembic upgrade head --sql    # show the SQL without running it
+alembic history --verbose     # list the migrations
 ```
 
-`migrations/README.md` covers writing one. CI runs `alembic check`, which fails
-when the models describe a schema the migrations do not produce — that is what
-stops a model change from being merged without its migration.
+> [!WARNING]
+> `alembic downgrade` can delete data. Going below `0001_baseline` deletes every table. Back up first.
+
+**A database from before migrations existed** has the tables but no `alembic_version`. With `DB_AUTO_MIGRATE=true` the app
+recognises it and keeps the data. With `false`, run this once before the first upgrade:
+
+```bash
+alembic stamp 0001_baseline
+```
+
+### Search vectors: upgrading and going back
+
+Search vectors are stored in the database, next to the text they belong to. The upgrade from the older index folder
+(`VECTOR_STORE_PATH`) needs no command:
+
+1. Back up the database, `UPLOAD_DIRECTORY` and the old folder.
+2. Start the new version. It creates the vectors from the stored text in the background. Until that is done, a search can
+   miss documents, and `/api/health` says how many are waiting.
+3. The old folder is removed once its text is found in the database. If the texts differ, or the folder belongs to another
+   database, it is kept and the log says why and what to do.
+
+The same happens after you change `EMBEDDING_MODEL`, or when a model becomes available that was missing before.
+
+Older versions left deleted text in unused parts of a SQLite file. The first start rewrites the file once (`VACUUM`),
+which needs as much free disk space as the file is large.
+
+Give a changed model a new name: the same name with other weights is not noticed.
+
+To go back, restore the backup. Without one, run `alembic downgrade 0001_baseline` and start the older version. Its search
+finds a document only after you index it again: send `{"content": "…"}` to `POST /api/documents/{id}/index`, with the text
+that `GET /api/documents/{id}` returns as `result.original_text`.
+
+**Limits.** Search compares the question with every passage of the user, so nothing is missed. It was tested with up to
+100,000 passages for one user. Each takes about 1.5 KB of memory, or 2.4 KB without a search model, and up to 512 MB stay in
+memory.

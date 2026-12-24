@@ -2,22 +2,8 @@
 #
 #   docker compose -f docker-compose.production.yml up -d
 #
-# The previous version of this file could not have started the application.
-# Every one of these was independently fatal:
-#
-#   - DATABASE_URL used `sqlite://`, a *synchronous* driver. SQLAlchemy's async
-#     engine rejects it at startup with "the asyncio extension requires an
-#     async driver". The scheme must be `sqlite+aiosqlite://`.
-#   - The healthcheck polled `/health`. Every route is mounted under `/api`,
-#     so it 404'd and the container was permanently unhealthy.
-#   - It started a Redis container and passed REDIS_URL. Nothing in `backend/`
-#     imports redis; it was a service to run, patch and pay for that no code
-#     could talk to.
-#   - It passed four AZURE_* variables. There is no Azure code path and
-#     `backend/core/config.py` does not define those fields, so pydantic
-#     ignored them — an operator could set an endpoint and see no effect.
-#   - It mounted no volume for the vector store, so the entire index was lost
-#     on every restart while the documents that built it survived.
+# A variable without a value below is passed on only if you set it, in the shell
+# or in .env. Its default is in backend/core/config.py or gunicorn.conf.py.
 
 services:
   api:
@@ -25,47 +11,82 @@ services:
       context: .
       dockerfile: Dockerfile
       target: production
+      args:
+        # true puts the search models in the image, so a new container needs no
+        # download. The build then needs huggingface.co.
+        BAKE_MODELS: ${BAKE_MODELS:-false}
+        EMBEDDING_MODEL:
+        RERANK_MODEL:
     restart: unless-stopped
     ports:
       - "${APP_PORT:-8000}:8000"
     environment:
       ENVIRONMENT: production
       DEBUG: "false"
-      # Async driver. PostgreSQL is required for more than one worker; SQLite
-      # is single-writer and WORKERS stays at 1 with it.
+      # The scheme must name an async driver.
       DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////app/data/documents.db}
-      # Production refuses to start with the placeholder key, with DEBUG on,
-      # or with "*" for hosts or origins. Set all three before deploying.
+      # Production refuses to start with unsafe values for these five.
+      # docs/DEPLOYMENT.md lists the rules.
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set for production}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:?ALLOWED_HOSTS must be set, wildcards are refused}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?ALLOWED_ORIGINS must be set, wildcards are refused}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:?DEMO_USER_PASSWORD must be set, with at least 12 characters}
+      ADMIN_USER_PASSWORD: ${ADMIN_USER_PASSWORD:?ADMIN_USER_PASSWORD must be set, with at least 12 characters}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_MODEL:
+      OLLAMA_TIMEOUT:
+      OLLAMA_NUM_CTX:
+      APP_NAME:
+      APP_VERSION:
+      LOG_LEVEL:
+      METRICS_ENABLED:
+      DB_AUTO_MIGRATE:
+      DB_ECHO:
+      JWT_ALGORITHM:
+      ACCESS_TOKEN_EXPIRE_MINUTES:
+      RATE_LIMIT_PER_MINUTE:
+      RATE_LIMIT_EXPENSIVE_PER_MINUTE:
       UPLOAD_DIRECTORY: /app/uploads
       VECTOR_STORE_PATH: /app/chroma_db
-      WORKERS: ${WORKERS:-1}
+      MAX_FILE_SIZE:
+      RETAIN_SOURCE_FILES:
+      SOURCE_RETENTION_DAYS:
+      ENABLE_OCR:
+      EMBEDDING_MODEL:
+      REQUIRE_REAL_EMBEDDINGS:
+      CHUNK_SIZE:
+      CHUNK_OVERLAP:
+      RETRIEVAL_MIN_SCORE:
+      HYBRID_RETRIEVAL:
+      RERANK_RESULTS:
+      RERANK_MODEL:
+      MAX_CONVERSATION_HISTORY:
+      # Address of the reverse proxy in front, if there is one. Only then are
+      # its X-Forwarded-* headers used, and callers told apart by address.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
+      # Above 1 is refused, with any database.
+      WORKERS:
+      WORKER_TIMEOUT:
+      GRACEFUL_TIMEOUT:
+      KEEPALIVE:
     volumes:
       - app_data:/app/data
       - upload_data:/app/uploads
-      # Without this the index is rebuilt-from-nothing on every restart while
-      # the documents stay in the database: uploads present, search empty.
+      # The search index of older versions, removed from here at startup. The
+      # index is in the database now, so a new installation can leave this out.
       - vector_data:/app/chroma_db
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
       # Liveness only. A database blip should not make the orchestrator kill
       # an otherwise healthy container.
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/health/live"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health/live"]
       interval: 30s
       timeout: 10s
       retries: 3
-      # The model downloads moved out of the startup path and into a
-      # background task, so liveness answers within a couple of seconds of
-      # the process starting. This no longer has to cover a ~170MB download;
-      # it only covers process start.
-      #
-      # Gate traffic on /api/health/ready instead, which does wait for the
-      # models — that is the probe a load balancer or orchestrator wants.
+      # Covers process start only: the models load in the background, unless
+      # REQUIRE_REAL_EMBEDDINGS is true. Then set BAKE_MODELS or allow more. Gate
+      # traffic on /api/health/ready, which waits for them.
       start_period: 30s
 
 volumes:

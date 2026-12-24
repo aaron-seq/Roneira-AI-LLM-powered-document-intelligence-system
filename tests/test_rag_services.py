@@ -2,45 +2,33 @@
 Tests for RAG Services
 
 Unit tests for the RAG architecture components including
-text splitting, embeddings, vector store, and retrieval.
+text splitting, embeddings, memory, prompts and guardrails.
 """
 
-import pytest
-import asyncio
-from typing import List, Dict, Any
+import itertools
 
-# Import services
-from backend.services.text_splitter_service import (
-    TextSplitterService,
-    RecursiveCharacterTextSplitter,
-    SentenceTextSplitter,
-    TextChunk,
-)
+import pytest
+
 from backend.services.embedding_service import (
-    EmbeddingService,
     EmbeddingCache,
     EmbeddingResult,
+    EmbeddingService,
 )
-from backend.services.vector_store_service import (
-    VectorStoreService,
-    InMemoryVectorStore,
-    VectorDocument,
-    SearchResult,
+from backend.services.guardrail_service import (
+    ContentCategory,
+    GuardrailService,
 )
 from backend.services.memory_service import (
     MemoryService,
-    Message,
-    ConversationSession,
 )
 from backend.services.prompt_service import (
     PromptService,
-    PromptTemplate,
 )
-from backend.services.guardrail_service import (
-    GuardrailService,
-    PIIDetector,
-    ContentFilter,
-    ContentCategory,
+
+# Import services
+from backend.services.text_splitter_service import (
+    RecursiveCharacterTextSplitter,
+    TextSplitterService,
 )
 
 
@@ -48,61 +36,46 @@ class TestTextSplitterService:
     """Tests for text splitting functionality."""
 
     def test_recursive_splitter_basic(self):
-        """Test basic text splitting."""
+        """Chunks fit the size and overlap, and no text is lost."""
         splitter = RecursiveCharacterTextSplitter(chunk_size=100, chunk_overlap=20)
+        text = "".join(f"Sentence number {i}. " for i in range(20)).strip()
 
-        text = "This is a test. " * 20
         chunks = splitter.split_text(text)
 
-        assert len(chunks) > 0
-        assert all(isinstance(c, TextChunk) for c in chunks)
-
-    def test_sentence_splitter(self):
-        """Test sentence-based splitting."""
-        splitter = SentenceTextSplitter(chunk_size=100, chunk_overlap=20)
-
-        text = "First sentence. Second sentence. Third sentence. Fourth."
-        chunks = splitter.split_text(text)
-
-        assert len(chunks) > 0
-        for chunk in chunks:
-            assert len(chunk.content) <= 100 or " " not in chunk.content
+        assert [c.chunk_index for c in chunks] == list(range(len(chunks)))
+        assert len(chunks) == 5  # 5, 4, 4, 4 and 3 new sentences
+        assert all(len(c.content) <= 100 for c in chunks)
+        assert chunks[0].start_char == 0
+        assert chunks[-1].end_char == len(text)
+        for before, after in itertools.pairwise(chunks):
+            assert text[after.start_char : after.end_char] == after.content
+            assert 0 < before.end_char - after.start_char <= 20
 
     def test_service_split_document(self):
-        """Test the main service interface."""
+        """The service's own size and overlap apply when none are given."""
         service = TextSplitterService(default_chunk_size=50, default_chunk_overlap=10)
 
-        text = "Hello world. " * 10
-        chunks = service.split_document(text, strategy="recursive")
+        chunks = service.split_document("Hello world. " * 10)
 
-        assert len(chunks) > 0
-        assert service.is_initialized
-
-    def test_chunk_statistics(self):
-        """Test chunk statistics calculation."""
-        service = TextSplitterService()
-
-        text = "Test content. " * 50
-        chunks = service.split_document(text, chunk_size=100)
-        stats = service.get_chunk_statistics(chunks)
-
-        assert "total_chunks" in stats
-        assert stats["total_chunks"] == len(chunks)
-        assert "avg_chunk_size" in stats
+        assert [c.content for c in chunks] == [
+            "Hello world. Hello world. Hello world.",
+            "lo world. Hello world. Hello world. Hello world.",
+            "lo world. Hello world. Hello world. Hello world.",
+            "lo world. Hello world.",
+        ]
 
 
 class TestEmbeddingCache:
     """Tests for embedding cache functionality."""
 
     def test_cache_set_get(self):
-        """Test basic cache operations."""
+        """An entry belongs to one text and one model."""
         cache = EmbeddingCache(max_size=100)
+        cache.set("test text", "model-1", [0.1, 0.2, 0.3])
 
-        embedding = [0.1, 0.2, 0.3]
-        cache.set("test text", "model-1", embedding)
-
-        result = cache.get("test text", "model-1")
-        assert result == embedding
+        assert cache.get("test text", "model-1") == [0.1, 0.2, 0.3]
+        assert cache.get("test text", "model-2") is None
+        assert cache.get("other text", "model-1") is None
 
     def test_cache_miss(self):
         """Test cache miss returns None."""
@@ -112,16 +85,18 @@ class TestEmbeddingCache:
         assert result is None
 
     def test_cache_eviction(self):
-        """Test LRU eviction when at capacity."""
+        """The entry that was not read for the longest time goes first."""
         cache = EmbeddingCache(max_size=2)
-
         cache.set("text1", "model", [1.0])
         cache.set("text2", "model", [2.0])
-        cache.set("text3", "model", [3.0])  # Should evict text1
+        cache.get("text1", "model")
 
-        assert cache.get("text1", "model") is None
-        assert cache.get("text2", "model") is not None
-        assert cache.get("text3", "model") is not None
+        cache.set("text3", "model", [3.0])
+
+        assert cache.get("text1", "model") == [1.0]
+        assert cache.get("text2", "model") is None
+        assert cache.get("text3", "model") == [3.0]
+        assert cache.size == 2
 
 
 class TestEmbeddingService:
@@ -141,90 +116,33 @@ class TestEmbeddingService:
 
     @pytest.mark.asyncio
     async def test_embed_texts_batch(self):
-        """Test batch embedding."""
-        service = EmbeddingService(use_cache=True)
+        """Results come back in the order of the texts, one vector each."""
+        service = EmbeddingService(use_cache=False)
         await service.initialize()
-
         texts = ["First text", "Second text", "Third text"]
+
         results = await service.embed_texts(texts)
 
-        assert len(results) == 3
-        for result in results:
+        assert [r.text for r in results] == texts
+        for text, result in zip(texts, results, strict=True):
             assert len(result.embedding) == service.dimension
+            alone = await service.embed_text(text)
+            assert result.embedding == pytest.approx(alone.embedding, abs=1e-5)
+        assert results[0].embedding != results[1].embedding
 
     @pytest.mark.asyncio
     async def test_cache_hit(self):
-        """Test that cache is used on repeated calls."""
+        """A repeated text is read from the cache, not embedded again."""
         service = EmbeddingService(use_cache=True)
         await service.initialize()
+        await service.embed_text("Cached text")
+        assert service.cache.size == 1
+        marked = [0.0] * service.dimension
+        service.cache.set("Cached text", service.model_name, marked)
 
-        text = "Cached text"
-        result1 = await service.embed_text(text)
-        result2 = await service.embed_text(text)
+        result = await service.embed_text("Cached text")
 
-        assert result1.embedding == result2.embedding
-        assert service.cache.size >= 1
-
-
-class TestInMemoryVectorStore:
-    """Tests for in-memory vector store."""
-
-    def test_add_and_search(self):
-        """Test adding documents and searching."""
-        store = InMemoryVectorStore()
-
-        docs = [
-            VectorDocument(
-                chunk_id="chunk1",
-                document_id="doc1",
-                content="Hello world",
-                embedding=[1.0, 0.0, 0.0],
-                metadata={},
-            ),
-            VectorDocument(
-                chunk_id="chunk2",
-                document_id="doc1",
-                content="Goodbye world",
-                embedding=[0.0, 1.0, 0.0],
-                metadata={},
-            ),
-        ]
-
-        store.add_documents(docs)
-
-        # Search for similar to first document
-        results = store.search([1.0, 0.0, 0.0], top_k=2)
-
-        assert len(results) == 2
-        assert results[0].chunk_id == "chunk1"  # Most similar
-        assert results[0].score > results[1].score
-
-    def test_delete_by_document_id(self):
-        """Test document deletion."""
-        store = InMemoryVectorStore()
-
-        docs = [
-            VectorDocument(
-                chunk_id="c1",
-                document_id="doc1",
-                content="A",
-                embedding=[1.0],
-                metadata={},
-            ),
-            VectorDocument(
-                chunk_id="c2",
-                document_id="doc2",
-                content="B",
-                embedding=[2.0],
-                metadata={},
-            ),
-        ]
-
-        store.add_documents(docs)
-        deleted = store.delete_by_document_id("doc1")
-
-        assert deleted == 1
-        assert store.get_document_count() == 1
+        assert result.embedding == marked
 
 
 class TestMemoryService:
@@ -246,17 +164,18 @@ class TestMemoryService:
 
     @pytest.mark.asyncio
     async def test_get_context_messages(self):
-        """Test getting messages formatted for context."""
+        """The limit keeps the newest messages, oldest of them first."""
         service = MemoryService()
-
         await service.add_user_message("session1", "Question 1")
         await service.add_assistant_message("session1", "Answer 1")
         await service.add_user_message("session1", "Question 2")
 
         messages = await service.get_context_messages("session1", max_messages=2)
 
-        assert len(messages) == 2
-        assert all("role" in m and "content" in m for m in messages)
+        assert messages == [
+            {"role": "assistant", "content": "Answer 1"},
+            {"role": "user", "content": "Question 2"},
+        ]
 
     @pytest.mark.asyncio
     async def test_clear_session(self):
@@ -273,77 +192,24 @@ class TestMemoryService:
 class TestPromptService:
     """Tests for prompt template management."""
 
-    def test_build_rag_prompt(self):
-        """Test building a RAG prompt."""
-        service = PromptService()
-
-        prompt = service.build_rag_prompt(
-            question="What is AI?", context="AI is artificial intelligence."
-        )
-
-        assert "What is AI?" in prompt
-        assert "AI is artificial intelligence" in prompt
-
     def test_build_chat_messages(self):
-        """Test building chat messages."""
-        service = PromptService()
-
-        messages = service.build_chat_messages(
+        """System message with the context, then the history, then the question."""
+        messages = PromptService().build_chat_messages(
             user_message="Hello",
             context="Some context",
             history=[{"role": "user", "content": "Previous"}],
         )
 
         assert messages[0]["role"] == "system"
-        assert "context" in messages[0]["content"].lower()
-        assert messages[-1]["content"] == "Hello"
-
-    def test_register_template(self):
-        """Test registering custom templates."""
-        service = PromptService()
-
-        template = PromptTemplate(
-            name="custom", template="Custom: {input}", description="A custom template"
-        )
-
-        service.register_template(template)
-        result = service.build_prompt("custom", input="test")
-
-        assert result == "Custom: test"
+        assert messages[0]["content"].endswith("Relevant Context:\nSome context")
+        assert messages[1:] == [
+            {"role": "user", "content": "Previous"},
+            {"role": "user", "content": "Hello"},
+        ]
 
 
 class TestGuardrailService:
     """Tests for content safety guardrails."""
-
-    def test_pii_detector_email(self):
-        """Test email detection."""
-        detector = PIIDetector()
-
-        text = "Contact me at john@example.com for more info."
-        findings = detector.detect(text)
-
-        assert len(findings) == 1
-        assert findings[0]["type"] == "email"
-
-    def test_pii_detector_phone(self):
-        """Test phone number detection."""
-        detector = PIIDetector()
-
-        text = "Call me at 555-123-4567."
-        findings = detector.detect(text)
-
-        assert len(findings) == 1
-        assert findings[0]["type"] == "phone"
-
-    def test_pii_masking(self):
-        """Test PII masking."""
-        detector = PIIDetector()
-
-        text = "Email: john@example.com Phone: 555-123-4567"
-        masked = detector.mask_pii(text)
-
-        assert "john@example.com" not in masked
-        assert "555-123-4567" not in masked
 
     @pytest.mark.asyncio
     async def test_validate_input_safe(self):
@@ -366,18 +232,3 @@ class TestGuardrailService:
 
         assert not result.is_valid
         assert result.category == ContentCategory.INJECTION
-
-    @pytest.mark.asyncio
-    async def test_validate_input_with_pii(self):
-        """Test PII detection in input."""
-        service = GuardrailService(auto_mask_pii=True)
-
-        result = await service.validate_input("My email is test@example.com")
-
-        assert result.is_valid
-        assert result.category == ContentCategory.PII
-        assert "test@example.com" not in result.filtered_content
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

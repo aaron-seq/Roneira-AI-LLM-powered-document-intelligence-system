@@ -1,7 +1,6 @@
 """Authentication and authorization.
 
-These tests exist because every one of these endpoints was previously
-reachable with no credentials at all.
+Every endpoint that touches documents must refuse a caller without credentials.
 """
 
 from __future__ import annotations
@@ -176,7 +175,7 @@ class TestTokenIntegrity:
         assert response.status_code == 401, response.text
 
     @pytest.mark.parametrize("token", ["ÿÿÿ.ÿÿÿ.ÿÿÿ", "ä.ö.ü", "\x00.\x00.\x00"])
-    def test_non_ascii_is_rejected_at_the_service(self, app, token):
+    def test_non_ascii_is_rejected_at_the_service(self, client, app, token):
         """Verified below HTTP, where such a token can actually arrive.
 
         An HTTP header cannot carry these bytes, so the API cannot be the test

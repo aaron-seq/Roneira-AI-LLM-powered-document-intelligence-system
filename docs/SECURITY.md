@@ -1,173 +1,134 @@
 # Security
 
-What this system defends against today, what it does not, and what you must
-change before putting real documents in it.
+What Roneira protects against, what it does not, and what to change before you put real documents in it.
 
----
+## Before you use real documents
 
-## Read this first
+Roneira has two built-in accounts, `demo` and `admin`, defined in `backend/services/auth_service.py`. Their
+development passwords are public. There is no registration, password reset or user management.
 
-**The bundled `demo` and `admin` accounts are a development convenience, not a
-user management system.** They live in a Python dictionary in
-`backend/services/auth_service.py`, with passwords that default to `demo` and
-`admin123`. Anyone who can reach the API and has read the README can sign in.
-
-Before this handles documents you would not publish:
-
-1. Set `SECRET_KEY` to a real random value (≥32 characters). Anyone with it can
-   mint tokens for any user.
-   ```bash
-   python -c "import secrets; print(secrets.token_urlsafe(48))"
-   ```
-2. Set `ENVIRONMENT=production`. The service will then **refuse to start** with
-   a placeholder key, disabled authentication, or wildcard CORS.
-3. Replace `AuthService._build_default_users` with a real user store, or put
-   the API behind an identity-aware proxy that authenticates before traffic
-   arrives.
-4. Set `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` to your actual domains.
-5. Terminate TLS in front of the service. Bearer tokens over plain HTTP are
-   readable by anything on the path.
-
-Until step 3, treat this as single-tenant software for people you already
-trust.
-
----
+1. Set `ENVIRONMENT=production`. The server then refuses to start with unsafe settings, the public passwords
+   included. The [pre-flight checklist](DEPLOYMENT.md#pre-flight-checklist) lists them.
+2. Keep `SECRET_KEY` secret. Anyone who has it can create a valid token for any user.
+3. Put TLS in front. Over plain HTTP, anyone on the network path can read tokens and documents.
+4. For anyone beyond people you already trust, replace `AuthService._build_default_users` with a real user store.
 
 ## What is enforced
 
-### Authentication and authorization
+### Sign-in and ownership
 
-- Every document and chat endpoint requires a valid bearer token. Public
-  endpoints are exactly: `/api/`, `/api/health`, `/api/health/live`,
-  `/api/health/ready`, `/api/metrics`, `/api/documents/formats/supported`, and
-  the token endpoint itself.
-- JWTs are signed with a pinned algorithm. Pinning is what stops a forged
-  token that claims `alg: none`.
-- Tokens are typed (`type: access`) and checked, so a future refresh token
-  cannot be replayed as an access token.
-- Ownership is filtered in the repository layer, not in individual routes.
-- A document owned by someone else returns **404, not 403**: a 403 confirms the
-  ID exists, which is itself a leak.
-- Login returns one message for every failure and equalises its timing with a
-  dummy hash comparison, so the endpoint is not a username oracle.
-- Passwords are hashed with PBKDF2-SHA256.
+- Every endpoint needs a valid bearer token except `/api/`, `/api/auth/token` and its alias `/api/auth/login`,
+  `/api/health`, `/api/health/live`, `/api/health/ready`, `/api/metrics` and `/api/documents/formats/supported`.
+  Outside production, the API reference (`/api/docs`, `/api/redoc`, `/api/openapi.json`) is public too.
+- Health and metrics show component states, error reasons and counters, but no document content. Block them at your
+  proxy if the internet should not see them.
+- Tokens are signed with one fixed algorithm, so a token that names another one, or `none`, is refused.
+- The database layer filters by owner, so a new endpoint cannot forget to. Work that serves no user has to say so.
+- Someone else's document answers 404, not 403, because a 403 would confirm that it exists.
+- A failed sign-in gives the same message and takes about the same time whether or not the user exists.
+- Passwords are stored as PBKDF2-SHA256 hashes.
+- Conversations belong to the signed-in user, so knowing another person's session id reveals nothing.
 
-Regression tests: `backend/tests/test_auth.py`, and the
-`TestOwnershipIsolation` class in `test_document_workflow.py`.
+**WebSocket** (`/api/documents/ws/{client_id}`): sign in with an `Authorization: Bearer` header, or send
+`{"type": "auth", "token": "..."}` within 10 seconds. A browser's `Origin` must be in `ALLOWED_ORIGINS`, and a client
+can follow only its own user's documents. `client_id` has no effect. The connection closes when the token expires, and
+one address can have 50 open.
 
-### File uploads
+### Uploads
 
-Validated in this order, which is the order that protects the server:
+Checks run in this order:
 
-1. Extension against an allow-list — cheapest rejection first.
-2. Bytes streamed to disk under a hard cap, aborting **mid-transfer** with 413.
-   The previous implementation read the entire file into memory and then
-   checked its size, so an unauthenticated caller could force an arbitrary
-   allocation.
-3. Magic-byte sniffing (libmagic where available, a signature table otherwise)
-   checked against the extension. A renamed executable is rejected.
-4. Empty files rejected.
+1. The token, before the body is read.
+2. The size. Above `MAX_FILE_SIZE` the upload stops with 413. Every other request is limited to 10 MB.
+3. The name, which may not hold control characters, and the extension, against the accepted list.
+4. The content, which must match the extension. Empty files are refused.
+5. What it takes to read. A file, except text up to 1 MB, is read in a process of its own, which gets 10 minutes and
+   1.5 GB of memory. A `.docx`, which is a zip file, may have at most 10,000 entries and 100 MB unpacked, an image at most 90
+   megapixels, and any uploaded document at most 5,000,000 characters of text. Otherwise it fails with that reason.
 
-Storage names are derived from a generated UUID, never from the uploaded
-filename, and path separators in filenames are rejected outright.
+Two to four files are read at the same time, depending on the number of processors, and no user can take the last place.
+The memory limit needs Linux, which includes the Docker image. On macOS and Windows there is none, so use those for
+development only.
 
-Source files are served through an authorized route with
-`Content-Disposition: attachment` — never a public static mount. Serving
-user-uploaded HTML or SVG inline from the same origin would be stored XSS.
+Files are stored under a generated name, never the uploaded one. Originals are sent back as attachments to their owner
+only, so a browser never opens an uploaded file as a page of this site.
 
-Regression tests: `backend/tests/test_upload_validation.py`.
+### Rate limits
 
-### Transport and headers
+`RATE_LIMIT_PER_MINUTE` covers all requests except health and metrics. Uploads, indexing, chat, search and comparisons
+have their own, lower limit in `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. A user can run one comparison at a time, and it is
+given up after about 10 seconds.
 
-Applied to every response, including errors:
+Clients are told apart by the user in a valid token, otherwise by network address. Sign-in always counts per address.
+Behind a proxy, set `FORWARDED_ALLOW_IPS` to the proxy's own address. Never use `*` or a network that clients connect
+from, because a client could then choose the address it is counted under.
 
-`X-Content-Type-Options: nosniff` · `X-Frame-Options: DENY` ·
-`Referrer-Policy: strict-origin-when-cross-origin` ·
-`Cross-Origin-Opener-Policy: same-origin` · `Permissions-Policy` (camera,
-microphone, geolocation denied) · a restrictive `Content-Security-Policy`
-(`default-src 'none'; frame-ancestors 'none'`, since the API serves JSON).
+### Headers and errors
 
-HSTS is added only when `ENVIRONMENT=production`, because pinning HSTS on a
-plain-HTTP local run leaves developers with a browser that refuses to connect.
+- Every API response carries `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`,
+  `Cross-Origin-Opener-Policy` and a `Content-Security-Policy` that allows nothing. The API reference pages have a
+  looser policy, because they load scripts from a CDN.
+- `Strict-Transport-Security` is sent only in production.
+- The nginx image that serves the web app sends its own policy: scripts from its own address only.
+- An unexpected error returns a general message and a correlation ID. The details go only to the logs.
 
-### Rate limiting
+### Exports
 
-Per-client fixed-window budgets: `RATE_LIMIT_PER_MINUTE` for reads,
-`RATE_LIMIT_EXPENSIVE_PER_MINUTE` for upload, chat and search. Health and
-metrics are exempt so infrastructure polling is never throttled.
-
-Clients are keyed by authenticated subject where present, otherwise peer
-address. `X-Forwarded-For` is **deliberately not trusted**: unless your proxy
-is known to overwrite it, any client can set it and reset its own budget. If
-you run behind a trusted proxy, configure the ASGI server's proxy headers
-instead.
-
-### Error handling
-
-Unhandled exceptions return a generic message plus a correlation ID; the stack
-trace goes to the logs only. Exception text has leaked file paths, SQL and
-connection strings in more products than anyone would like.
-
-Correlation IDs are echoed in `X-Correlation-ID`, so a user-reported error can
-be found in the logs without guesswork.
-
----
+Text from a document is escaped in a Markdown export, so that opening one shows the text and loads nothing.
 
 ## What is not defended against
 
-Be clear-eyed about these:
-
-| Gap | Consequence | Mitigation today |
+| Gap | What it means | What you can do |
 |---|---|---|
-| **Prompt injection** | Text inside an uploaded document can attempt to steer the model. Retrieved chunks are fenced and labelled `[Source N: …]`, which helps but is not a guarantee. | Treat generated output as untrusted. Do not wire it to actions. |
-| **No document encryption at rest** | Retained originals and extracted text sit in plain files and database rows. | Use encrypted volumes/disks. Set `RETAIN_SOURCE_FILES=false` where originals must not persist. |
-| **No audit log** | There is no durable record of who read which document. | Ship the access logs (they carry correlation IDs and paths) to a retained store. |
-| **No PII redaction before indexing** | Ingest flags PII types/counts/offsets, but the original extracted text is still stored and indexed. | Do not upload documents whose PII must never be indexed. |
-| **Archive/zip contents unscanned** | `.docx` is a zip container; malformed archives are handed to `python-docx`. | Keep dependencies patched; run `pip-audit`. |
-| **No malware scanning** | Uploaded files are stored and can be downloaded back. | Scan the upload directory out of band if untrusted users can upload. |
-| **Token revocation** | JWTs are valid until they expire; there is no denylist. | Keep `ACCESS_TOKEN_EXPIRE_MINUTES` short. |
-| **Rate limits are per process** | N replicas means N × the limit. | Enforce a global limit at the ingress. |
-
----
+| **Prompt injection** | Text in a document can try to steer the model. Passages are labelled as sources, which helps but guarantees nothing | Treat answers as untrusted. Do not connect them to actions |
+| **No encryption at rest** | Originals and text are stored as plain files and database rows | Use an encrypted disk. Set `RETAIN_SOURCE_FILES=false` to delete originals after processing |
+| **No audit log** | Nothing records who read which document | Keep the access logs. They have paths and correlation IDs, but no user names |
+| **Personal data is not removed** | The app counts possible personal data and shows types and counts. The text is stored and searchable as it is | Do not upload what must not be stored |
+| **The reading process is not a sandbox** | Its limits are against overload. It runs as the same system user as the server, so a flaw in a PDF, Word or image library could reach the stored documents, the settings and `SECRET_KEY` | Install updates of `requirements.txt`. A container of its own protects the rest of the machine, not the documents |
+| **No malware scan** | An uploaded file can be downloaded again | Scan `UPLOAD_DIRECTORY` if you do not trust everyone who uploads |
+| **Tokens cannot be revoked** | A token works until it expires, 30 minutes by default | Keep `ACCESS_TOKEN_EXPIRE_MINUTES` low. Changing `SECRET_KEY` ends every session |
 
 ## Data handling
 
-- **What is stored:** the original file (unless `RETAIN_SOURCE_FILES=false`),
-  the extracted text, chunk text with page offsets, embedding vectors, AI
-  analysis, and a SHA-256 of the upload.
-- **Where:** the configured database, `UPLOAD_DIRECTORY`, and
-  `VECTOR_STORE_PATH` — all local by default.
-- **Network use:** document context is sent to `OLLAMA_BASE_URL`, which is local
-  by default but can point to another host. Embedding/reranking libraries may
-  download model weights. Chroma product telemetry is disabled by the application;
-  this is not a network-isolation guarantee.
-- **Deletion:** `DELETE /api/documents/{id}` removes the database row, the
-  chunk rows, the vectors, and the stored file. It is not a soft delete.
-- **Retention:** `SOURCE_RETENTION_DAYS` bounds how long originals live;
-  `DocumentProcessorService.purge_expired_sources()` performs the sweep.
-  Note that this is not yet on a scheduler — call it from a cron job.
+- **Stored:** the original file, the extracted text, passages with page numbers, search vectors, summaries, counts of
+  possible personal data, answer feedback and the SHA-256 of the upload.
+- **Where:** the database and `UPLOAD_DIRECTORY`.
+- **Sent elsewhere:** document text and questions go to `OLLAMA_BASE_URL`, which is this machine unless you change it.
+  Model weights are downloaded from Hugging Face. The app itself sends no usage data.
+- **Kept for how long:** originals are removed only when you run the [retention command](DEPLOYMENT.md#retention).
+  Everything else stays until you delete the document.
 
----
+### Deletion
+
+Deleting a document removes its record, text, passages, vectors, original file and the conversation in its viewer.
+If a step fails, the document stays and the error says so. If the original is no longer where it was stored, the document
+is deleted and the log names the missing file.
+
+- **SQLite** overwrites deleted text in the database file. If you switch the database to WAL mode, deleted text can stay in
+  the `-wal` file until SQLite empties it, at the latest when the server stops.
+- **An old search index:** older versions kept a ChromaDB folder (`VECTOR_STORE_PATH`), which can also hold text of
+  deleted documents. It is removed at the first start of this version. If it is kept, the log says why at every start:
+  delete the folder yourself once you do not need it.
+- **PostgreSQL** keeps deleted rows in its files until `VACUUM FULL` runs, and in its write-ahead log until that is
+  recycled.
+- Backups and logs are not touched. The log can quote a file that could not be read. A chat in another page can still
+  quote the document until it is cleared or the server restarts.
 
 ## Running the security checks
 
 ```bash
 pip install bandit pip-audit
 bandit -r backend/ -ll -x backend/tests
-pip-audit --requirement requirements.txt
+pip-audit --requirement requirements.txt --strict
 ```
 
-Both run in CI on every pull request.
-
----
+CI runs both on every pull request, and a finding fails the build. `.github/workflows/ci.yml` lists the accepted
+advisories with the reason for each, so a local run can show more.
 
 ## Reporting a vulnerability
 
-Please **do not** open a public issue for a security problem.
+Please **do not** open a public issue, and keep the details out of pull requests.
 
-GitHub private vulnerability reporting is currently disabled, and no
-repository-specific private contact or response-time commitment is documented.
-[Issue #56](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/56)
-tracks the owner decision to establish a verified channel. Until one is
-available, share details only through a private contact method you already
-trust; do not put vulnerability details in public issues or PRs.
+This repository has no private reporting channel yet. [Issue #56](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/56)
+tracks that. Until there is one, use a private contact method you already have, or open an issue that says only that
+you want to report a security problem.

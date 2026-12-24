@@ -1,4 +1,5 @@
 import { createTheme, alpha } from '@mui/material/styles';
+import { palette } from './src/styles/palette';
 
 // ==============================================================================
 // Roneira — "archive"
@@ -7,11 +8,6 @@ import { createTheme, alpha } from '@mui/material/styles';
 // being wrong is expensive. So it borrows from archives and annotated legal
 // paper rather than from dashboards: warm ink and vellum instead of slate and
 // neon, hairline rules instead of glass, and one reserved accent.
-//
-// The previous theme was indigo-and-purple glassmorphism on Tailwind slate —
-// competent, and indistinguishable from every other AI product. Worse, it
-// spent colour on decoration, which left nothing to say "this passage is
-// verified" with.
 //
 // Two rules hold the whole system together:
 //
@@ -26,24 +22,6 @@ import { createTheme, alpha } from '@mui/material/styles';
 // network dependency that fails exactly when someone is working on a plane.
 // Character comes from scale, weight and tracking instead.
 // ==============================================================================
-
-const palette = {
-  // Printer's ink: near-black with a warm cast, not blue-grey.
-  ink: '#0F100E',
-  inkRaised: '#171815',
-  inkSunken: '#0A0B09',
-  // Warm off-white. Long reading sessions; paper, not screen-blue.
-  vellum: '#E9E5DA',
-  graphite: '#95907F',
-  rule: '#2A2B26',
-  // Reserved: provenance, citations, verified grounding.
-  ochre: '#D0A215',
-  ochreDim: '#8A6D0E',
-  // Annotation red — degraded modes, destructive actions.
-  oxide: '#C25E3F',
-  moss: '#7A9A5B',
-  slate: '#5E7A8A',
-};
 
 const SANS = [
   'system-ui',
@@ -67,20 +45,6 @@ const MONO = [
   'monospace',
 ].join(',');
 
-export const evidenceFont = MONO;
-
-/** Verbatim document text. The signature treatment — use it for anything the
- *  document said, never for anything the interface says. */
-export const evidence = {
-  fontFamily: MONO,
-  fontSize: '0.8125rem',
-  lineHeight: 1.65,
-  color: palette.vellum,
-  borderLeft: `2px solid ${palette.ochreDim}`,
-  paddingLeft: 12,
-  whiteSpace: 'pre-wrap' as const,
-};
-
 /** Small uppercase label. Archival vernacular: wide tracking, low contrast. */
 export const microLabel = {
   fontFamily: SANS,
@@ -91,22 +55,15 @@ export const microLabel = {
   color: palette.graphite,
 };
 
-/** Panels are defined by a hairline rule, not by a shadow or a blur. */
-export const panel = {
-  background: palette.inkRaised,
-  border: `1px solid ${palette.rule}`,
-  borderRadius: 6,
-};
-
 export const theme = createTheme({
   palette: {
     mode: 'dark',
     primary: { main: palette.ochre, dark: palette.ochreDim, contrastText: palette.ink },
-    secondary: { main: palette.slate, contrastText: palette.vellum },
-    success: { main: palette.moss },
-    warning: { main: palette.oxide },
-    error: { main: palette.oxide },
-    info: { main: palette.slate },
+    secondary: { main: palette.slate, contrastText: palette.ink },
+    success: { main: palette.moss, contrastText: palette.ink },
+    warning: { main: palette.amber, contrastText: palette.ink },
+    error: { main: palette.oxide, contrastText: palette.ink },
+    info: { main: palette.slate, contrastText: palette.ink },
     background: { default: palette.ink, paper: palette.inkRaised },
     text: { primary: palette.vellum, secondary: palette.graphite },
     divider: palette.rule,
@@ -148,7 +105,12 @@ export const theme = createTheme({
         '@media (prefers-reduced-motion: reduce)': {
           '*': {
             animationDuration: '0.01ms !important',
-            transitionDuration: '0.01ms !important',
+            // An endless one would restart in every frame, and flicker.
+            animationIterationCount: '1 !important',
+            // Not nearly zero, but zero: a transition of any length keeps an
+            // opening menu hidden for a moment, and hidden things take no focus.
+            transitionDuration: '0s !important',
+            transitionDelay: '0s !important',
             scrollBehavior: 'auto !important',
           },
         },
@@ -203,6 +165,9 @@ export const theme = createTheme({
           color: palette.ink,
           '&:hover': { backgroundColor: palette.ochre, filter: 'brightness(1.08)' },
         },
+        containedError: {
+          '&:hover': { backgroundColor: palette.oxide, filter: 'brightness(1.08)' },
+        },
         outlined: { borderColor: palette.rule },
       },
     },
@@ -214,6 +179,18 @@ export const theme = createTheme({
         // things the document said.
         labelSmall: { fontFamily: MONO, fontSize: '0.6875rem' },
         outlined: { borderColor: palette.rule },
+        // MUI darkens a clickable chip to ochreDim, where ink is only 3.9:1.
+        filledPrimary: {
+          '&.MuiChip-clickable:hover': {
+            backgroundColor: palette.ochre,
+            filter: 'brightness(1.08)',
+          },
+          '&.MuiChip-clickable.Mui-focusVisible': {
+            backgroundColor: palette.ochre,
+            outline: `2px solid ${palette.ochre}`,
+            outlineOffset: 2,
+          },
+        },
       },
     },
 
@@ -246,7 +223,8 @@ export const theme = createTheme({
     MuiAlert: {
       styleOverrides: {
         root: { border: `1px solid ${palette.rule}`, borderRadius: 5 },
-        standardWarning: { backgroundColor: alpha(palette.oxide, 0.12) },
+        standardWarning: { backgroundColor: alpha(palette.amber, 0.12) },
+        standardError: { backgroundColor: alpha(palette.oxide, 0.12) },
         standardSuccess: { backgroundColor: alpha(palette.moss, 0.12) },
         standardInfo: { backgroundColor: alpha(palette.slate, 0.12) },
       },
@@ -267,6 +245,3 @@ export const theme = createTheme({
     MuiDivider: { styleOverrides: { root: { borderColor: palette.rule } } },
   },
 });
-
-export { palette };
-export default theme;

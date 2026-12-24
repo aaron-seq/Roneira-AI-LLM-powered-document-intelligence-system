@@ -25,6 +25,8 @@ import importlib
 import logging
 from typing import Any, List, Optional, Sequence, Tuple
 
+from backend.services.embedding_service import load_failure, load_model
+
 logger = logging.getLogger(__name__)
 
 #: Imported on first use, not at module scope: sentence-transformers pulls in
@@ -51,7 +53,7 @@ def _load_cross_encoder() -> bool:
         module = importlib.import_module("sentence_transformers")
         _CrossEncoder = module.CrossEncoder
         _CROSS_ENCODER_AVAILABLE = True
-    except ImportError:  # pragma: no cover - optional dependency
+    except ModuleNotFoundError:  # pragma: no cover - optional dependency
         _CROSS_ENCODER_AVAILABLE = False
     except Exception as exc:
         _CROSS_ENCODER_AVAILABLE = False
@@ -110,7 +112,7 @@ class Reranker:
         # along with the load.
         if not await loop.run_in_executor(None, _load_cross_encoder):
             self._degrade(
-                "sentence-transformers is not installed, so passages are ranked "
+                "sentence-transformers could not be imported, so passages are ranked "
                 "by embedding similarity alone"
             )
             return
@@ -119,17 +121,21 @@ class Reranker:
             # Loading pulls the model on first use and is CPU-bound; keep it
             # off the event loop, as the embedding service does.
             self._model = await loop.run_in_executor(
-                None, lambda: _CrossEncoder(self.model_name)
+                None, load_model, _CrossEncoder, self.model_name
             )
             self._reason = None
             logger.info("Reranker initialized with '%s'", self.model_name)
         except Exception as exc:
-            self._degrade(f"could not load '{self.model_name}': {exc}")
+            self._degrade(load_failure(self.model_name, exc))
 
     def _degrade(self, reason: str) -> None:
         self._model = None
         self._reason = reason
         logger.warning("Reranking unavailable: %s", reason)
+
+    @property
+    def is_enabled(self) -> bool:
+        return self._enabled
 
     @property
     def is_available(self) -> bool:
@@ -159,7 +165,9 @@ class Reranker:
         except Exception as exc:
             # A reranking failure must not fail the search. The existing order
             # is a worse answer, not no answer.
-            logger.warning("Reranking failed, keeping the original order: %s", exc)
+            logger.warning("Reranking failed, keeping the original order", exc_info=exc)
+            self._reason = f"the last attempt failed ({type(exc).__name__})"
             return None
 
+        self._reason = None
         return sorted(range(len(passages)), key=lambda i: float(scores[i]), reverse=True)

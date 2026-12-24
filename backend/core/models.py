@@ -1,9 +1,7 @@
 """SQLAlchemy models for durable application state.
 
-Before this module existed the document lifecycle lived in a per-process
-dictionary: a restart (or a second worker) lost every upload, and the
-``/documents`` listing showed whatever happened to be in *that* worker's
-memory. Anything a user can see in the UI is persisted here instead.
+Anything a user can see in the UI is stored here, so it survives a restart and
+is the same for every worker.
 """
 
 from __future__ import annotations
@@ -19,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
 )
@@ -92,7 +91,8 @@ class Document(Base):
     chunks: Mapped[List["DocumentChunk"]] = relationship(
         back_populates="document",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
+        passive_deletes=True,
     )
 
     __table_args__ = (
@@ -100,12 +100,9 @@ class Document(Base):
         Index("ix_documents_owner_created", "owner_id", "created_at"),
     )
 
-    @property
-    def is_terminal(self) -> bool:
-        return self.status in (DocumentStatus.COMPLETED, DocumentStatus.FAILED)
-
     def to_status_dict(self, include_text: bool = False) -> Dict[str, Any]:
         """Shape used by the status/list API responses."""
+        metadata = self.doc_metadata or {}
         payload: Dict[str, Any] = {
             "document_id": self.id,
             "status": self.status.value,
@@ -119,6 +116,11 @@ class Document(Base):
             "chunk_count": self.chunk_count,
             "size_bytes": self.size_bytes,
             "checksum": self.checksum,
+            # Past the OCR page limit, or every scanned page when there is no OCR.
+            "ocr_skipped_pages": metadata.get("ocr_skipped_pages")
+            or metadata.get("pages_without_text_layer")
+            or [],
+            "unreadable_characters": metadata.get("unreadable_characters", 0),
             "embeddings_are_real": self.embeddings_are_real,
             "ai_insights": self.ai_analysis or None,
         }
@@ -127,7 +129,7 @@ class Document(Base):
         if include_text:
             payload["result"] = {
                 "original_text": self.extracted_text or "",
-                "metadata": self.doc_metadata or {},
+                "metadata": metadata,
                 "ai_analysis": self.ai_analysis or {},
                 "processing_options": self.processing_options or {},
             }
@@ -137,10 +139,8 @@ class Document(Base):
 class DocumentChunk(Base):
     """A retrievable slice of a document.
 
-    The embedding vector lives in the vector store; this table keeps the
-    citation metadata (page, character offsets, ordinal) so an answer can
-    point back at an exact location in the source document even if the
-    vector store is rebuilt.
+    Page, character offsets and ordinal let an answer point back at an exact
+    place in the source document.
     """
 
     __tablename__ = "document_chunks"
@@ -165,12 +165,31 @@ class DocumentChunk(Base):
     __table_args__ = (Index("ix_chunks_doc_index", "document_id", "chunk_index"),)
 
 
+class DocumentVectors(Base):
+    """The search vectors of one document, for all of its chunks."""
+
+    __tablename__ = "document_vectors"
+
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    #: New whenever the chunks or the vectors change, so a search can tell that
+    #: what it holds in memory is out of date.
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: The embedding model that made the vectors. NULL, like the vectors, for a
+    #: document that was indexed while no model was loaded.
+    model: Mapped[Optional[str]] = mapped_column(String(512))
+    #: What the client sent to be returned with each search result.
+    client_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSON)
+    #: Little-endian float32, length 1, one row per chunk in ``chunk_index`` order.
+    embeddings: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+
+
 class ChatFeedback(Base):
     """Thumbs up/down on an assistant answer.
 
-    Feedback previously lived in a counter on a singleton service, so the
-    "accuracy" number on the dashboard reset on every deploy and could not be
-    attributed to a message, a user, or a point in time.
+    One row per vote, so each belongs to a message, a user and a time.
     """
 
     __tablename__ = "chat_feedback"
@@ -191,4 +210,5 @@ __all__ = [
     "Document",
     "DocumentChunk",
     "DocumentStatus",
+    "DocumentVectors",
 ]

@@ -1,21 +1,14 @@
-# Render deployment blueprint.
+# Render blueprint: a starting point, not tested on Render.
 #
-# Four things here were wrong, each enough to break a deploy on its own:
-#   - the start command ran `app.main:app`, a legacy tree the service no
-#     longer contains;
-#   - the health check pointed at `/health`, which 404s because every route is
-#     mounted under `/api`;
-#   - `ENVIRONMENT=production` was set without the values the production
-#     validator requires, so the process refused to start by design;
-#   - it used the retired `env:` key and declared PostgreSQL as a `pserv`
-#     service. Render's current blueprint spec uses `runtime:` and a top-level
-#     `databases:` block.
+# It attaches no disk, so every deploy and restart loses the uploaded original
+# files. Their text and the search vectors are in the database and stay. For real
+# use, attach a persistent disk, which needs a paid plan, and point
+# UPLOAD_DIRECTORY at it.
 #
-# Set ALLOWED_HOSTS and ALLOWED_ORIGINS to your real hostnames before the
-# first deploy. Wildcards are refused in production, deliberately.
+# Set the variables marked `sync: false` before the first deploy. Production
+# refuses to start without them; docs/DEPLOYMENT.md lists the rules.
 
 databases:
-  # PostgreSQL. Required for more than one worker; SQLite is single-writer.
   - name: document-intelligence-db
     plan: free
     region: oregon
@@ -26,7 +19,9 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    # One worker and one instance: conversations, upload progress and rate limits
+    # are in the memory of one process.
+    startCommand: python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1
     # Readiness, not liveness: Render uses this to decide when a deploy goes
     # live, and an instance still loading the embedding model would hold every
     # search open. Readiness resolves either way — a model that cannot be
@@ -45,16 +40,14 @@ services:
           property: connectionString
       - key: SECRET_KEY
         generateValue: true
-      # Required: production refuses to start with "*" for either of these.
       - key: ALLOWED_HOSTS
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
-      # The vector store and uploads live on local disk, so a second instance
-      # would not see the first one's index. Keep this at 1 until the store
-      # moves somewhere shared.
-      - key: WORKERS
-        value: "1"
+      - key: DEMO_USER_PASSWORD
+        sync: false
+      - key: ADMIN_USER_PASSWORD
+        sync: false
       # OCR needs the tesseract binary, which Render's Python runtime does not
       # ship. Without it scanned documents are refused with that reason; use
       # the Docker runtime if you need them.

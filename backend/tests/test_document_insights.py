@@ -43,6 +43,29 @@ class TestEntityExtraction:
     def test_a_document_with_no_entities_yields_nothing_invented(self):
         assert extract_entities("The quick brown fox jumped over it.") == {}
 
+    @pytest.mark.parametrize(
+        "date",
+        ["1 February 2027", "1st Feb 2027", "21 Dec. 2026", "February 1, 2027"],
+    )
+    def test_dates_with_a_month_name_are_found_in_either_order(self, date):
+        assert extract_entities(f"The lease ends on {date}.")["DATE"] == [date]
+
+    @pytest.mark.parametrize(
+        "amount", ["$1.2M", "$1.5 million", "$8385.00", "€2,400", "1,200.50 USD", "$3"]
+    )
+    def test_an_amount_is_not_cut_short(self, amount):
+        assert extract_entities(f"We paid {amount} in May.")["MONEY"] == [amount]
+
+    def test_values_are_shown_as_the_document_writes_them(self):
+        found = extract_entities(
+            "Call (555) 010-4477 or 555-010-4477. See https://a.example/Lease/7B."
+        )
+
+        # The same number twice, in the first way it is written.
+        assert found["PHONE"] == ["(555) 010-4477"]
+        # A path in lower case can be another page.
+        assert found["URL"] == ["https://a.example/Lease/7B"]
+
 
 class TestPIIDetection:
     SENSITIVE = (
@@ -82,6 +105,30 @@ class TestPIIDetection:
 
         assert report["found"] == 0
         assert report["by_type"] == {}
+
+    def test_a_result_for_part_of_the_text_says_so(self):
+        """Nothing found in the first part is not nothing found."""
+        from backend.services.document_insights import MAX_ANALYSIS_CHARS
+
+        filler = "The committee noted the usual matters. "
+        long_text = filler * (MAX_ANALYSIS_CHARS // len(filler) + 1) + self.SENSITIVE
+        report = detect_pii(long_text)
+        assert report["found"] == 0
+        assert report["truncated"] is True
+
+        assert detect_pii(self.SENSITIVE)["truncated"] is False
+        assert detect_pii("x" * MAX_ANALYSIS_CHARS)["truncated"] is False
+
+    def test_passport_requires_label_and_uppercase(self):
+        """#82: lowercase ids like id123456 or po123456 must never trigger PASSPORT."""
+        clean = detect_pii("Order po123456 and ticket id123456 reference item AB123456.")
+        assert "PASSPORT" not in clean["by_type"]
+
+        labelled_lower = detect_pii("Passport: ab123456")
+        assert "PASSPORT" not in labelled_lower["by_type"]
+
+        labelled = detect_pii("Passport No. AB123456")
+        assert labelled["by_type"].get("PASSPORT") == 1
 
 
 #: Five sentences, so a two-sentence summary has something to choose from.
@@ -136,9 +183,8 @@ class TestExtractiveSummary:
     def test_a_short_paginated_document_is_still_cleaned(self):
         """The short-text path returns the text as-is; it must still be clean.
 
-        This is the case the bug actually showed up in: a one-page invoice has
-        too few sentences to rank, so the summariser hands the text straight
-        back — markers included.
+        A one-page invoice has too few sentences to rank, so the summariser hands
+        the text straight back, markers included.
         """
         assert "--- Page" not in summarise("--- Page 1 ---\nTotal due: $8,385.00.").text
 
@@ -195,14 +241,11 @@ class TestVerbatimIsDistinguishedFromSummarised:
         assert summary.text == ""
 
     def test_the_summarizer_reports_the_same_distinction_directly(self):
-        """``summarize()`` keeps returning a string for its existing callers."""
         from backend.services.summarization_service import ExtractiveSummarizer
 
         summariser = ExtractiveSummarizer()
 
-        assert summariser.summarize(PROSE, num_sentences=2) == (
-            summariser.summarize_detailed(PROSE, num_sentences=2).text
-        )
+        assert not summariser.summarize_detailed(PROSE, num_sentences=2).is_verbatim
         assert summariser.summarize_detailed("Short.", num_sentences=3).is_verbatim
 
 
@@ -265,9 +308,8 @@ class TestInsightsReachTheDocument:
     def test_a_tabular_document_is_labelled_verbatim(self, client, auth_headers):
         """The whole point, end to end: a short document says it was not cut.
 
-        Before this, a receipt's "summary" was the receipt, and nothing in the
-        response, the UI or the Markdown export distinguished that from a
-        document that had actually been summarised.
+        A receipt's "summary" is the receipt, which the response must tell apart
+        from a document that was actually summarised.
         """
         receipt = "RECEIPT\nItem Qty Price\nWidget 2 $4.00\nTOTAL $8.00\n"
         document_id = _upload_and_wait(client, auth_headers, "receipt.txt", receipt)

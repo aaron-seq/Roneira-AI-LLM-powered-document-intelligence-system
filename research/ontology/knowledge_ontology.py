@@ -200,6 +200,30 @@ class KnowledgeOntology:
         """Generate unique relation ID."""
         return f"rel_{uuid.uuid4().hex[:12]}"
 
+    def _index_node(self, node: OntologyNode) -> None:
+        """Make a node findable by its names and under its parent."""
+        for name in (node.name, *node.aliases):
+            self._name_index[name.lower()] = node.node_id
+        if node.parent_id:
+            self._parent_index[node.parent_id].append(node.node_id)
+
+    def _unindex_node(self, node: OntologyNode) -> None:
+        """Undo `_index_node`, except for names another node has taken since."""
+        for name in (node.name, *node.aliases):
+            if self._name_index.get(name.lower()) == node.node_id:
+                del self._name_index[name.lower()]
+        siblings = self._parent_index.get(node.parent_id, [])
+        if node.node_id in siblings:
+            siblings.remove(node.node_id)
+
+    def _index_relation(self, relation: OntologyRelation) -> None:
+        """List a relation under its two nodes, both ways if it applies both ways."""
+        self._relations_from[relation.source_id].append(relation.relation_id)
+        self._relations_to[relation.target_id].append(relation.relation_id)
+        if relation.bidirectional:
+            self._relations_from[relation.target_id].append(relation.relation_id)
+            self._relations_to[relation.source_id].append(relation.relation_id)
+
     def _initialize_core_concepts(self) -> None:
         """Initialize core domain concepts."""
         for concept_name, concept_data in self.CORE_CONCEPTS.items():
@@ -261,14 +285,7 @@ class KnowledgeOntology:
         )
 
         self.nodes[node_id] = node
-        self._name_index[name.lower()] = node_id
-
-        if parent_id:
-            self._parent_index[parent_id].append(node_id)
-
-        # Index aliases
-        for alias in node.aliases:
-            self._name_index[alias.lower()] = node_id
+        self._index_node(node)
 
         logger.debug(f"Added node: {name} ({node_type.value})")
         return node
@@ -323,22 +340,25 @@ class KnowledgeOntology:
         if not node:
             return None
 
+        reindex = not kwargs.keys().isdisjoint({"name", "aliases", "parent_id"})
+        if reindex:
+            self._unindex_node(node)
+
         for key, value in kwargs.items():
             if hasattr(node, key):
                 setattr(node, key, value)
 
+        if reindex:
+            self._index_node(node)
+
         return node
 
     def remove_node(self, node_id: str) -> bool:
-        """Remove a node and its relations."""
+        """Remove a node and its relations. Its children become root nodes."""
         if node_id not in self.nodes:
             return False
 
-        node = self.nodes[node_id]
-
-        # Remove from name index
-        if node.name.lower() in self._name_index:
-            del self._name_index[node.name.lower()]
+        self._unindex_node(self.nodes[node_id])
 
         # Remove related relations
         for rel_id in list(self._relations_from.get(node_id, [])):
@@ -346,9 +366,9 @@ class KnowledgeOntology:
         for rel_id in list(self._relations_to.get(node_id, [])):
             self.remove_relation(rel_id)
 
-        # Remove from parent index
-        if node.parent_id and node_id in self._parent_index.get(node.parent_id, []):
-            self._parent_index[node.parent_id].remove(node_id)
+        for child_id in self._parent_index.pop(node_id, []):
+            if child_id in self.nodes:
+                self.nodes[child_id].parent_id = None
 
         del self.nodes[node_id]
         logger.debug(f"Removed node: {node_id}")
@@ -390,12 +410,7 @@ class KnowledgeOntology:
         )
 
         self.relations[relation_id] = relation
-        self._relations_from[source_id].append(relation_id)
-        self._relations_to[target_id].append(relation_id)
-
-        if bidirectional:
-            self._relations_from[target_id].append(relation_id)
-            self._relations_to[source_id].append(relation_id)
+        self._index_relation(relation)
 
         logger.debug(
             f"Added relation: {source_id} --{relation_type.value}--> {target_id}"
@@ -413,11 +428,10 @@ class KnowledgeOntology:
 
         relation = self.relations[relation_id]
 
-        # Remove from indices
-        if relation_id in self._relations_from.get(relation.source_id, []):
-            self._relations_from[relation.source_id].remove(relation_id)
-        if relation_id in self._relations_to.get(relation.target_id, []):
-            self._relations_to[relation.target_id].remove(relation_id)
+        # A bidirectional relation is listed under both nodes in both indices
+        for index in (self._relations_from, self._relations_to):
+            for node_id in (relation.source_id, relation.target_id):
+                index[node_id] = [r for r in index[node_id] if r != relation_id]
 
         del self.relations[relation_id]
         return True
@@ -459,6 +473,9 @@ class KnowledgeOntology:
         """
         Get hierarchical tree structure starting from a node.
 
+        A branch ends with "truncated" at the maximum depth, and where a node
+        turns up again below itself.
+
         Args:
             root_id: Root node ID
             max_depth: Maximum depth to traverse
@@ -470,21 +487,22 @@ class KnowledgeOntology:
         if not root:
             return {}
 
-        def build_tree(node: OntologyNode, depth: int) -> Dict[str, Any]:
-            if depth >= max_depth:
+        def build_tree(node: OntologyNode, above: Set[str]) -> Dict[str, Any]:
+            if len(above) >= max_depth or node.node_id in above:
                 return {"name": node.name, "truncated": True}
 
             children = self.get_children(node.node_id)
+            path = above | {node.node_id}
 
             return {
                 "id": node.node_id,
                 "name": node.name,
                 "type": node.node_type.value,
                 "description": node.description,
-                "children": [build_tree(child, depth + 1) for child in children],
+                "children": [build_tree(child, path) for child in children],
             }
 
-        return build_tree(root, 0)
+        return build_tree(root, set())
 
     def find_related_concepts(
         self,
@@ -652,23 +670,22 @@ class KnowledgeOntology:
         return stats
 
     def _calculate_max_depth(self) -> int:
-        """Calculate maximum depth of ontology hierarchy."""
-        max_depth = 0
+        """Count the levels of the hierarchy, from the nodes that have no parent.
 
-        # Find root nodes (no parent)
-        roots = [n for n in self.nodes.values() if n.parent_id is None]
+        Works level by level and visits a node once, so neither a cycle nor a
+        very deep tree can exhaust the call stack.
+        """
+        level = {n.node_id for n in self.nodes.values() if n.parent_id not in self.nodes}
+        visited: Set[str] = set()
+        depth = 0
 
-        def get_depth(node_id: str, current_depth: int) -> int:
-            children = self._parent_index.get(node_id, [])
-            if not children:
-                return current_depth
-            return max(get_depth(child_id, current_depth + 1) for child_id in children)
+        while level:
+            depth += 1
+            visited |= level
+            children = {c.node_id for parent in level for c in self.get_children(parent)}
+            level = children - visited
 
-        for root in roots:
-            depth = get_depth(root.node_id, 1)
-            max_depth = max(max_depth, depth)
-
-        return max_depth
+        return depth
 
     def export_json(self, output_path: str) -> str:
         """Export ontology to JSON file."""
@@ -817,16 +834,13 @@ class KnowledgeOntology:
         for node_data in data.get("nodes", []):
             node = OntologyNode.from_dict(node_data)
             ontology.nodes[node.node_id] = node
-            ontology._name_index[node.name.lower()] = node.node_id
-            if node.parent_id:
-                ontology._parent_index[node.parent_id].append(node.node_id)
+            ontology._index_node(node)
 
         # Load relations
         for rel_data in data.get("relations", []):
             relation = OntologyRelation.from_dict(rel_data)
             ontology.relations[relation.relation_id] = relation
-            ontology._relations_from[relation.source_id].append(relation.relation_id)
-            ontology._relations_to[relation.target_id].append(relation.relation_id)
+            ontology._index_relation(relation)
 
         logger.info(f"Loaded ontology from {input_path}")
         return ontology

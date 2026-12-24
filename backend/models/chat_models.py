@@ -5,9 +5,24 @@ Pydantic models for chat completion, RAG retrieval,
 and document indexing API endpoints.
 """
 
+import json
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from backend.common.helpers import MAX_TEXT_CHARS
+from backend.core.config import get_settings
+
+#: Characters of a search query. Chat refuses a longer message too.
+MAX_QUERY_LENGTH = 10_000
+
+#: Metadata of an indexed document. Every search result repeats it.
+MAX_METADATA_CHARS = 10_000
+
+_WAITING = (
+    "How many of your documents were not searched, because they are still being "
+    "processed or prepared for search."
+)
 
 # ============ Chat Models ============
 
@@ -35,7 +50,11 @@ class ChatRequest(BaseModel):
     use_rag: bool = Field(True, description="Whether to use RAG for context")
     rag_top_k: int = Field(5, description="Number of chunks to retrieve", ge=1, le=20)
     document_id: Optional[str] = Field(None, description="Filter to specific document")
-    stream: bool = Field(False, description="Stream response")
+    truncate_history_to: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Trim session history to this many messages before sending",
+    )
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -82,6 +101,10 @@ class ChatResponse(BaseModel):
             "False means the model answered without supporting sources."
         ),
     )
+    answer_truncated: bool = Field(
+        default=False,
+        description="True when the model stopped at its length limit mid-answer.",
+    )
     embeddings_are_real: bool = Field(
         default=False,
         description=(
@@ -89,6 +112,7 @@ class ChatResponse(BaseModel):
             "embedding model was available; treat sources as unreliable."
         ),
     )
+    documents_waiting: int = Field(default=0, description=_WAITING)
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -115,7 +139,9 @@ class ChatResponse(BaseModel):
 class SearchRequest(BaseModel):
     """Request for semantic search."""
 
-    query: str = Field(..., description="Search query", min_length=1)
+    query: str = Field(
+        ..., description="Search query", min_length=1, max_length=MAX_QUERY_LENGTH
+    )
     top_k: int = Field(5, description="Number of results", ge=1, le=50)
     document_id: Optional[str] = Field(None, description="Filter to specific document")
     min_score: float = Field(0.0, description="Minimum similarity score", ge=0, le=1)
@@ -147,6 +173,7 @@ class SearchResponse(BaseModel):
         default=False,
         description="False when results come from placeholder vectors.",
     )
+    documents_waiting: int = Field(default=0, description=_WAITING)
 
 
 class IndexDocumentRequest(BaseModel):
@@ -156,10 +183,63 @@ class IndexDocumentRequest(BaseModel):
         default=None,
         description="Ignored; the document is identified by the URL path.",
     )
-    content: str = Field(..., description="Document content to index", min_length=1)
-    metadata: Optional[Dict[str, Any]] = Field(None, description="Optional metadata")
-    chunk_size: int = Field(1000, description="Chunk size for splitting", ge=100, le=5000)
-    chunk_overlap: int = Field(200, description="Overlap between chunks", ge=0, le=1000)
+    content: Optional[str] = Field(
+        default=None,
+        description=(
+            "Text that replaces the document's own; its summary, word count and "
+            "other analysis are made again. Left out: the stored text is indexed"
+        ),
+        max_length=MAX_TEXT_CHARS,
+    )
+    metadata: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "Returned with each search result from this document. At most "
+            f"{MAX_METADATA_CHARS:,} characters as JSON"
+        ),
+    )
+    chunk_size: Optional[int] = Field(
+        None, description="Chunk size; the server's when left out", ge=100, le=5000
+    )
+    chunk_overlap: Optional[int] = Field(
+        None,
+        description="Overlap between chunks; the server's or less when left out",
+        ge=0,
+        le=1000,
+    )
+
+    @field_validator("metadata")
+    @classmethod
+    def _limit_metadata(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if value and len(json.dumps(value, ensure_ascii=False)) > MAX_METADATA_CHARS:
+            raise ValueError(
+                f"metadata may take at most {MAX_METADATA_CHARS:,} characters"
+            )
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def _reject_blank_content(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not value.strip():
+            raise ValueError("content must not be empty when provided")
+        return value
+
+    @model_validator(mode="after")
+    def _fill_in_and_check_chunk_settings(self) -> "IndexDocumentRequest":
+        settings = get_settings()
+        if self.chunk_size is None:
+            self.chunk_size = settings.chunk_size
+        if self.chunk_overlap is None:
+            # A small chunk gets the same share of overlap as a normal one.
+            share = self.chunk_size * settings.chunk_overlap // settings.chunk_size
+            self.chunk_overlap = min(settings.chunk_overlap, share)
+        elif self.chunk_overlap > self.chunk_size // 2:
+            # Nearly as large as the chunk, it would store every word many times.
+            raise ValueError(
+                f"chunk_overlap ({self.chunk_overlap}) may be at most half of "
+                f"chunk_size ({self.chunk_size})"
+            )
+        return self
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -191,16 +271,6 @@ class ConversationHistoryResponse(BaseModel):
     session_id: str
     messages: List[ChatMessageModel]
     message_count: int
-
-
-class SessionSummaryResponse(BaseModel):
-    """Summary of a conversation session."""
-
-    session_id: str
-    exists: bool
-    message_count: int = 0
-    created_at: Optional[str] = None
-    updated_at: Optional[str] = None
 
 
 # ============ Statistics Models ============

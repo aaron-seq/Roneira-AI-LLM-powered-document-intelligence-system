@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 try:
@@ -30,6 +32,12 @@ EXIT_OK = 0
 EXIT_UNREACHABLE = 2
 EXIT_AUTH_FAILED = 3
 EXIT_SOME_FAILED = 4
+
+#: Seconds between status checks. The API allows 60 requests a minute by default,
+#: and checking twice a second would use that up on one slow document.
+POLL_SECONDS = 1.5
+#: Wait after a 429 that does not say for how long.
+DEFAULT_RETRY_SECONDS = 30.0
 
 
 def parse_args() -> argparse.Namespace:
@@ -86,6 +94,20 @@ def check_capabilities(client: httpx.Client) -> None:
         print()
 
 
+def retry_after(response: httpx.Response) -> float:
+    """Seconds to wait after a 429. The header is a number or an HTTP date."""
+    value = response.headers.get("Retry-After", "")
+    if value.isdecimal():
+        return int(value) + 1
+    try:
+        when = parsedate_to_datetime(value)
+    except ValueError:
+        return DEFAULT_RETRY_SECONDS
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds()) + 1
+
+
 def upload(
     client: httpx.Client, path: Path, headers: dict, max_retries: int = 3
 ) -> str | None:
@@ -107,8 +129,8 @@ def upload(
             return response.json()["document_id"]
 
         if response.status_code == 429 and attempt < max_retries:
-            wait = int(response.headers.get("Retry-After", "30")) + 1
-            print(f"  rate limited — waiting {wait}s before retrying {path.name}")
+            wait = retry_after(response)
+            print(f"  rate limited — waiting {wait:.0f}s before retrying {path.name}")
             time.sleep(wait)
             continue
 
@@ -124,15 +146,28 @@ def upload(
 
 def wait_for(
     client: httpx.Client, document_id: str, headers: dict, timeout: float
-) -> str:
-    """Poll until the document reaches a terminal state."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        body = client.get(f"/api/documents/{document_id}/status", headers=headers).json()
-        if body["status"] in ("completed", "failed"):
-            return body["status"]
-        time.sleep(0.5)
-    return "timeout"
+) -> tuple[str, str]:
+    """Poll until processing ends, and return the outcome and the reason for it.
+
+    The outcome is ``completed``, ``failed`` or ``timeout``.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        response = client.get(f"/api/documents/{document_id}/status", headers=headers)
+        delay = POLL_SECONDS
+        if response.status_code == 429:
+            delay = retry_after(response)
+        elif response.status_code != 200:
+            return "failed", f"the status check returned {response.status_code}"
+        else:
+            body = response.json()
+            if body["status"] in ("completed", "failed"):
+                return body["status"], body.get("error") or ""
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "timeout", f"not finished after {timeout:.0f}s"
+        time.sleep(min(delay, remaining))
 
 
 def main() -> int:
@@ -164,46 +199,46 @@ def main() -> int:
                 queued.append((document_id, path))
                 print(f"  {path.name}: queued")
 
+        rejected = len(files) - len(queued)
         if args.no_wait:
-            print(f"\n{len(queued)} document(s) queued.")
-            return EXIT_OK
+            print(f"\n{len(queued)} document(s) queued, {rejected} rejected.")
+            return EXIT_SOME_FAILED if rejected else EXIT_OK
 
         print("\nProcessing…\n")
         completed = failed = 0
         for document_id, path in queued:
-            status = wait_for(client, document_id, headers, args.timeout)
+            status, reason = wait_for(client, document_id, headers, args.timeout)
             if status == "completed":
                 completed += 1
                 print(f"  {path.name}: indexed")
             else:
                 failed += 1
-                detail = client.get(
-                    f"/api/documents/{document_id}/status", headers=headers
-                ).json()
-                print(f"  {path.name}: {status} — {detail.get('error', '')}")
+                print(f"  {path.name}: {status} — {reason}")
 
-        print(
-            f"\n{completed} indexed, {failed} failed, {len(files) - len(queued)} rejected"
-        )
+        print(f"\n{completed} indexed, {failed} failed, {rejected} rejected")
 
         if completed:
-            stats = client.get("/api/rag/stats", headers=headers).json()
-            chunks = stats.get("vector_store", {}).get("document_count", 0)
-            print(f"{chunks} searchable chunks in the index.")
+            response = client.get("/api/rag/stats", headers=headers)
+            if response.status_code == 200:
+                stats = response.json()
+                chunks = stats.get("vector_store", {}).get("document_count", 0)
+                print(f"{chunks} searchable chunks in the index.")
 
-            if not stats.get("embeddings_are_real"):
-                print(
-                    "\nNote: search is keyword-only. Install sentence-transformers "
-                    "for semantic matching."
-                )
+                if not stats.get("embeddings_are_real"):
+                    print(
+                        "\nNote: search is keyword-only. The embeddings entry in "
+                        f"{args.url}/api/health says why."
+                    )
+            else:
+                print(f"Index statistics unavailable ({response.status_code}).")
 
-            print("\nTry:")
+            print("\nTry, with TOKEN set as in the README:")
             print(f"  curl -X POST {args.url}/api/search \\")
-            print(f'    -H "Authorization: Bearer {token[:16]}…" \\')
+            print('    -H "Authorization: Bearer $TOKEN" \\')
             print('    -H "Content-Type: application/json" \\')
             print("""    -d '{"query":"total amount due","top_k":3}'""")
 
-        return EXIT_SOME_FAILED if failed else EXIT_OK
+        return EXIT_SOME_FAILED if failed or rejected else EXIT_OK
 
 
 if __name__ == "__main__":

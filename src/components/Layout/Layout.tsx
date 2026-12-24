@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
+import { ErrorBoundary } from 'react-error-boundary';
 import {
     Box,
     Drawer,
@@ -18,17 +19,18 @@ import {
     Divider,
     Tooltip,
 } from '@mui/material';
-import {
-    Dashboard as DashboardIcon,
-    UploadFile as UploadFileIcon,
-    ForumOutlined as ChatIcon,
-    Menu as MenuIcon,
-    LogoutOutlined as LogoutIcon,
-} from '@mui/icons-material';
+import ChatIcon from '@mui/icons-material/ForumOutlined';
+import DashboardIcon from '@mui/icons-material/Dashboard';
+import LogoutIcon from '@mui/icons-material/LogoutOutlined';
+import MenuIcon from '@mui/icons-material/Menu';
+import UploadFileIcon from '@mui/icons-material/UploadFile';
 import { microLabel } from '../../../theme';
 import { useAuth } from '../../contexts/AuthContext';
+import ErrorFallback from '../Error/ErrorFallback';
 
 const DRAWER_WIDTH = 232;
+// The bar and the spacers under it must match; AIChat's height is built on these.
+const TOOLBAR_HEIGHT = { xs: 56, md: 60 };
 
 // Chat was reachable only by typing the URL: the product's central feature had
 // no way in. Ordered by how the work actually goes — add documents, ask about
@@ -54,7 +56,7 @@ const Layout = () => {
 
     const nav = (
         <>
-            <Toolbar />
+            <Toolbar sx={{ minHeight: TOOLBAR_HEIGHT }} />
             <Box sx={{ px: 2, pt: 2, pb: 1 }}>
                 <Typography sx={microLabel}>Workspace</Typography>
             </Box>
@@ -64,6 +66,9 @@ const Layout = () => {
                         <ListItemButton
                             onClick={() => go(item.path)}
                             selected={location.pathname.startsWith(item.path)}
+                            aria-current={
+                                location.pathname.startsWith(item.path) ? 'page' : undefined
+                            }
                         >
                             <ListItemIcon sx={{ minWidth: 34 }}>{item.icon}</ListItemIcon>
                             <ListItemText
@@ -86,7 +91,7 @@ const Layout = () => {
     );
 
     return (
-        <Box sx={{ display: 'flex', minHeight: '100vh' }}>
+        <Box sx={{ display: 'flex', minHeight: '100dvh' }}>
             <CssBaseline />
 
             {/* Keyboard users should not have to tab through the whole sidebar
@@ -115,7 +120,7 @@ const Layout = () => {
             </Box>
 
             <AppBar position="fixed" sx={{ zIndex: theme.zIndex.drawer + 1 }}>
-                <Toolbar sx={{ gap: 1, minHeight: { xs: 56, md: 60 } }}>
+                <Toolbar sx={{ gap: 1, minHeight: TOOLBAR_HEIGHT }}>
                     {!isDesktop && (
                         <IconButton
                             edge="start"
@@ -145,9 +150,7 @@ const Layout = () => {
                 </Toolbar>
             </AppBar>
 
-            {/* Permanent on desktop, temporary on mobile. The previous drawer
-                was permanent at every width, so on a phone it took a third of
-                the screen and could not be dismissed. */}
+            {/* Temporary on a phone, where it would take a third of the screen. */}
             <Drawer
                 variant={isDesktop ? 'permanent' : 'temporary'}
                 open={isDesktop || mobileOpen}
@@ -176,8 +179,15 @@ const Layout = () => {
                     p: { xs: 2, md: 3 },
                 }}
             >
-                <Toolbar />
-                <Outlet />
+                <Toolbar sx={{ minHeight: TOOLBAR_HEIGHT }} />
+                {/* A page that crashes keeps the navigation, and moving to
+                    another page clears the error. */}
+                <ErrorBoundary
+                    FallbackComponent={ErrorFallback}
+                    resetKeys={[location.pathname]}
+                >
+                    <Outlet />
+                </ErrorBoundary>
             </Box>
         </Box>
     );

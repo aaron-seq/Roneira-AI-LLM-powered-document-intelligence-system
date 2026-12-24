@@ -4,20 +4,13 @@ Tests for Ontology Module
 Unit tests for Task 3: Prompt & Ontology Creation
 """
 
-import pytest
 import json
-from pathlib import Path
-
-# Add src to path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from research.ontology import (
     KnowledgeOntology,
+    NodeType,
     OntologyNode,
     OntologyRelation,
-    NodeType,
     RelationType,
 )
 
@@ -26,11 +19,16 @@ class TestKnowledgeOntology:
     """Tests for KnowledgeOntology class."""
 
     def test_ontology_initialization(self):
-        """Test ontology initializes with core concepts."""
+        """Every core concept exists once, under its category."""
         ontology = KnowledgeOntology("test")
 
         assert ontology.name == "test"
-        assert len(ontology.nodes) > 0  # Core concepts initialized
+        for category, data in KnowledgeOntology.CORE_CONCEPTS.items():
+            node = ontology.get_node_by_name(category)
+            children = [child.name for child in ontology.get_children(node.node_id)]
+            assert children == data["children"]
+        assert len(ontology.nodes) == 3 + 4 + 5 + 5
+        assert len(ontology.relations) == 4 + 5 + 5
 
     def test_ontology_initialization_without_core(self):
         """Test ontology without core concepts."""
@@ -96,22 +94,85 @@ class TestKnowledgeOntology:
         assert node.name == "Machine Learning"
 
     def test_update_node(self):
-        """Test updating a node."""
+        """A changed name, alias or parent is found under its new value."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
+        root = ontology.add_category("Root")
+        node = ontology.add_node("Old", NodeType.ENTITY, "Before", aliases=["O"])
 
-        node = ontology.add_entity("Test", "Old description")
-        updated = ontology.update_node(node.node_id, description="New description")
+        updated = ontology.update_node(
+            node.node_id,
+            description="After",
+            name="New",
+            aliases=["N"],
+            parent_id=root.node_id,
+        )
 
-        assert updated.description == "New description"
+        assert updated is node
+        assert node.description == "After"
+        assert ontology.get_node_by_name("new") is node
+        assert ontology.get_node_by_name("n") is node
+        assert ontology.get_node_by_name("old") is None
+        assert ontology.get_node_by_name("o") is None
+        assert ontology.get_children(root.node_id) == [node]
+        assert ontology.update_node("nonexistent", name="x") is None
 
     def test_remove_node(self):
-        """Test removing a node."""
+        """Removing a node also removes its relations and all of its names."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
+        ml = ontology.add_node("Machine Learning", NodeType.ENTITY, aliases=["ML"])
+        ai = ontology.add_entity("AI", "Artificial Intelligence")
+        relation = ontology.add_relation(
+            ml.node_id, ai.node_id, RelationType.RELATES_TO, bidirectional=True
+        )
 
-        node = ontology.add_entity("Test", "Description")
-        assert ontology.remove_node(node.node_id)
-        assert node.node_id not in ontology.nodes
+        assert ontology.remove_node(ml.node_id)
+
+        assert list(ontology.nodes) == [ai.node_id]
+        assert ontology.get_relation(relation.relation_id) is None
+        assert ontology.get_relations_from(ai.node_id) == []
+        assert ontology.get_node_by_name("ML") is None
+        assert set(ontology._name_index) == {"ai"}
+        assert not any(ontology._relations_from.values())
+        assert not any(ontology._relations_to.values())
         assert not ontology.remove_node("nonexistent")
+
+    def test_remove_node_keeps_a_name_that_another_node_uses(self):
+        ontology = KnowledgeOntology("test", auto_init_core=False)
+        first = ontology.add_entity("Python", "The snake")
+        second = ontology.add_entity("Python", "The language")
+
+        ontology.remove_node(first.node_id)
+
+        assert ontology.get_node_by_name("python") is second
+
+    def test_remove_node_turns_its_children_into_roots(self):
+        """A child must not point at a parent that is gone."""
+        ontology = KnowledgeOntology("test", auto_init_core=False)
+        ontology.add_category("Technology")
+        ai = ontology.add_concept("AI", parent_name="Technology")
+        ontology.add_concept("ML", parent_name="AI")
+        assert ontology.get_statistics().max_depth == 3
+
+        ontology.remove_node(ontology.get_node_by_name("Technology").node_id)
+
+        assert ai.parent_id is None
+        assert ontology.get_statistics().max_depth == 2
+        assert [n.name for n in ontology.get_children(ai.node_id)] == ["ML"]
+
+    def test_remove_relation_clears_both_directions(self):
+        ontology = KnowledgeOntology("test", auto_init_core=False)
+        a = ontology.add_entity("A")
+        b = ontology.add_entity("B")
+        relation = ontology.add_relation(
+            a.node_id, b.node_id, RelationType.SYNONYM, bidirectional=True
+        )
+        assert ontology.get_relations_from(b.node_id) == [relation]
+
+        assert ontology.remove_relation(relation.relation_id)
+
+        assert not any(ontology._relations_from.values())
+        assert not any(ontology._relations_to.values())
+        assert not ontology.remove_relation(relation.relation_id)
 
     def test_add_relation(self):
         """Test adding a relation."""
@@ -157,86 +218,168 @@ class TestKnowledgeOntology:
         assert relations[0].source_id == ml.node_id
 
     def test_get_children(self):
-        """Test getting children of a node."""
+        """Direct children only, in the order they were added."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
-
         parent = ontology.add_category("Technology", "Tech")
-        child1 = ontology.add_concept("AI", "AI", parent_name="Technology")
-        child2 = ontology.add_concept("ML", "ML", parent_name="Technology")
+        ontology.add_concept("AI", "AI", parent_name="Technology")
+        ontology.add_concept("Web", "Web", parent_name="Technology")
+        ontology.add_concept("ML", "ML", parent_name="AI")
 
         children = ontology.get_children(parent.node_id)
 
-        assert len(children) == 2
+        assert [child.name for child in children] == ["AI", "Web"]
 
     def test_get_hierarchy(self):
-        """Test getting hierarchy tree."""
+        """The tree nests children and stops at the depth asked for."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
-
         root = ontology.add_category("Root", "Root node")
         child = ontology.add_node("Child", NodeType.CONCEPT, parent_id=root.node_id)
+        leaf = ontology.add_node("Leaf", NodeType.ENTITY, parent_id=child.node_id)
 
-        hierarchy = ontology.get_hierarchy(root.node_id)
-
-        assert hierarchy["name"] == "Root"
-        assert len(hierarchy["children"]) == 1
+        assert ontology.get_hierarchy("root") == {
+            "id": root.node_id,
+            "name": "Root",
+            "type": "category",
+            "description": "Root node",
+            "children": [
+                {
+                    "id": child.node_id,
+                    "name": "Child",
+                    "type": "concept",
+                    "description": "",
+                    "children": [
+                        {
+                            "id": leaf.node_id,
+                            "name": "Leaf",
+                            "type": "entity",
+                            "description": "",
+                            "children": [],
+                        }
+                    ],
+                }
+            ],
+        }
+        assert ontology.get_hierarchy("root", max_depth=1)["children"] == [
+            {"name": "Child", "truncated": True}
+        ]
+        assert ontology.get_hierarchy("unknown") == {}
 
     def test_find_related_concepts(self):
-        """Test finding related concepts."""
+        """Both directions count, up to the depth and types asked for."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
-
         ml = ontology.add_entity("Machine Learning", "ML")
         ai = ontology.add_entity("Artificial Intelligence", "AI")
         dl = ontology.add_entity("Deep Learning", "DL")
-
+        cnn = ontology.add_entity("CNN", "Convolutional network")
         ontology.add_relation(ml.node_id, ai.node_id, RelationType.IS_A)
         ontology.add_relation(dl.node_id, ml.node_id, RelationType.IS_A)
+        ontology.add_relation(cnn.node_id, dl.node_id, RelationType.PART_OF)
 
-        related = ontology.find_related_concepts("Machine Learning", depth=2)
+        def names(**options):
+            found = ontology.find_related_concepts("machine learning", **options)
+            return [node.name for node in found]
 
-        assert len(related) >= 2  # AI and DL
+        assert names(depth=1) == ["Artificial Intelligence", "Deep Learning"]
+        assert names(depth=2) == ["Artificial Intelligence", "Deep Learning", "CNN"]
+        assert names(depth=2, relation_types=[RelationType.PART_OF]) == []
 
     def test_find_path(self):
-        """Test finding path between nodes."""
+        """The shortest path wins, and an unconnected node has none."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
+        nodes = {name: ontology.add_entity(name) for name in "ABCDE"}
+        for source, target in ("AB", "BC", "CD", "AD"):
+            ontology.add_relation(
+                nodes[source].node_id, nodes[target].node_id, RelationType.RELATES_TO
+            )
 
-        a = ontology.add_entity("A", "Node A")
-        b = ontology.add_entity("B", "Node B")
-        c = ontology.add_entity("C", "Node C")
-
-        ontology.add_relation(a.node_id, b.node_id, RelationType.RELATES_TO)
-        ontology.add_relation(b.node_id, c.node_id, RelationType.RELATES_TO)
-
-        path = ontology.find_path("A", "C")
-
-        assert path is not None
-        assert len(path) == 3
+        assert [n.name for n in ontology.find_path("A", "C")] == ["A", "B", "C"]
+        assert [n.name for n in ontology.find_path("D", "A")] == ["D", "A"]
+        assert ontology.find_path("A", "E") is None
 
     def test_get_context_for_concept(self):
-        """Test generating RAG context."""
+        """The text gives the concept, its properties and its relations."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
+        ml = ontology.add_entity("Machine Learning", "Learns from data", {"since": 1959})
+        ai = ontology.add_entity("AI", "Thinks")
+        ontology.add_relation(ml.node_id, ai.node_id, RelationType.IS_A)
 
-        ml = ontology.add_entity(
-            "Machine Learning",
-            "ML is a subset of AI enabling systems to learn from data",
-        )
-
-        context = ontology.get_context_for_concept("Machine Learning")
-
-        assert "Machine Learning" in context
-        assert "subset of AI" in context
+        assert ontology.get_context_for_concept("Machine Learning").splitlines() == [
+            "Machine Learning: Learns from data",
+            "  - since: 1959",
+            "",
+            "Related concepts:",
+            "  - AI (is_a): Thinks",
+        ]
+        assert ontology.get_context_for_concept("unknown") == ""
 
     def test_get_statistics(self):
-        """Test getting ontology statistics."""
+        """Counts by type, depth of the tree and relations per node."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
+        root = ontology.add_category("Root")
+        child = ontology.add_concept("Child", parent_name="Root")
+        ontology.add_concept("Leaf", parent_name="Child")
+        ontology.add_entity("Loose")
+        ontology.add_relation(child.node_id, root.node_id, RelationType.IS_A)
 
-        ontology.add_entity("E1", "Entity 1")
-        ontology.add_concept("C1", "Concept 1")
+        assert ontology.get_statistics().to_dict() == {
+            "total_nodes": 4,
+            "total_relations": 1,
+            "nodes_by_type": {"category": 1, "concept": 2, "entity": 1},
+            "relations_by_type": {"is_a": 1},
+            "max_depth": 3,
+            "avg_relations_per_node": 0.25,
+        }
 
-        stats = ontology.get_statistics()
+    def test_a_cycle_in_the_hierarchy_ends(self, tmp_path):
+        """A file, or an edited node, can make two nodes each other's parent."""
+        ontology = KnowledgeOntology("test", auto_init_core=False)
+        root = ontology.add_category("Root")
+        child = ontology.add_concept("Child", parent_name="Root")
+        ontology.add_concept("Leaf", parent_name="Child")
+        ontology.update_node(root.node_id, parent_id=child.node_id)
+        path = str(tmp_path / "cycle.json")
+        ontology.export_json(path)
 
-        assert stats.total_nodes == 2
-        assert NodeType.ENTITY.value in stats.nodes_by_type
-        assert NodeType.CONCEPT.value in stats.nodes_by_type
+        for candidate in (ontology, KnowledgeOntology.from_json(path)):
+            tree = candidate.get_hierarchy("Root", max_depth=5000)
+            below = {c["name"]: c for c in tree["children"][0]["children"]}
+            assert set(below) == {"Root", "Leaf"}
+            assert below["Root"] == {"name": "Root", "truncated": True}
+            assert below["Leaf"]["children"] == []
+            # No node is a root any more, so the tree has no depth.
+            assert candidate.get_statistics().max_depth == 0
+
+    def test_depth_of_a_node_listed_twice_with_a_cycle(self, tmp_path):
+        """The second entry wins, and leaves the first one's parent link behind."""
+        nodes = [("a", "b"), ("b", "a"), ("a", None)]
+        path = tmp_path / "duplicate.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "nodes": [
+                        {
+                            "node_id": node_id,
+                            "name": node_id,
+                            "node_type": "concept",
+                            "parent_id": parent_id,
+                        }
+                        for node_id, parent_id in nodes
+                    ]
+                }
+            )
+        )
+
+        assert KnowledgeOntology.from_json(str(path)).get_statistics().max_depth == 2
+
+    def test_depth_of_a_very_deep_tree(self):
+        """Deeper than Python's recursion limit."""
+        ontology = KnowledgeOntology("test", auto_init_core=False)
+        parent_id = None
+        for i in range(3000):
+            node = ontology.add_node(f"n{i}", NodeType.CONCEPT, parent_id=parent_id)
+            parent_id = node.node_id
+
+        assert ontology.get_statistics().max_depth == 3000
 
     def test_export_json(self, tmp_path):
         """Test exporting to JSON."""
@@ -253,55 +396,82 @@ class TestKnowledgeOntology:
         assert len(data["nodes"]) == 1
 
     def test_export_rdf(self):
-        """Test exporting to RDF format."""
+        """One class per node and one triple per relation."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
-        ontology.add_entity("Machine Learning", "ML")
+        ml = ontology.add_entity("Machine Learning", "ML")
+        ai = ontology.add_entity("AI", "Broad field")
+        ontology.add_relation(ml.node_id, ai.node_id, RelationType.IS_A)
 
-        rdf = ontology.export_rdf()
+        lines = ontology.export_rdf().splitlines()
 
-        assert "@prefix" in rdf
-        assert "Machine_Learning" in rdf
+        assert "@prefix : <http://example.org/test#> ." in lines
+        at = lines.index(":Machine_Learning a owl:Class ;")
+        assert lines[at + 1] == '    rdfs:label "Machine Learning" ;'
+        assert lines[at + 2] == '    rdfs:comment "ML" .'
+        assert lines[-1] == ":Machine_Learning :isa :AI ."
 
     def test_visualize_dot(self):
-        """Test DOT visualization export."""
+        """One box per node, and a dashed edge for a weak relation."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
-
-        ml = ontology.add_entity("ML", "Machine Learning")
-        ai = ontology.add_entity("AI", "Artificial Intelligence")
+        ml = ontology.add_entity("ML")
+        ai = ontology.add_entity("AI")
         ontology.add_relation(ml.node_id, ai.node_id, RelationType.IS_A)
+        ontology.add_relation(
+            ai.node_id, ml.node_id, RelationType.CONTAINS, confidence=0.5
+        )
 
         dot = ontology.visualize_dot()
 
-        assert "digraph" in dot
-        assert "is_a" in dot
+        assert dot.startswith("digraph Ontology {")
+        assert dot.count("fillcolor=lightyellow") == 2
+        assert f'"{ml.node_id}" -> "{ai.node_id}" [label="is_a", style=solid];' in dot
+        assert (
+            f'"{ai.node_id}" -> "{ml.node_id}" [label="contains", style=dashed];' in dot
+        )
 
     def test_visualize_mermaid(self):
-        """Test Mermaid visualization export."""
+        """Categories, concepts and entities get different shapes."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
+        tech = ontology.add_category("Tech")
+        ai = ontology.add_concept("AI", parent_name="Tech")
+        bot = ontology.add_entity("Bot")
+        ontology.add_relation(ai.node_id, tech.node_id, RelationType.PART_OF)
 
-        ml = ontology.add_entity("ML", "Machine Learning")
-        ai = ontology.add_entity("AI", "Artificial Intelligence")
-        ontology.add_relation(ml.node_id, ai.node_id, RelationType.IS_A)
+        assert ontology.visualize_mermaid().splitlines() == [
+            "```mermaid",
+            "graph TD",
+            f'    {tech.node_id}["Tech"]',
+            f'    {ai.node_id}("AI")',
+            f'    {bot.node_id}{{"Bot"}}',
+            f"    {ai.node_id} -.->|part_of| {tech.node_id}",
+            "```",
+        ]
 
-        mermaid = ontology.visualize_mermaid()
-
-        assert "mermaid" in mermaid
-        assert "graph TD" in mermaid
-
-    def test_from_json(self, tmp_path):
-        """Test loading from JSON."""
-        # Create and export
+    def test_from_json_restores_every_way_to_find_a_node(self, tmp_path):
+        """Names, aliases, the tree and both directions of a relation."""
         ontology = KnowledgeOntology("test", auto_init_core=False)
-        node = ontology.add_entity("Test", "Description")
-
+        tech = ontology.add_category("Technology")
+        ml = ontology.add_node(
+            "Machine Learning", NodeType.CONCEPT, parent_id=tech.node_id, aliases=["ML"]
+        )
+        stats = ontology.add_entity("Statistics")
+        relation = ontology.add_relation(
+            ml.node_id, stats.node_id, RelationType.RELATES_TO, bidirectional=True
+        )
         output_path = str(tmp_path / "ontology.json")
         ontology.export_json(output_path)
 
-        # Load
         loaded = KnowledgeOntology.from_json(output_path)
 
         assert loaded.name == "test"
-        assert len(loaded.nodes) == 1
+        assert loaded.nodes == ontology.nodes
+        assert loaded.relations == ontology.relations
+        assert loaded.get_node_by_name("machine learning") == ml
+        assert loaded.get_node_by_name("ml") == ml
+        assert loaded.get_children(tech.node_id) == [ml]
+        for node in (ml, stats):
+            assert loaded.get_relations_from(node.node_id) == [relation]
+            assert loaded.get_relations_to(node.node_id) == [relation]
 
 
 class TestOntologyNode:

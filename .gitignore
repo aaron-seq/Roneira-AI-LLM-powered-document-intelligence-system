@@ -50,7 +50,6 @@ documents.db
 
 # Upload directories and temporary files
 uploads/
-processed/
 logs/
 temp/
 tmp/
@@ -160,7 +159,5 @@ dmypy.json
 chroma_db/
 htmlcov/
 
-# Recreated by scripts/demo_task1_catalog.py.
-/docs/roadmap/screenshots/task1_catalog_dashboard.html
-/docs/roadmap/screenshots/task1_quality_report.html
-/docs/roadmap/screenshots/task1_lineage_graph.html
+# Written by scripts/demo_task3_ontology.py.
+/docs/roadmap/screenshots/

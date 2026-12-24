@@ -14,24 +14,19 @@ This module implements Task 6 of the AI Developer Roadmap:
 import json
 import logging
 import math
+import re
 import statistics
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 logger = logging.getLogger(__name__)
 
 
-class MetricType(str, Enum):
-    """Types of evaluation metrics."""
-
-    RETRIEVAL = "retrieval"
-    GENERATION = "generation"
-    END_TO_END = "end_to_end"
-    PERFORMANCE = "performance"
-    COST = "cost"
+def _word_set(text: str) -> Set[str]:
+    """The distinct lower-case words of a text, without punctuation."""
+    return set(re.findall(r"\w+", text.lower()))
 
 
 @dataclass
@@ -96,6 +91,10 @@ class EvaluationSample:
     actual_answer: Optional[str] = None
     retrieved_contexts: List[str] = field(default_factory=list)
     ground_truth_contexts: List[str] = field(default_factory=list)
+    # Optional grades from 0 (irrelevant) to 1 (fully relevant), given by a
+    # person, in retrieved_contexts order. Not the retriever's own similarity
+    # scores: those would rate its ranking by itself. Ground truth without a
+    # grade counts as 1, so a larger grade would distort the score.
     relevance_scores: List[float] = field(default_factory=list)
     latency: float = 0.0
     metadata: Dict[str, Any] = field(default_factory=dict)
@@ -281,16 +280,19 @@ class RAGEvaluator:
         return result
 
     def _parse_sample(self, sample: Dict[str, Any]) -> EvaluationSample:
-        """Parse a raw sample dict into EvaluationSample."""
+        """Parse a raw sample dict into EvaluationSample.
+
+        A field may be missing or null: an exported dataset writes null.
+        """
         return EvaluationSample(
-            query=sample.get("query", ""),
+            query=sample.get("query") or "",
             expected_answer=sample.get("expected_answer"),
             actual_answer=sample.get("actual_answer"),
-            retrieved_contexts=sample.get("retrieved_contexts", []),
-            ground_truth_contexts=sample.get("ground_truth_contexts", []),
-            relevance_scores=sample.get("relevance_scores", []),
-            latency=sample.get("latency", 0.0),
-            metadata=sample.get("metadata", {}),
+            retrieved_contexts=sample.get("retrieved_contexts") or [],
+            ground_truth_contexts=sample.get("ground_truth_contexts") or [],
+            relevance_scores=sample.get("relevance_scores") or [],
+            latency=sample.get("latency") or 0.0,
+            metadata=sample.get("metadata") or {},
         )
 
     def evaluate_retrieval(
@@ -357,25 +359,33 @@ class RAGEvaluator:
         self,
         retrieved: List[str],
         relevant: set,
-        scores: List[float],
+        scores: Optional[List[Optional[float]]],
     ) -> float:
         """Calculate Normalized Discounted Cumulative Gain."""
         if not retrieved or not relevant:
             return 0.0
 
-        # DCG
-        dcg = 0.0
+        # Use one gain per context for both rankings. Unreturned ground truth
+        # remains in the ideal ranking with its binary relevance.
+        gains = dict.fromkeys(relevant, 1.0)
+        scores = scores or []
+        seen = set()
+        discounted = []
         for i, doc in enumerate(retrieved):
-            rel = 1.0 if doc in relevant else 0.0
-            if scores and i < len(scores):
-                rel = scores[i]
-            dcg += rel / math.log2(i + 2)  # i+2 because log_2(1) = 0
+            if doc in seen:
+                continue
+            seen.add(doc)
+            if i < len(scores) and scores[i] is not None:
+                gains[doc] = scores[i]
+            discounted.append(gains.setdefault(doc, 0.0) / math.log2(i + 2))
 
-        # Ideal DCG
-        ideal_rels = sorted([1.0] * len(relevant), reverse=True)
-        idcg = sum(rel / math.log2(i + 2) for i, rel in enumerate(ideal_rels))
-
-        return dcg / idcg if idcg > 0 else 0.0
+        # Add up both rankings with `sum`: its rounding differs from that of
+        # `+=`, which put a perfect ranking just above or below 1. Grades that
+        # are almost equal can still round past 1, hence the `min`.
+        dcg = sum(discounted)
+        ideal_gains = sorted(gains.values(), reverse=True)
+        idcg = sum(gain / math.log2(i + 2) for i, gain in enumerate(ideal_gains))
+        return min(1.0, dcg / idcg) if idcg > 0 else 0.0
 
     def evaluate_generation(
         self,
@@ -384,8 +394,11 @@ class RAGEvaluator:
         """
         Evaluate generation quality.
 
+        BLEU and ROUGE-L need an expected answer. Faithfulness and relevancy
+        do not: they compare the actual answer with its context and its query.
+
         Args:
-            samples: Evaluation samples with expected and actual answers
+            samples: Evaluation samples; those with no actual answer are skipped
 
         Returns:
             Dictionary of generation metrics
@@ -396,16 +409,16 @@ class RAGEvaluator:
         relevancy_scores = []
 
         for sample in samples:
-            if not sample.expected_answer or not sample.actual_answer:
+            if not sample.actual_answer:
                 continue
 
-            # BLEU score (simplified)
-            bleu = self._calculate_bleu(sample.expected_answer, sample.actual_answer)
-            bleu_scores.append(bleu)
-
-            # ROUGE-L score (simplified)
-            rouge = self._calculate_rouge_l(sample.expected_answer, sample.actual_answer)
-            rouge_scores.append(rouge)
+            if sample.expected_answer:
+                bleu_scores.append(
+                    self._calculate_bleu(sample.expected_answer, sample.actual_answer)
+                )
+                rouge_scores.append(
+                    self._calculate_rouge_l(sample.expected_answer, sample.actual_answer)
+                )
 
             # Faithfulness (context-based)
             faithfulness = self._calculate_faithfulness(
@@ -494,9 +507,8 @@ class RAGEvaluator:
         if not contexts or not answer:
             return 0.0
 
-        combined_context = " ".join(contexts).lower()
-        answer_words = set(answer.lower().split())
-        context_words = set(combined_context.split())
+        answer_words = _word_set(answer)
+        context_words = _word_set(" ".join(contexts))
 
         # Calculate overlap
         overlap = len(answer_words & context_words)
@@ -509,8 +521,8 @@ class RAGEvaluator:
         if not query or not answer:
             return 0.0
 
-        query_words = set(query.lower().split())
-        answer_words = set(answer.lower().split())
+        query_words = _word_set(query)
+        answer_words = _word_set(answer)
 
         # Remove common words
         stop_words = {
@@ -826,20 +838,26 @@ Return only the numeric score.
             "|--------|----------|----------|--------|",
         ]
 
+        # (row label, metric attribute, key used by `compare_systems`)
         metrics = [
-            ("MRR", "mrr"),
-            ("NDCG", "ndcg"),
-            ("Faithfulness", "faithfulness"),
-            ("Answer Relevancy", "answer_relevancy"),
-            ("Latency P50 (s)", "latency_p50"),
+            ("MRR", "mrr", "MRR"),
+            ("NDCG", "ndcg", "NDCG"),
+            ("Faithfulness", "faithfulness", "Faithfulness"),
+            ("Answer Relevancy", "answer_relevancy", "Answer Relevancy"),
+            ("Latency P50 (s)", "latency_p50", "Latency P50"),
         ]
 
-        for name, attr in metrics:
+        for label, attr, key in metrics:
             baseline = getattr(comparison.baseline_metrics, attr, 0)
             enhanced = getattr(comparison.enhanced_metrics, attr, 0)
-            change = comparison.improvement_pct.get(name, 0)
+            change = comparison.improvement_pct.get(key)
 
-            change_str = f"+{change:.1f}%" if change > 0 else f"{change:.1f}%"
-            lines.append(f"| {name} | {baseline:.3f} | {enhanced:.3f} | {change_str} |")
+            if change is None:
+                change_str = "n/a"  # no baseline to compare with
+            elif key == "Latency P50" and change != 0:
+                change_str = f"{abs(change):.1f}% {'faster' if change > 0 else 'slower'}"
+            else:
+                change_str = f"+{change:.1f}%" if change > 0 else f"{change:.1f}%"
+            lines.append(f"| {label} | {baseline:.3f} | {enhanced:.3f} | {change_str} |")
 
         return "\n".join(lines)

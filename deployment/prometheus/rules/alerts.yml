@@ -47,8 +47,8 @@ groups:
             Users are asking questions the index cannot answer. Check that
             documents finished processing and that the embedding model loaded.
 
-      # A silent, total quality collapse: placeholder vectors mean keyword-only
-      # matching, and users are never told from the UI alone.
+      # Search still works, but on keywords only. The UI says so on the document
+      # and with each answer; this tells whoever runs the service.
       - alert: RoneiraEmbeddingsDegraded
         expr: roneira_embedding_backend_real == 0
         for: 10m
@@ -61,14 +61,20 @@ groups:
             will not match. Install sentence-transformers or set
             REQUIRE_REAL_EMBEDDINGS=true to fail fast instead.
 
+      # One broken file is its owner's problem. Several, and most of a type,
+      # point at the service: a missing OCR engine, a full disk.
       - alert: RoneiraDocumentProcessingFailures
         expr: |
-          sum(rate(roneira_documents_processed_total{status="error"}[15m])) > 0.1
-        for: 10m
+          sum by (document_type) (increase(roneira_documents_processed_total{status="error"}[1h])) > 2
+            and
+          sum by (document_type) (increase(roneira_documents_processed_total{status="error"}[1h]))
+            /
+          sum by (document_type) (increase(roneira_documents_processed_total[1h])) > 0.5
+        for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "Documents are failing to process"
+          summary: "Most {{ $labels.document_type }} documents are failing to process"
           description: "Check extraction errors for {{ $labels.document_type }}."
 
       - alert: RoneiraSlowRequests

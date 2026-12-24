@@ -5,14 +5,39 @@ extracted details and the provenance, in a file that can be pasted into a
 ticket or attached to an email. Markdown because it reads as plain text when
 nothing renders it, and because every wiki and issue tracker accepts it.
 
-What is deliberately absent: the detected personal data. The export carries
-the counts, so a reader knows the document was flagged, and never the values —
-the same rule the API follows, for the same reason.
+Possible personal data is listed as counts so a reader knows the document was
+flagged. That is not redaction: the export also carries the document's own text.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+import re
+from typing import Any, Dict, List, Optional
+
+#: What starts formatting, a link, a picture or HTML inside a line. An underscore
+#: inside a word, as in a filename, starts nothing.
+_ACTIVE = re.compile(r"([\\`*\[<]|~(?=~)|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9]))")
+#: What starts a heading, list, quote or rule at the start of a line.
+_BLOCK_START = re.compile(
+    r"(?m)^([ \t]*)(>|#+(?=\s|$)|[-+](?=\s|$|-)|=+(?=[ \t]*$))|^([ \t]*\d+)([.)])(?=\s|$)"
+)
+
+
+def _plain(text: Any) -> str:
+    """Text from a document, so that a Markdown viewer shows it and nothing more.
+
+    A picture in it could otherwise be loaded from its author's server as soon
+    as someone opens the export.
+    """
+    escaped = _ACTIVE.sub(r"\\\1", str(text))
+    return _BLOCK_START.sub(lambda m: f"{m[1] or m[3] or ''}\\{m[2] or m[4]}", escaped)
+
+
+def _fenced(text: str) -> List[str]:
+    """Text in a code block that nothing in it can close."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence, text, fence]
 
 
 def _lines_for_entities(entities: Dict[str, List[str]]) -> List[str]:
@@ -20,26 +45,32 @@ def _lines_for_entities(entities: Dict[str, List[str]]) -> List[str]:
         return []
     lines = ["## Extracted details", ""]
     for entity_type, values in sorted(entities.items()):
-        lines.append(f"- **{entity_type.title()}**: {', '.join(values)}")
+        lines.append(f"- **{entity_type.title()}**: {', '.join(map(_plain, values))}")
     lines.append("")
     return lines
 
 
 def _lines_for_pii(pii: Dict[str, Any]) -> List[str]:
-    if not pii or not pii.get("found"):
+    if not pii.get("found") and not pii.get("truncated"):
         return []
     counts = ", ".join(
         f"{count} x {kind.lower().replace('_', ' ')}"
         for kind, count in sorted(pii.get("by_type", {}).items())
     )
+    partial = (
+        ["> Only the first part of this long document was checked.", ">"]
+        if pii.get("truncated")
+        else []
+    )
     return [
         "## Possible personal data",
         "",
-        f"{counts}.",
+        f"{counts or 'None found'}.",
         "",
+        *partial,
         "> Found by pattern matching, so treat this as a prompt to check rather",
-        "> than a verdict. The values themselves are deliberately not included",
-        "> in this export.",
+        "> than a verdict. Nothing is redacted: this file includes the",
+        "> document's own text.",
         "",
     ]
 
@@ -54,7 +85,7 @@ def render_markdown(document: Dict[str, Any]) -> str:
     metadata = result.get("metadata") or {}
 
     title = document.get("filename") or document.get("document_id") or "Document"
-    lines: List[str] = [f"# {title}", ""]
+    lines: List[str] = [f"# {_plain(title)}", ""]
 
     facts = []
     if document.get("page_count"):
@@ -73,6 +104,14 @@ def render_markdown(document: Dict[str, Any]) -> str:
         caveats.append(
             f"Page(s) {pages} had no text layer and were read with OCR, so that "
             f"text is only as good as the scan."
+        )
+    if document.get("ocr_skipped_pages"):
+        pages = ", ".join(str(p) for p in document["ocr_skipped_pages"])
+        caveats.append(f"Page(s) {pages} could not be read, so nothing here covers them.")
+    if document.get("unreadable_characters"):
+        caveats.append(
+            f"{document['unreadable_characters']} character(s) could not be read. "
+            "\ufffd stands in their place."
         )
     if document.get("embeddings_are_real") is False:
         caveats.append(
@@ -97,22 +136,32 @@ def render_markdown(document: Dict[str, Any]) -> str:
                 "_Short enough to read in full, so nothing was summarised._",
                 "",
             ]
-        lines += [insights["summary"], ""]
+        lines += [_plain(insights["summary"]), ""]
 
     lines += _lines_for_entities(insights.get("entities") or {})
     lines += _lines_for_pii(insights.get("pii") or {})
 
     text = result.get("original_text") or ""
     if text.strip():
-        lines += ["## Extracted text", "", "```", text.strip(), "```", ""]
+        lines += ["## Extracted text", "", *_fenced(text.strip()), ""]
 
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _page_label(left: Optional[int], right: Optional[int]) -> str:
+    """Name the page on each side, worded like formatComparisonPageLabel in the UI."""
+    if left and left == right:
+        return f" — page {left}"
+    sides = [
+        f"{side} p. {page}" for side, page in (("left", left), ("right", right)) if page
+    ]
+    return f" — {', '.join(sides)}" if sides else ""
+
+
 def render_comparison_markdown(comparison: Dict[str, Any]) -> str:
     """Render a document comparison as Markdown."""
-    left = comparison.get("left_filename") or comparison.get("left_document_id")
-    right = comparison.get("right_filename") or comparison.get("right_document_id")
+    left = _plain(comparison.get("left_filename") or comparison["left_document_id"])
+    right = _plain(comparison.get("right_filename") or comparison["right_document_id"])
 
     similarity = round((comparison.get("similarity") or 0) * 100)
     lines = [
@@ -124,15 +173,27 @@ def render_comparison_markdown(comparison: Dict[str, Any]) -> str:
         "_Computed from the text of both documents; nothing here is generated._",
         "",
     ]
+    for side, name in (("left", left), ("right", right)):
+        if comparison.get(f"{side}_unread_pages"):
+            pages = ", ".join(str(p) for p in comparison[f"{side}_unread_pages"])
+            lines += [
+                f"> Could not be read and so not compared: page(s) {pages} of {name}.",
+                "",
+            ]
+        if comparison.get(f"{side}_unreadable_characters"):
+            lines += [
+                f"> {comparison[f'{side}_unreadable_characters']} character(s) of "
+                f"{name} could not be read. \ufffd stands in their place.",
+                "",
+            ]
 
     for change in comparison.get("changes", []):
-        page = change.get("left_page") or change.get("right_page")
-        heading = change["kind"].title() + (f" (page {page})" if page else "")
-        lines += [f"## {heading}", ""]
+        pages = _page_label(change.get("left_page"), change.get("right_page"))
+        lines += [f"## {change['kind'].title()}{pages}", ""]
         for paragraph in change.get("left", []):
-            lines.append(f"- ~~{paragraph}~~")
+            lines.append(f"- ~~{_plain(paragraph)}~~")
         for paragraph in change.get("right", []):
-            lines.append(f"- {paragraph}")
+            lines.append(f"- {_plain(paragraph)}")
         lines.append("")
 
     if comparison.get("truncated"):

@@ -7,9 +7,11 @@ advertises and what clients can rely on.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from backend.core.models import DocumentStatus
 
 # ---------------------------------------------------------------- system
 
@@ -17,7 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field
 class ComponentHealth(BaseModel):
     """Health of a single dependency."""
 
-    status: str = Field(description="ok, starting, degraded, or unavailable")
+    status: str = Field(
+        description="ok, starting, degraded, unavailable, or disabled in the settings"
+    )
     detail: Optional[str] = Field(
         default=None, description="Why the component is not fully healthy"
     )
@@ -64,7 +68,7 @@ class DocumentUploadResponse(BaseModel):
     """Response model for document upload."""
 
     document_id: str = Field(description="Unique document identifier")
-    status: str = Field(default="queued")
+    status: DocumentStatus = DocumentStatus.QUEUED
     message: str = Field(default="Document accepted and queued for processing")
     filename: str = Field(description="Original filename")
     size_bytes: int = Field(default=0, description="Accepted size in bytes")
@@ -96,7 +100,7 @@ class DocumentStatusResponse(BaseModel):
     """Processing state of a document."""
 
     document_id: str
-    status: str = Field(description="queued, processing, completed, or failed")
+    status: DocumentStatus
     progress: int = Field(default=0, ge=0, le=100)
     message: Optional[str] = None
     filename: Optional[str] = None
@@ -111,6 +115,20 @@ class DocumentStatusResponse(BaseModel):
     chunk_count: int = Field(default=0, description="Indexed retrievable chunks")
     size_bytes: int = 0
     checksum: Optional[str] = None
+    ocr_skipped_pages: List[int] = Field(
+        default_factory=list,
+        description=(
+            "Pages whose text is missing: OCR was off, failed or past its page "
+            "limit, or the page could not be opened"
+        ),
+    )
+    unreadable_characters: int = Field(
+        default=0,
+        description=(
+            "Characters of the file that could not be read. The text has U+FFFD "
+            "in their place."
+        ),
+    )
 
     embeddings_are_real: bool = Field(
         default=False,
@@ -164,7 +182,7 @@ class DocumentChange(BaseModel):
     can be checked against the originals the same way a citation can.
     """
 
-    kind: str = Field(description="added, removed or changed")
+    kind: Literal["added", "removed", "changed"]
     left: List[str] = Field(
         default_factory=list, description="Paragraphs in the first document"
     )
@@ -195,7 +213,24 @@ class DocumentComparisonResponse(BaseModel):
     right_paragraphs: int = 0
     similarity: float = Field(
         default=1.0,
-        description="1.0 when the documents are paragraph-for-paragraph identical",
+        description=(
+            "1.0 when the text that was read is identical, paragraph for "
+            "paragraph; see left_unread_pages and right_unread_pages"
+        ),
+    )
+    left_unread_pages: List[int] = Field(
+        default_factory=list,
+        description="Pages of the left document that could not be read or compared",
+    )
+    right_unread_pages: List[int] = Field(
+        default_factory=list,
+        description="Pages of the right document that could not be read or compared",
+    )
+    left_unreadable_characters: int = Field(
+        default=0, description="Characters of the left document that could not be read"
+    )
+    right_unreadable_characters: int = Field(
+        default=0, description="Characters of the right document that could not be read"
     )
     truncated: bool = Field(
         default=False, description="True when more changes exist than were returned"
@@ -236,32 +271,3 @@ class CurrentUserResponse(BaseModel):
     username: str
     roles: List[str] = Field(default_factory=list)
     is_anonymous: bool = False
-
-
-# ------------------------------------------------------------------ error
-
-
-class ErrorResponse(BaseModel):
-    """Standard error envelope.
-
-    ``correlation_id`` matches the ``X-Correlation-ID`` response header, so a
-    user-reported error can be found in the logs directly.
-    """
-
-    error: str = Field(description="Error class name")
-    message: str = Field(description="Human-readable error message")
-    details: Dict[str, Any] = Field(default_factory=dict)
-    correlation_id: Optional[str] = None
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "error": "ResourceNotFoundError",
-                "message": "Document with id abc123 not found",
-                "details": {},
-                "correlation_id": "0f5c2a1e-4e2b-4a9c-9d3a-1f2e3d4c5b6a",
-                "timestamp": "2025-01-15T10:30:00Z",
-            }
-        }
-    )

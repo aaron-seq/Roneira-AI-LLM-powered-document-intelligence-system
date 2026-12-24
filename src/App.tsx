@@ -29,7 +29,7 @@ function App() {
         <GlobalStyles styles={globalStyles} />
         <AuthProvider>
           <Router>
-            <div className="app">
+            <div>
               <Routes>
                 <Route path="/login" element={<Suspense fallback={<LoadingSpinner />}><Login /></Suspense>} />
                 {/* All document and chat routes require authentication. */}
@@ -44,7 +44,7 @@ function App() {
               </Routes>
             </div>
           </Router>
-          <Toaster position="top-right" />
+          <Toaster position="top-right" toastOptions={{ style: { overflowWrap: 'anywhere' } }} />
         </AuthProvider>
       </ThemeProvider>
     </ErrorBoundary>

@@ -16,11 +16,14 @@ delivers it.
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+import backend.core.database as database_module
 from backend.core.config import reload_settings
 from backend.core.database import Base, DatabaseManager
 
@@ -36,6 +39,10 @@ def _tables(path: Path) -> set[str]:
         }
     finally:
         connection.close()
+
+
+#: The latest migration.
+HEAD = "0002_document_vectors"
 
 
 def _revision(path: Path) -> str | None:
@@ -71,12 +78,32 @@ async def _build_legacy_database(url: str) -> None:
 
     import backend.core.models  # noqa: F401  (registers the tables)
 
+    tables = [
+        Base.metadata.tables[name] for name in sorted(database_module._BASELINE_TABLES)
+    ]
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(Base.metadata.create_all, tables=tables)
     finally:
         await engine.dispose()
+
+
+class TestAnInterruptedMigration:
+    async def test_the_next_start_finishes_it(self, database):
+        """SQLite keeps a table although the migration that made it did not end."""
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("UPDATE alembic_version SET version_num='0001_baseline'")
+
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+
+        assert _revision(database) == HEAD
+        assert "document_vectors" in _tables(database)
 
 
 class TestAFreshDatabase:
@@ -102,7 +129,7 @@ class TestAFreshDatabase:
         await manager.initialize()
         await manager.close()
 
-        assert _revision(database) == "0001_baseline"
+        assert _revision(database) == HEAD
 
     @pytest.mark.asyncio
     async def test_a_second_startup_is_a_no_op(self, database):
@@ -112,7 +139,7 @@ class TestAFreshDatabase:
             assert await manager.health_check()
             await manager.close()
 
-        assert _revision(database) == "0001_baseline"
+        assert _revision(database) == HEAD
 
 
 class TestAnExistingDatabaseFromBeforeMigrations:
@@ -132,7 +159,7 @@ class TestAnExistingDatabaseFromBeforeMigrations:
         await manager.initialize()
         await manager.close()
 
-        assert _revision(database) == "0001_baseline"
+        assert _revision(database) == HEAD
 
     @pytest.mark.asyncio
     async def test_existing_rows_survive(self, database):
@@ -160,6 +187,50 @@ class TestAnExistingDatabaseFromBeforeMigrations:
         assert rows == [("f1",)], "stamping must not touch the data"
 
 
+class TestMovingTheVectorsIntoTheDatabase:
+    async def test_documents_from_before_stay_searchable(self, open_library, tmp_path):
+        """The search tests cover making the missing vectors with a model."""
+        path = tmp_path / "library.db"
+        await _build_legacy_database(f"sqlite+aiosqlite:///{path}")
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.executemany(
+                "INSERT INTO documents (id, owner_id, filename, size_bytes, checksum, "
+                "status, progress, message, chunk_count, embeddings_are_real, "
+                "doc_metadata, ai_analysis, processing_options, created_at, "
+                "updated_at) VALUES (?, 'owner', 'a.txt', 1, '0', ?, 100, '', ?, 0, "
+                "'{}', '{}', '{}', '2026-01-01', '2026-01-01')",
+                [
+                    ("doc", "COMPLETED", 1),
+                    ("empty", "COMPLETED", 0),
+                    ("bad", "FAILED", 0),
+                ],
+            )
+            connection.executemany(
+                "INSERT INTO document_chunks (id, document_id, owner_id, chunk_index, "
+                "content, page_number, start_char, end_char, token_estimate, "
+                "created_at) VALUES (?, ?, 'owner', 0, ?, 1, 0, 1, 1, '2026-01-01')",
+                [
+                    ("doc_chunk_0", "doc", "Zebra lease."),
+                    ("gone_chunk_0", "gone", "SECRET zebra salaries."),
+                ],
+            )
+
+        async with open_library() as library:
+            assert _revision(path) == HEAD
+            assert await library.find("zebra") == ["doc"]
+            assert (await library.index.get_stats())["document_count"] == 1
+            assert b"SECRET" not in path.read_bytes(), "text of a deleted document"
+            result = await library.processor.reindex_document(
+                "doc", "owner", content="Zebra lease."
+            )
+            assert result["success"]
+
+        with closing(sqlite3.connect(path)) as connection:
+            assert connection.execute(
+                "SELECT document_id FROM document_vectors"
+            ).fetchall() == [("doc",)]
+
+
 class TestConcurrentStartup:
     """Gunicorn starts every worker at once, and each one runs this.
 
@@ -180,7 +251,7 @@ class TestConcurrentStartup:
         try:
             for manager in managers:
                 assert await manager.health_check()
-            assert _revision(database) == "0001_baseline"
+            assert _revision(database) == HEAD
         finally:
             for manager in managers:
                 await manager.close()
@@ -279,7 +350,7 @@ class TestAPartialSchemaIsRefused:
         await manager.initialize()
         await manager.close()
 
-        assert _revision(database) == "0001_baseline"
+        assert _revision(database) == HEAD
         assert {"documents", "document_chunks", "chat_feedback"} <= _tables(database)
 
 
@@ -302,7 +373,7 @@ class TestAFailedMigrationIsNotMistakenForARace:
         manager = DatabaseManager()
         await manager.initialize()
         await manager.close()
-        assert _revision(database) == "0001_baseline"
+        assert _revision(database) == HEAD
 
         # Now pretend a later revision exists that this database has not
         # reached, and that applying it fails.
@@ -420,6 +491,77 @@ class TestAutoMigrateCanBeTurnedOff:
         assert "documents" in message
         assert "alembic upgrade head" in message, "say what to do about it"
 
+    @pytest.mark.asyncio
+    async def test_it_refuses_to_start_when_a_migration_is_pending(
+        self, database, monkeypatch, tmp_path
+    ):
+        """Every table is there, but the release adds a migration.
+
+        Checking the tables alone let this start and fail inside a request.
+        """
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+
+        root = Path(__file__).resolve().parents[2]
+        shutil.copytree(root / "migrations", tmp_path / "migrations")
+        (tmp_path / "migrations" / "versions" / "next.py").write_text(
+            "revision = '0099_next'\n"
+            f"down_revision = '{HEAD}'\n"
+            "def upgrade(): pass\n"
+            "def downgrade(): pass\n",
+            encoding="utf-8",
+        )
+        config = database_module._alembic_config()
+        config.set_main_option("script_location", str(tmp_path / "migrations"))
+        monkeypatch.setattr(database_module, "_alembic_config", lambda: config)
+        monkeypatch.setenv("DB_AUTO_MIGRATE", "false")
+        reload_settings()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError) as excinfo:
+            await manager.initialize()
+
+        message = str(excinfo.value)
+        assert HEAD in message, "where the database is"
+        assert "0099_next" in message, "where it has to be"
+        assert "alembic upgrade head" in message, "say what to do about it"
+        assert _revision(database) == HEAD, "it must not migrate by itself"
+
+    @pytest.mark.asyncio
+    async def test_it_refuses_a_revision_this_version_does_not_have(
+        self, database, monkeypatch
+    ):
+        """After a rollback, say, where `alembic upgrade head` cannot help."""
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+        connection = sqlite3.connect(database)
+        connection.execute("UPDATE alembic_version SET version_num = '0009_unknown'")
+        connection.commit()
+        connection.close()
+        monkeypatch.setenv("DB_AUTO_MIGRATE", "false")
+        reload_settings()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError, match="0009_unknown, which this version"):
+            await manager.initialize()
+
+    @pytest.mark.asyncio
+    async def test_a_database_from_before_migrations_is_told_to_stamp(
+        self, database, monkeypatch
+    ):
+        """``alembic upgrade head`` alone fails here: the tables already exist."""
+        await _build_legacy_database(f"sqlite+aiosqlite:///{database}")
+        monkeypatch.setenv("DB_AUTO_MIGRATE", "false")
+        reload_settings()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError, match="alembic stamp 0001_baseline"):
+            await manager.initialize()
+
+        assert _revision(database) is None, "it must not stamp by itself"
+
 
 class TestModelsAndMigrationsDoNotDrift:
     def test_the_migrations_produce_exactly_what_the_models_describe(self, tmp_path):
@@ -493,5 +635,68 @@ class TestModelsAndMigrationsDoNotDrift:
             assert result.returncode == 0, (
                 f"alembic {' '.join(arguments)}: {result.stderr}"
             )
+            with closing(sqlite3.connect(database)) as file:
+                (rewritten,) = file.execute("PRAGMA user_version").fetchone()
+                # An older version leaves deleted text in the file again, so
+                # DatabaseManager.vacuum has to run again after it.
+                assert not (arguments[0] == "downgrade" and rewritten)
+                file.execute("PRAGMA user_version = 1")
 
         assert _revision(database) is not None
+
+
+class TestBaselineAdoptionWithFutureModels:
+    @pytest.mark.asyncio
+    async def test_pre_migrations_db_is_stamped_even_if_models_grow(
+        self, database, monkeypatch
+    ):
+        await _build_legacy_database(f"sqlite+aiosqlite:///{database}")
+        monkeypatch.setattr(
+            Base.metadata,
+            "tables",
+            {**Base.metadata.tables, "future_table": object()},
+        )
+
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+
+        assert _revision(database) == HEAD
+
+    @pytest.mark.asyncio
+    async def test_missing_tables_still_checks_full_model_metadata(
+        self, database, monkeypatch
+    ):
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+
+        monkeypatch.setattr(
+            Base.metadata,
+            "tables",
+            {**Base.metadata.tables, "future_table": object()},
+        )
+        monkeypatch.setenv("DB_AUTO_MIGRATE", "false")
+        reload_settings()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError, match="future_table"):
+            await manager.initialize()
+        assert manager._engine is None
+
+
+class TestFailedInitializationCleanup:
+    @pytest.mark.asyncio
+    async def test_failed_initialize_disposes_engine(self, database):
+        await _build_legacy_database(f"sqlite+aiosqlite:///{database}")
+        connection = sqlite3.connect(database)
+        connection.execute("DROP TABLE document_chunks")
+        connection.commit()
+        connection.close()
+
+        manager = DatabaseManager()
+        with pytest.raises(RuntimeError, match="partially created schema"):
+            await manager.initialize()
+
+        assert manager._engine is None
+        assert manager.is_initialized is False

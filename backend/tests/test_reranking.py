@@ -1,16 +1,21 @@
 """Cross-encoder reranking.
 
-Measured over `docs/samples/` with scripts/eval_retrieval.py, reranking moves
-recall@1 from 69% to 77% and recall@3 from 92% to 100%. These tests cover the
-behaviour that has to hold regardless of the model: it must never lose results,
+docs/ARCHITECTURE.md shows what it gains, and CI measures it with the real model
+(scripts/eval_retrieval.py). These tests cover the behaviour that has to hold
+regardless of the model: it must never lose results,
 never rewrite the scores a citation reports, and never turn its own failure
 into a failed search.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 
+from backend.api.routers import system
+from backend.core.config import get_settings
 from backend.services.reranking import Reranker
 
 #: The model is an ~80MB download. Where it is absent these skip rather than
@@ -49,6 +54,77 @@ class TestAvailabilityIsHonest:
         await reranker.initialize()
 
         assert await reranker.rank("q", ["only one"]) is None
+
+    async def test_a_model_that_cannot_rank_is_reported_until_it_can(self):
+        reranker = Reranker()
+        reranker._initialized = True
+        reranker._model = SimpleNamespace(predict=Mock(side_effect=RuntimeError("/srv")))
+        assert await reranker.rank("q", ["a", "b"]) is None
+        assert reranker.degraded_reason == "the last attempt failed (RuntimeError)"
+
+        reranker._model.predict = lambda pairs: [0.1, 0.9]
+        assert await reranker.rank("q", ["a", "b"]) == [1, 0]
+        assert reranker.degraded_reason is None
+
+
+class TestHealthShowsOptionalParts:
+    """Without them search is worse and scans are refused, so health must say so."""
+
+    @pytest.fixture
+    def health(self, client, app, monkeypatch):
+        """Everything else works, so the overall status depends on these two."""
+        container = app.state.container
+        retrieval = type(container.retrieval_service)
+        monkeypatch.setattr(retrieval, "embeddings_are_real", property(lambda _: True))
+        monkeypatch.setattr(
+            container.document_processor.llm_service,
+            "check_recovery",
+            AsyncMock(return_value=True),
+        )
+
+        def ask(reranker: Reranker, ocr=(True, "tesseract 5.3")) -> dict:
+            monkeypatch.setattr(container.retrieval_service, "reranker", reranker)
+            monkeypatch.setattr(system, "ocr_availability", lambda: ocr)
+            assert client.get("/api/health/ready").status_code == 200
+            return client.get("/api/health").json()
+
+        return ask
+
+    @staticmethod
+    def _reranker(problem: str | None = None) -> Reranker:
+        reranker = Reranker()
+        reranker._reason = problem
+        reranker._model = None if problem else object()
+        return reranker
+
+    def test_both_work(self, health):
+        body = health(self._reranker())
+        assert body["status"] == "healthy"
+        assert body["components"]["reranking"]["status"] == "ok"
+        assert body["components"]["ocr"]["status"] == "ok"
+
+    def test_a_reranker_that_did_not_load(self, health):
+        body = health(self._reranker("could not load 'typo' (OSError, see the log)"))
+        assert body["status"] == body["components"]["reranking"]["status"] == "degraded"
+        assert "could not load 'typo'" in body["components"]["reranking"]["detail"]
+
+    def test_a_reranker_that_is_still_loading(self, health):
+        reranker = Reranker()
+        body = health(reranker)
+        assert body["components"]["reranking"]["status"] == "starting"
+
+    def test_ocr_that_does_not_work(self, health):
+        body = health(self._reranker(), ocr=(False, "The tesseract binary is missing."))
+        assert body["status"] == body["components"]["ocr"]["status"] == "degraded"
+        assert "tesseract binary is missing" in body["components"]["ocr"]["detail"]
+
+    def test_switched_off_is_not_a_fault(self, health, monkeypatch):
+        monkeypatch.setattr(get_settings(), "enable_ocr", False)
+        body = health(Reranker(enabled=False), ocr=(False, "ENABLE_OCR=false"))
+        assert body["status"] == "healthy"
+        for name, setting in (("reranking", "RERANK_RESULTS"), ("ocr", "ENABLE_OCR")):
+            assert body["components"][name]["status"] == "disabled"
+            assert f"{setting}=false" in body["components"][name]["detail"]
 
 
 class TestRanking:
@@ -91,7 +167,7 @@ class TestRetrievalIntegration:
         the "% match" shown next to a citation, so reranking may reorder
         results but must leave their scores alone.
         """
-        from backend.services.vector_store_service import SearchResult
+        from backend.services.vector_index import SearchResult
 
         before = [
             SearchResult(

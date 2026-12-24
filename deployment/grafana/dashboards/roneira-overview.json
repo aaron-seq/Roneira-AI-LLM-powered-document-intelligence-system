@@ -18,16 +18,7 @@
           "color": {
             "mode": "palette-classic"
           },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {"color": "green", "value": null},
-              {"color": "yellow", "value": 500},
-              {"color": "red", "value": 1000}
-            ]
-          },
-          "unit": "ms"
+          "unit": "s"
         }
       },
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
@@ -107,11 +98,11 @@
       },
       "targets": [
         {
-          "expr": "sum(roneira_cache_hits_total) / (sum(roneira_cache_hits_total) + sum(roneira_cache_misses_total)) * 100",
+          "expr": "(sum(roneira_cache_hits_total) or vector(0)) / ((sum(roneira_cache_hits_total) or vector(0)) + sum(roneira_cache_misses_total)) * 100",
           "legendFormat": "Hit Rate"
         }
       ],
-      "title": "Cache Hit Rate",
+      "title": "Embedding Cache Hit Rate",
       "type": "stat"
     },
     {
@@ -153,10 +144,6 @@
         {
           "expr": "roneira_provider_health{provider=\"ollama\"}",
           "legendFormat": "Ollama"
-        },
-        {
-          "expr": "roneira_provider_health{provider=\"azure_openai\"}",
-          "legendFormat": "Azure OpenAI"
         }
       ],
       "title": "LLM Provider Status",
@@ -198,10 +185,6 @@
         {
           "expr": "roneira_active_connections{type=\"websocket\"}",
           "legendFormat": "WebSocket"
-        },
-        {
-          "expr": "roneira_active_connections{type=\"sse\"}",
-          "legendFormat": "SSE"
         }
       ],
       "title": "Active Connections",
@@ -274,7 +257,7 @@
       "id": 9,
       "targets": [
         {
-          "expr": "sum(rate(roneira_llm_requests_total{status=\"error\"}[5m])) / sum(rate(roneira_llm_requests_total[5m])) * 100",
+          "expr": "(sum(rate(roneira_llm_requests_total{status!=\"success\"}[5m])) or vector(0)) / sum(rate(roneira_llm_requests_total[5m])) * 100",
           "legendFormat": "Error Rate"
         }
       ],

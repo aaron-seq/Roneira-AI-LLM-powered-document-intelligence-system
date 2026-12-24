@@ -7,9 +7,13 @@ document uploaded by anyone.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
-from typing import Any, Dict, Optional
+import time
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -22,12 +26,24 @@ from fastapi import (
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
+    WebSocketException,
     status,
 )
 from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.security.utils import get_authorization_scheme_param
 
-from backend.api.dependencies import get_document_processor, get_websocket_manager
+from backend.api.dependencies import (
+    get_auth_service,
+    get_chat_service,
+    get_document_processor,
+    get_websocket_manager,
+)
 from backend.api.security import CurrentUser, get_current_user
+from backend.api.strict_route import StrictRoute
+from backend.common.ocr import ocr_is_available
+from backend.core.config import get_settings
+from backend.core.models import DocumentStatus
 from backend.models.responses import (
     DocumentChange,
     DocumentComparisonResponse,
@@ -37,7 +53,9 @@ from backend.models.responses import (
     DocumentStatusResponse,
     DocumentUploadResponse,
 )
-from backend.services.document_comparison import compare_documents
+from backend.services.auth_service import AuthService
+from backend.services.chat_service import ChatService
+from backend.services.document_comparison import compare_for
 from backend.services.document_export import (
     render_comparison_markdown,
     render_markdown,
@@ -50,7 +68,13 @@ from backend.services.file_validation import (
 from backend.services.websocket_manager import WebSocketManager
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(route_class=StrictRoute)
+
+#: How long a connection without an ``Authorization`` header has to sign in.
+WEBSOCKET_AUTH_SECONDS = 10.0
+
+#: Longest WebSocket message read, in characters. Room for a token and no more.
+MAX_WEBSOCKET_MESSAGE = 8192
 
 
 @router.post(
@@ -60,10 +84,7 @@ router = APIRouter()
     summary="Upload a document for processing",
 )
 async def upload_document(
-    background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="Document file to process"),
-    extract_tables: bool = Form(default=True),
-    extract_images: bool = Form(default=False),
     enhance_with_ai: bool = Form(default=True),
     user: CurrentUser = Depends(get_current_user),
     processor: DocumentProcessorService = Depends(get_document_processor),
@@ -75,8 +96,6 @@ async def upload_document(
     subscribe over the websocket for progress.
     """
     options: Dict[str, Any] = {
-        "extract_tables": extract_tables,
-        "extract_images": extract_images,
         "enhance_with_ai": enhance_with_ai,
     }
 
@@ -94,20 +113,21 @@ async def upload_document(
             detail="Document upload failed. Please try again.",
         ) from exc
 
-    background_tasks.add_task(
-        _process_document_task,
-        processor,
-        websocket_manager,
-        document_id,
-        user.user_id,
-        stored.path,
-        options,
-        os.path.basename(file.filename),
+    processor.start(
+        _process_document_task(
+            processor,
+            websocket_manager,
+            document_id,
+            user.user_id,
+            stored.path,
+            options,
+            os.path.basename(file.filename),
+        )
     )
 
     return DocumentUploadResponse(
         document_id=document_id,
-        status="queued",
+        status=DocumentStatus.QUEUED,
         message="Document accepted and queued for processing",
         filename=os.path.basename(file.filename),
         size_bytes=stored.size_bytes,
@@ -123,7 +143,7 @@ async def upload_document(
 )
 async def list_documents(
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     status_filter: Optional[str] = Query(
         default=None,
         description="Filter by status: queued, processing, completed, failed",
@@ -205,23 +225,34 @@ async def compare(
         if document is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Document not found: {document_id}",
+                detail="One of the documents to compare was not found.",
             )
         if not (document.extracted_text or "").strip():
+            status_value = (
+                document.status.value
+                if hasattr(document.status, "value")
+                else str(document.status)
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    f"Document {document_id} has no extracted text to compare. "
-                    f"Its status is '{document.status}'."
+                    f"{document.filename} has no extracted text to compare. "
+                    f"Its status is '{status_value}'."
                 ),
             )
         documents[side] = document
 
-    result = compare_documents(
-        documents["left"].extracted_text, documents["right"].extracted_text
+    result = await compare_for(
+        user.user_id,
+        documents["left"].extracted_text,
+        documents["right"].extracted_text,
     )
     result["left_filename"] = documents["left"].filename
     result["right_filename"] = documents["right"].filename
+    for side, document in documents.items():
+        reading = document.to_status_dict()
+        result[f"{side}_unread_pages"] = reading["ocr_skipped_pages"]
+        result[f"{side}_unreadable_characters"] = reading["unreadable_characters"]
 
     if fmt == "markdown":
         return PlainTextResponse(
@@ -243,6 +274,10 @@ async def compare(
         left_paragraphs=result["left_paragraphs"],
         right_paragraphs=result["right_paragraphs"],
         similarity=result["similarity"],
+        left_unread_pages=result["left_unread_pages"],
+        right_unread_pages=result["right_unread_pages"],
+        left_unreadable_characters=result["left_unreadable_characters"],
+        right_unreadable_characters=result["right_unreadable_characters"],
         truncated=result["truncated"],
     )
 
@@ -278,9 +313,8 @@ async def export_document(
 ) -> PlainTextResponse:
     """Return the summary, extracted details and text as a Markdown file.
 
-    Personal data is reported as counts only, never as values — the same rule
-    the rest of the API follows. An export is the most likely thing to be
-    pasted into a ticket, which is the worst place for a card number.
+    Possible personal data is listed as counts, but nothing is redacted: the
+    export includes the document's own text.
     """
     document = await processor.get_document(document_id, owner_id=user.user_id)
     if not document:
@@ -288,12 +322,19 @@ async def export_document(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
 
-    filename = os.path.basename(document.get("filename") or document_id)
+    filename = os.path.basename(document.get("filename") or document_id) + ".md"
+    # A header holds plain text only, so the real name is sent percent-encoded.
+    plain_name = "".join(
+        c if c.isascii() and c.isprintable() and c not in '"\\' else "_" for c in filename
+    )
     return PlainTextResponse(
         render_markdown(document),
         media_type="text/markdown; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}.md"',
+            "Content-Disposition": (
+                f'attachment; filename="{plain_name}"; '
+                f"filename*=utf-8''{quote(filename, safe='')}"
+            ),
         },
     )
 
@@ -345,8 +386,10 @@ async def download_source(
 )
 async def delete_document(
     document_id: str,
+    background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
     processor: DocumentProcessorService = Depends(get_document_processor),
+    chat_service: ChatService = Depends(get_chat_service),
 ) -> DocumentDeleteResponse:
     """Remove a document, its chunks, its vectors, and its stored file."""
     deleted = await processor.delete_document(document_id, owner_id=user.user_id)
@@ -354,6 +397,8 @@ async def delete_document(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
+    # Afterwards, because it waits for an answer that is still being written.
+    background_tasks.add_task(chat_service.forget_document, document_id, user.user_id)
     return DocumentDeleteResponse(document_id=document_id, deleted=True)
 
 
@@ -363,30 +408,132 @@ async def supported_formats() -> Dict[str, Any]:
     from backend.core.config import get_settings
 
     settings = get_settings()
+    ocr_avail = await asyncio.to_thread(ocr_is_available)
+    ocr_reason: Optional[str] = None
+    if not ocr_avail:
+        ocr_reason = (
+            "OCR is disabled (ENABLE_OCR=false)."
+            if not settings.enable_ocr
+            else "OCR is unavailable on the server."
+        )
     return {
         "extensions": sorted(ALLOWED_EXTENSIONS),
         "max_file_size_bytes": settings.max_file_size,
         "max_file_size_mb": settings.max_file_size // (1024 * 1024),
+        "ocr_available": ocr_avail,
+        "ocr_reason": ocr_reason,
     }
 
 
 @router.websocket("/ws/{client_id}")
 async def websocket_document_updates(
     websocket: WebSocket,
-    client_id: str,
+    auth_service: AuthService = Depends(get_auth_service),
+    processor: DocumentProcessorService = Depends(get_document_processor),
     websocket_manager: WebSocketManager = Depends(get_websocket_manager),
 ):
-    """Stream processing progress to a connected client."""
+    """Stream the caller's own documents' processing progress.
+
+    Sign in with an ``Authorization: Bearer`` header or, where the client cannot
+    set one (browsers), with ``{"type": "auth", "token": "..."}`` as the first
+    message. Then send ``{"type": "subscribe", "document_id": "..."}``.
+
+    ``client_id`` stays in the path for existing clients and has no effect: the
+    server gives every connection its own id.
+    """
+    address = websocket.client.host if websocket.client else "unknown"
+    with websocket_manager.admit(address) as admitted:
+        if not admitted:
+            raise WebSocketException(
+                status.WS_1013_TRY_AGAIN_LATER, "Too many connections"
+            )
+        signed_in = await _accept_signed_in(websocket, auth_service)
+        if signed_in is None:
+            return
+        user, seconds_left = signed_in
+
+        async def find_document(document_id: str) -> Optional[Dict[str, Any]]:
+            return await processor.get_document_status(document_id, owner_id=user.user_id)
+
+        connection_id = await websocket_manager.connect(websocket, find_document)
+        try:
+            async with asyncio.timeout(seconds_left):
+                while True:
+                    message = await _receive_text(websocket)
+                    await websocket_manager.handle_client_message(connection_id, message)
+        except TimeoutError as exc:
+            raise WebSocketException(
+                status.WS_1008_POLICY_VIOLATION, "The sign-in has expired"
+            ) from exc
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await websocket_manager.disconnect(connection_id)
+
+
+async def _accept_signed_in(
+    websocket: WebSocket, auth_service: AuthService
+) -> Optional[Tuple[CurrentUser, Optional[float]]]:
+    """Accept a connection and identify its user, by the HTTP routes' rules.
+
+    Returns the user and the seconds until their token expires, or ``None`` when
+    the client left first.
+
+    Raises:
+        WebSocketException: closes the connection with 1008 (policy violation).
+    """
+    settings = get_settings()
+    # CORS does not cover WebSockets, so the browser's Origin is checked here.
+    origin = websocket.headers.get("origin")
+    if origin and not {origin, "*"} & set(settings.allowed_origins):
+        raise WebSocketException(status.WS_1008_POLICY_VIOLATION, "Origin not allowed")
+
+    await websocket.accept()
+    scheme, token = get_authorization_scheme_param(websocket.headers.get("authorization"))
+    if scheme.lower() != "bearer":
+        token = ""
     try:
-        await websocket_manager.connect(websocket, client_id)
-        while True:
-            message = await websocket.receive_text()
-            await websocket_manager.handle_client_message(client_id, message)
+        if not token and settings.require_authentication:
+            token = await _token_from_first_message(websocket)
+        user = await get_current_user(
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
+            auth_service,
+        )
+        claims = auth_service.verify_token(token) if token else None
+        return user, claims["exp"] - time.time() if claims else None
+    except HTTPException as exc:
+        raise WebSocketException(
+            status.WS_1008_POLICY_VIOLATION, "Not authenticated"
+        ) from exc
     except WebSocketDisconnect:
-        await websocket_manager.disconnect(client_id)
-    except Exception as exc:
-        logger.warning("WebSocket error for client %s: %s", client_id, exc)
-        await websocket_manager.disconnect(client_id)
+        return None
+
+
+async def _token_from_first_message(websocket: WebSocket) -> str:
+    """The token in a first ``auth`` message, or "" when there is none in time."""
+    try:
+        message = json.loads(
+            await asyncio.wait_for(_receive_text(websocket), WEBSOCKET_AUTH_SECONDS)
+        )
+    except (asyncio.TimeoutError, ValueError, RecursionError):
+        return ""
+    if not isinstance(message, dict) or message.get("type") != "auth":
+        return ""
+    token = message.get("token")
+    return token if isinstance(token, str) else ""
+
+
+async def _receive_text(websocket: WebSocket) -> str:
+    """The next text message, closing the connection on anything else."""
+    try:
+        message = await websocket.receive_text()
+    except KeyError:
+        message = None
+    if message is None:
+        raise WebSocketException(status.WS_1003_UNSUPPORTED_DATA, "Text messages only")
+    if len(message) > MAX_WEBSOCKET_MESSAGE:
+        raise WebSocketException(status.WS_1009_MESSAGE_TOO_BIG, "Message too long")
+    return message
 
 
 async def _process_document_task(

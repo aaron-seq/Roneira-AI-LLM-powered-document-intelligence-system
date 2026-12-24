@@ -1,9 +1,4 @@
-# Continuous integration for the code that actually ships.
-#
-# The previous pipeline linted, type-checked and tested `app/` — a legacy tree
-# the running service does not import — while `backend/`, which uvicorn
-# serves, was never checked. CI was green while the application could not even
-# be imported. Every job below targets `backend/` and the frontend.
+# Continuous integration for the service in backend/ and the web app in src/.
 
 name: CI
 
@@ -21,6 +16,9 @@ concurrency:
 permissions:
   contents: read
 
+# Actions are pinned to a commit, because a tag can be moved to different code.
+# The comment beside each one is the release that commit belongs to.
+
 env:
   PYTHON_VERSION: "3.11"
   # Vite 7 requires ^20.19 || >=22.12; 22 is the current LTS.
@@ -31,6 +29,9 @@ jobs:
   backend-quality:
     name: Backend lint & types (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    env:
+      # The CPU build of PyTorch, without 5 GB of NVIDIA libraries.
+      PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
     strategy:
       fail-fast: false
       matrix:
@@ -42,9 +43,9 @@ jobs:
         # install per version and it is the job that catches the next one.
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -58,13 +59,10 @@ jobs:
           pip install -r requirements.txt
 
       - name: Lint (ruff)
-        # `research/` is in scope now that it is no longer inside the frontend
-        # source root. It was excluded from ruff and mypy while it sat in
-        # `src/`, so 5,500 lines of Python were checked by nothing.
-        run: ruff check backend/ research/ migrations/
+        run: ruff check .
 
       - name: Format check (ruff)
-        run: ruff format --check backend/ research/ migrations/
+        run: ruff format --check .
 
       - name: Type check (mypy)
         # --follow-imports=silent keeps the gate on the packages named here
@@ -77,10 +75,13 @@ jobs:
   backend-tests:
     name: Backend tests
     runs-on: ubuntu-latest
+    env:
+      # The CPU build of PyTorch, without 5 GB of NVIDIA libraries.
+      PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -113,9 +114,8 @@ jobs:
         run: pytest tests/ -v --no-cov
 
       # The check that stops a model change being merged without the migration
-      # that delivers it. `create_all` used to hide this: it creates missing
-      # tables, so a new column reached a fresh database and never an existing
-      # one — and CI, which starts from an empty file every run, never noticed.
+      # that delivers it. The tests start from an empty database, so they do not
+      # notice that an existing one never gets the new column.
       - name: Migrations match the models (alembic check)
         env:
           ENVIRONMENT: test
@@ -126,7 +126,7 @@ jobs:
           alembic check
 
       - name: Upload coverage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: backend-coverage
@@ -140,10 +140,13 @@ jobs:
   smoke-test:
     name: Smoke test (app boots and serves)
     runs-on: ubuntu-latest
+    env:
+      # The CPU build of PyTorch, without 5 GB of NVIDIA libraries.
+      PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -223,9 +226,9 @@ jobs:
     name: Frontend build & lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -245,32 +248,49 @@ jobs:
       - name: Build
         run: npm run build
 
+      # nginx proxies /api on the page's own origin. A bundle with the dev API
+      # host baked in only works on the machine that built it.
+      - name: Bundle does not hardcode the dev API host
+        run: |
+          test -f dist/index.html
+          if grep -rF "localhost:8000" dist/; then
+            echo "dist/ must call /api, not localhost:8000"
+            exit 1
+          fi
+
+      # Last, so a new advisory does not hide the test and build results.
+      - name: Dependency audit (npm, production only)
+        run: npm audit --omit=dev --audit-level=high
+
   # --------------------------------------------------------------- security
   security:
     name: Security scan
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
 
       - name: Install scanners
-        run: pip install bandit pip-audit
+        run: pip install bandit==1.9.4 pip-audit==2.10.1
 
       - name: Static analysis (bandit)
         run: bandit -r backend/ -ll -x backend/tests
 
       - name: Dependency audit (pip-audit)
-        # Advisory: a new CVE in a transitive dependency should not block an
-        # unrelated pull request, but it must be visible in the run.
-        continue-on-error: true
-        run: pip-audit --requirement requirements.txt --strict
+        # A new advisory fails this job. Upgrade, or show that the affected code
+        # is not reachable here and add it to the list with the reason.
+        run: |
+          accepted=(
+            # Pillow: a crash in ImageMath division, which neither this code nor
+            # any package it installs calls. No fixed release exists. Listed under
+            # "Accepted" in docs/product/PROJECT-STATUS.md: remove both together.
+            --ignore-vuln CVE-2026-137940
+          )
+          pip-audit --requirement requirements.txt --strict --timeout 60 "${accepted[@]}"
 
   # ------------------------------------------------------------------ image
   docker:
@@ -278,12 +298,12 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend-tests]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Build production image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: production
@@ -293,54 +313,100 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Verify the image serves health
+      - name: The container becomes live, then ready
         run: |
           docker run -d --name roneira-ci -p 8000:8000 \
             -e SECRET_KEY=docker-ci-secret-key-0123456789abcdefghij \
             -e ENVIRONMENT=development \
             roneira-document-intelligence:ci
-          # Two probes, two very different budgets — which is the point of
-          # having both.
-          #
-          # Liveness no longer waits on the model downloads: they run in a
-          # background task, so the server accepts connections as soon as the
-          # database and vector store are up. This loop used to need 180
-          # attempts because ~170MB of models were fetched inside the lifespan
-          # before anything was served at all.
-          #
-          # Readiness does wait for them, so it keeps a generous budget. A run
-          # where liveness takes more than a few seconds means something has
-          # moved back into the startup path.
-          fail() {
-            echo "$1"
+
+          # Liveness must not wait for the model download, so it gets a short
+          # limit. Readiness does wait for it.
+          wait_for() {
+            local start=$SECONDS
+            while [ $((SECONDS - start)) -lt "$2" ]; do
+              if curl -fsS -m 5 "http://127.0.0.1:8000/api/health/$1" > /dev/null 2>&1; then
+                echo "$1 after $((SECONDS - start)) s"
+                return 0
+              fi
+              docker ps -q --filter name=roneira-ci | grep -q . || break
+              sleep 1
+            done
+            echo "Not $1 within $2 s"
             docker logs roneira-ci
-            docker rm -f roneira-ci
-            exit 1
+            return 1
           }
+          wait_for live 30
+          wait_for ready 180
+          docker rm -f roneira-ci
 
-          running() {
-            docker ps -q --filter name=roneira-ci --filter status=running | grep -q .
-          }
+      # The frontend job builds with every file present; this image copies some.
+      - name: The frontend image builds and calls /api on its own origin
+        run: |
+          docker buildx build --load -f Dockerfile.frontend -t roneira-frontend:ci .
+          docker run --rm roneira-frontend:ci sh -c '
+            cd /usr/share/nginx/html && test -f index.html &&
+            grep -rqF /documents/upload . && ! grep -rF localhost:8000 .'
 
-          live=""
-          for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8000/api/health/live > /dev/null; then
-              echo "Container is live after ${attempt}s"
-              live=yes
-              break
-            fi
-            running || fail "Container exited during startup."
-            sleep 1
-          done
-          [ -n "$live" ] || fail "Container never became live within 30s."
+      - name: Build the image with the models inside
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          target: production
+          build-args: BAKE_MODELS=true
+          push: false
+          load: true
+          tags: roneira-document-intelligence:baked
+          cache-from: type=gha
 
-          for attempt in $(seq 1 180); do
-            if curl -fsS http://127.0.0.1:8000/api/health/ready > /dev/null; then
-              echo "Container is ready after ${attempt}s"
-              docker rm -f roneira-ci
+      - name: With the models inside, it becomes ready without a network
+        run: |
+          docker run -d --name roneira-baked --network none \
+            -e SECRET_KEY=docker-ci-secret-key-0123456789abcdefghij \
+            -e ENVIRONMENT=development \
+            -e REQUIRE_REAL_EMBEDDINGS=true \
+            roneira-document-intelligence:baked
+          start=$SECONDS
+          while [ $((SECONDS - start)) -lt 60 ]; do
+            if docker exec roneira-baked \
+              curl -fsS -m 5 http://127.0.0.1:8000/api/health/ready > /dev/null 2>&1; then
+              echo "ready after $((SECONDS - start)) s"
+              docker exec roneira-baked curl -fsS http://127.0.0.1:8000/api/health
+              docker image ls roneira-document-intelligence
               exit 0
             fi
-            running || fail "Container exited while loading models."
             sleep 1
           done
-          fail "Container never became ready."
+          docker logs roneira-baked
+          exit 1
+
+      # The only place where the re-ranking model is available to a check.
+      - name: Search puts the right sample document first
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/scripts:/app/scripts:ro" \
+            -v "$PWD/docs/samples:/app/docs/samples:ro" \
+            roneira-document-intelligence:baked \
+            python scripts/eval_retrieval.py --compare --minimum 9
+
+      # The command from the README, used through the web container.
+      - name: docker compose up serves the web app and the API
+        run: |
+          docker compose up --build --detach --wait --wait-timeout 180
+          site=http://localhost:3000
+          curl -fsS "$site/" | grep -q '<div id="root">'
+          token=$(curl -fsS "$site/api/auth/token" -d "username=demo&password=demo" | jq -er .access_token)
+          document=$(curl -fsS "$site/api/documents/upload" -H "Authorization: Bearer $token" \
+            -F "file=@docs/samples/INV-2025-1001.pdf" | jq -er .document_id)
+          for _ in $(seq 1 90); do
+            status=$(curl -fsS "$site/api/documents/$document/status" -H "Authorization: Bearer $token" | jq -er .status)
+            [ "$status" = completed ] && break
+            sleep 1
+          done
+          curl -fsS "$site/api/search" -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            -d '{"query": "What is the total due on INV-2025-1001?", "top_k": 1}' | tee /dev/stderr \
+            | jq -e '.embeddings_are_real and .results[0].metadata.filename == "INV-2025-1001.pdf"'
+
+      - name: Logs of docker compose
+        if: failure()
+        run: docker compose logs --tail 100

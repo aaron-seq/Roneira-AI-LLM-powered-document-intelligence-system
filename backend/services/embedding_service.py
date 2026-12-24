@@ -14,23 +14,18 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from backend.observability.metrics import get_metrics
+
 logger = logging.getLogger(__name__)
 
 #: Word-ish tokens for the lexical fallback vectorizer.
-_TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
+_TOKEN_PATTERN = re.compile(r"[^\W_]+")
 
 #: ``True``/``False`` once the import has been attempted, ``None`` before.
 #:
-#: sentence-transformers is imported on first use rather than at module scope,
-#: and the difference is not small: importing it pulls in torch and
-#: transformers and takes ~4s. That cost was paid during ``import
-#: backend.main`` — before uvicorn constructed the application, let alone ran
-#: its lifespan — so no amount of deferring the model *load* could reach it. It
-#: accounted for most of the time before the service answered anything.
-#:
-#: The import still happens eagerly relative to the first embedding: the
-#: background load started at startup triggers it within milliseconds of the
-#: server coming up. It is simply no longer in front of the listening socket.
+#: sentence-transformers is imported by the background load that starts with the
+#: server, not at module scope: it pulls in torch and takes ~4s, during which
+#: nothing would answer.
 _SENTENCE_TRANSFORMERS_AVAILABLE: Optional[bool] = None
 _SentenceTransformer: Any = None
 
@@ -49,13 +44,10 @@ def _load_sentence_transformers() -> bool:
     Catches ``Exception``, not just ``ImportError``. A broken installation
     raises other things — an ``OSError`` for a missing shared library, a
     ``RuntimeError`` from an incompatible transitive package — and torch is
-    exactly the kind of dependency that does. While this import sat at module
-    scope, such a failure killed the process at import: loud, and impossible
-    to miss. Now that it runs inside a background task, an escaping exception
-    would instead leave the load never settling, so ``models_loading`` stays
-    true and ``/api/health/ready`` returns 503 for the life of the process —
-    a worse outcome than the keyword-only degradation this is supposed to
-    fall back to.
+    exactly the kind of dependency that does. This runs in a background task, so
+    an escaping exception would leave the load unsettled and
+    ``/api/health/ready`` at 503 for the life of the process, instead of falling
+    back to keywords.
     """
     global _SENTENCE_TRANSFORMERS_AVAILABLE, _SentenceTransformer, _IMPORT_FAILURE
 
@@ -66,7 +58,9 @@ def _load_sentence_transformers() -> bool:
         module = importlib.import_module("sentence_transformers")
         _SentenceTransformer = module.SentenceTransformer
         _SENTENCE_TRANSFORMERS_AVAILABLE = True
-    except ImportError:
+    # Not ImportError: a blocked or missing shared library raises that too, and
+    # telling its owner to install what is already installed helps nobody.
+    except ModuleNotFoundError:
         _SENTENCE_TRANSFORMERS_AVAILABLE = False
         _IMPORT_FAILURE = (
             "sentence-transformers is not installed (pip install sentence-transformers)"
@@ -75,13 +69,55 @@ def _load_sentence_transformers() -> bool:
     except Exception as exc:
         _SENTENCE_TRANSFORMERS_AVAILABLE = False
         _IMPORT_FAILURE = (
-            f"sentence-transformers is installed but could not be imported: "
-            f"{type(exc).__name__}: {exc}"
+            "sentence-transformers is installed but could not be imported "
+            f"({type(exc).__name__}, see the server log)"
         )
         # Loud, because this is a broken installation rather than an absent
         # one, and the difference matters to whoever has to fix it.
         logger.error("%s", _IMPORT_FAILURE, exc_info=True)
     return _SENTENCE_TRANSFORMERS_AVAILABLE
+
+
+def _hub_answers(timeout: float = 3) -> bool:
+    """Whether huggingface.co, or the mirror set in HF_ENDPOINT, hands out files.
+
+    Asks for a file, because the front page can answer while the files do not. A
+    mirror without this file answers 404, which is an answer too.
+    """
+    from huggingface_hub import constants
+    from huggingface_hub.utils import get_session
+
+    url = (
+        f"{constants.ENDPOINT}/sentence-transformers/{EmbeddingService.DEFAULT_MODEL}"
+        "/resolve/main/config.json"
+    )
+    try:
+        status = get_session().head(url, timeout=timeout).status_code
+    except Exception:
+        return False
+    # 429: the library would wait for minutes until it may ask again.
+    return status < 500 and status != 429
+
+
+def load_model(model_class: Any, name: str) -> Any:
+    """Load a model, from the files on this machine if the hub does not answer.
+
+    The library asks the hub for a newer version even when it has the files, and
+    without a network it retries for minutes. It cannot simply use its files
+    first: when some are missing, it can build a different model from the rest.
+
+    Raises:
+        Exception: when the model is not here and the hub does not answer.
+    """
+    if not _hub_answers():
+        try:
+            return model_class(name, local_files_only=True)
+        except Exception as exc:
+            logger.info("Could not load '%s' from this machine: %s", name, exc)
+            # It may only be slow.
+            if not _hub_answers(timeout=10):
+                raise
+    return model_class(name)
 
 
 class EmbeddingModelUnavailable(RuntimeError):
@@ -124,6 +160,7 @@ class EmbeddingCache:
     def get(self, text: str, model_name: str) -> Optional[List[float]]:
         """Get embedding from cache."""
         key = self._compute_hash(text, model_name)
+        get_metrics().record_cache_access("embedding", hit=key in self._cache)
         if key in self._cache:
             # Move to end of access order (LRU)
             self._access_order.remove(key)
@@ -151,6 +188,15 @@ class EmbeddingCache:
     @property
     def size(self) -> int:
         return len(self._cache)
+
+
+def load_failure(name: str, exc: Exception) -> str:
+    """Log why a model did not load. Returns a reason that health may show.
+
+    The error itself can hold paths and addresses of the server.
+    """
+    logger.error("Could not load '%s': %s: %s", name, type(exc).__name__, exc)
+    return f"could not load '{name}' ({type(exc).__name__}, see the server log)"
 
 
 class EmbeddingService:
@@ -186,8 +232,7 @@ class EmbeddingService:
         self.is_initialized = False
         self._dimension: Optional[int] = None
         #: When True, initialization raises instead of degrading to the
-        #: deterministic fallback. Deployments that serve real answers should
-        #: set this: pseudo-embeddings return confident nonsense.
+        #: deterministic fallback, which matches shared words but not meaning.
         self.require_real_model = require_real_model
         self._degraded_reason: Optional[str] = None
         #: Serialises loading. Startup kicks the load off in the background so
@@ -230,7 +275,7 @@ class EmbeddingService:
             # Load in an executor: model loading is CPU-bound and would
             # otherwise stall the event loop for seconds.
             self.model = await loop.run_in_executor(
-                None, lambda: _SentenceTransformer(self.model_name)
+                None, load_model, _SentenceTransformer, self.model_name
             )
             # Renamed in sentence-transformers 6.0; the old name still works
             # but warns. Fall back so a 2.x/3.x install keeps loading.
@@ -248,7 +293,7 @@ class EmbeddingService:
                 self._dimension,
             )
         except Exception as exc:
-            self._degrade(f"failed to load model '{self.model_name}': {exc}")
+            self._degrade(load_failure(self.model_name, exc))
 
     def _degrade(self, reason: str) -> None:
         """Enter (or refuse to enter) the deterministic fallback mode."""
@@ -278,16 +323,6 @@ class EmbeddingService:
     def is_real(self) -> bool:
         """True when embeddings come from an actual model."""
         return self.model is not None
-
-    @property
-    def is_loading(self) -> bool:
-        """True while a model load is in flight.
-
-        Distinguishes "not loaded yet" from "loaded, and keyword-only" — the
-        first is temporary and worth waiting for, the second is the permanent
-        shape of this deployment. Health reporting needs to tell them apart.
-        """
-        return not self.is_initialized and self._load_lock.locked()
 
     @property
     def backend(self) -> str:

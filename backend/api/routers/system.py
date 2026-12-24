@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -14,34 +15,36 @@ from backend.api.dependencies import (
     get_document_processor,
     get_feedback_repository,
     get_retrieval_service,
+    get_websocket_manager,
 )
 from backend.api.security import CurrentUser, get_current_user
+from backend.api.strict_route import StrictRoute
+from backend.common.ocr import ocr_availability
 from backend.core.config import get_settings
 from backend.core.database import DatabaseManager
 from backend.models.responses import ComponentHealth, HealthCheckResponse
 from backend.repositories.feedback_repository import FeedbackRepository
 from backend.services.document_processor import DocumentProcessorService
 from backend.services.retrieval_service import RetrievalService
+from backend.services.websocket_manager import WebSocketManager
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(route_class=StrictRoute)
 
 
 class FeedbackRequest(BaseModel):
     """A thumbs up/down on an assistant answer."""
 
-    message_id: str = Field(..., min_length=1)
+    message_id: str = Field(..., min_length=1, max_length=128)
     is_positive: bool
-    session_id: Optional[str] = None
+    session_id: Optional[str] = Field(default=None, max_length=128)
     comment: Optional[str] = Field(default=None, max_length=2000)
 
 
 class DashboardMetricsResponse(BaseModel):
     """Aggregate figures for the dashboard.
 
-    Every field is measured. The previous implementation returned a
-    hard-coded 98.5% average confidence whenever no document carried one,
-    which made the dashboard look healthy regardless of reality.
+    Every field is measured. A confidence nothing was measured for is null.
     """
 
     total_documents: int
@@ -115,21 +118,70 @@ async def health_check(
             ),
         )
 
-    vector_stats = await retrieval.vector_store.get_stats()
-    components["vector_store"] = ComponentHealth(
-        status="ok" if vector_stats.get("initialized") else "unavailable",
-        detail=f"backend={vector_stats.get('backend')}, "
-        f"chunks={vector_stats.get('document_count')}",
-    )
+    reranker = retrieval.reranker
+    if not reranker.is_enabled:
+        components["reranking"] = ComponentHealth(
+            status="disabled", detail="Switched off (RERANK_RESULTS=false)"
+        )
+    elif reranker.degraded_reason:
+        components["reranking"] = ComponentHealth(
+            status="degraded",
+            detail=f"Passages are not re-ranked: {reranker.degraded_reason}",
+        )
+    else:
+        components["reranking"] = ComponentHealth(
+            status="ok" if reranker.is_available else "starting"
+        )
 
-    if processor.ai_enabled:
-        components["llm"] = ComponentHealth(status="ok")
+    if db_ok:
+        index = await retrieval.vector_index.get_stats()
+        waiting = index["documents_waiting"]
+        if waiting:
+            reason = (
+                "preparing them failed. It is tried again automatically; the server "
+                "log has the reason"
+                if retrieval.embed_missing_failed
+                else "they are still being prepared"
+            )
+            components["vector_store"] = ComponentHealth(
+                status="degraded",
+                detail=f"Search cannot find {waiting} document(s) yet, because {reason}.",
+            )
+        else:
+            components["vector_store"] = ComponentHealth(
+                status="ok",
+                detail=f"backend={index['backend']}, chunks={index['document_count']}",
+            )
+    else:
+        components["vector_store"] = ComponentHealth(
+            status="unavailable",
+            detail="The search index is kept in the database, which is unavailable",
+        )
+
+    # In a thread: the first call starts the tesseract program.
+    ocr_works, ocr_detail = await asyncio.to_thread(ocr_availability)
+    if not settings.enable_ocr:
+        ocr_status = "disabled"
+    elif ocr_works:
+        ocr_status = "ok"
+    else:
+        ocr_status = "degraded"
+        ocr_detail = f"Scans and images cannot be read: {ocr_detail}"
+    components["ocr"] = ComponentHealth(status=ocr_status, detail=ocr_detail)
+
+    # Asks Ollama now, unless it was asked a few seconds ago.
+    if await processor.llm_service.check_recovery():
+        components["llm"] = ComponentHealth(
+            status="ok",
+            detail=f"Ollama reachable (model: {settings.ollama_model})",
+        )
     else:
         components["llm"] = ComponentHealth(
-            status="degraded",
+            # Like a search model that is still loading, a download ends by itself.
+            status="starting" if processor.llm_service.is_downloading else "degraded",
             detail=(
-                f"No LLM reachable at {settings.ollama_base_url}. Documents are "
-                "extracted and indexed, but not summarised."
+                f"{processor.llm_service.degraded_reason}. Documents can be searched, "
+                "but answers and generated summaries are unavailable."
             ),
         )
 
@@ -194,7 +246,10 @@ async def readiness(
 @router.get(
     "/metrics", tags=["System"], summary="Prometheus metrics", include_in_schema=False
 )
-async def prometheus_metrics() -> Response:
+async def prometheus_metrics(
+    processor: DocumentProcessorService = Depends(get_document_processor),
+    websocket_manager: WebSocketManager = Depends(get_websocket_manager),
+) -> Response:
     """Expose the Prometheus registry.
 
     The metrics module and a Grafana dashboard both existed already, but
@@ -209,6 +264,11 @@ async def prometheus_metrics() -> Response:
     from backend.observability.metrics import get_metrics
 
     metrics = get_metrics()
+    # Read when asked, so they always agree with /api/health and the manager.
+    metrics.set_provider_health(
+        "ollama", healthy=await processor.llm_service.check_recovery()
+    )
+    metrics.set_active_connections("websocket", websocket_manager.active_connection_count)
     return Response(content=metrics.get_metrics(), media_type=metrics.get_content_type())
 
 

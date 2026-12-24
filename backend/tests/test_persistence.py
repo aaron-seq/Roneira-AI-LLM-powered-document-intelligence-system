@@ -13,6 +13,8 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.repositories.document_repository import ANY_OWNER
+
 
 def _wait(client, headers, document_id, timeout=30.0):
     deadline = time.time() + timeout
@@ -26,7 +28,7 @@ def _wait(client, headers, document_id, timeout=30.0):
 
 @pytest.fixture
 def restartable_env(tmp_path, monkeypatch):
-    """Point the app at a fresh database and vector store under tmp_path.
+    """Point the app at a fresh database under tmp_path.
 
     These tests deliberately rebuild the settings singleton, so the cache is
     restored afterwards. Without that, every later test in the session would
@@ -36,8 +38,7 @@ def restartable_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "restart-test-secret-key-abcdefghijklmnop")
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'restart.db'}")
     monkeypatch.setenv("UPLOAD_DIRECTORY", str(tmp_path / "uploads"))
-    monkeypatch.setenv("PROCESSED_FILES_DIRECTORY", str(tmp_path / "processed"))
-    monkeypatch.setenv("VECTOR_STORE_PATH", str(tmp_path / "vectors"))
+    monkeypatch.setenv("VECTOR_STORE_PATH", str(tmp_path / "old-index"))
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "10000")
     monkeypatch.setenv("RATE_LIMIT_EXPENSIVE_PER_MINUTE", "10000")
 
@@ -57,6 +58,19 @@ def _boot():
 
     reload_settings()
     return create_application()
+
+
+class TestTheWorkingFolder:
+    def test_nothing_is_written_into_it(self, restartable_env, monkeypatch):
+        """In the development container it is the clone, which belongs to someone else."""
+        folder = restartable_env / "clone"
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+
+        with TestClient(_boot()) as client:
+            assert client.get("/api/health/live").status_code == 200
+
+        assert list(folder.iterdir()) == []
 
 
 class TestConcurrentStartup:
@@ -180,6 +194,52 @@ class TestDocumentsSurviveRestart:
                 headers={"Authorization": f"Bearer {admin}"},
             )
             assert probe.status_code == 404
+
+
+class TestInterruptedProcessing:
+    @pytest.mark.asyncio
+    async def test_a_restart_fails_what_the_last_run_left_unfinished(
+        self, restartable_env, monkeypatch
+    ):
+        from backend.core.config import get_settings
+        from backend.core.database import DatabaseManager
+        from backend.core.models import DocumentStatus
+        from backend.repositories.document_repository import DocumentRepository
+
+        app = _boot()
+        manager = DatabaseManager()
+        await manager.initialize()
+        repository = DocumentRepository(manager)
+        monkeypatch.setattr(get_settings(), "retain_source_files", False)
+        for status in DocumentStatus:
+            source = restartable_env / f"{status.value}.txt"
+            source.write_text("x")
+            await repository.create(
+                storage_path=str(source),
+                document_id=status.value,
+                owner_id="user-1",
+                filename=f"{status.value}.txt",
+                size_bytes=1,
+                checksum=status.value,
+            )
+            await repository.update_progress(status.value, status=status)
+
+        with TestClient(app):
+            pass
+
+        after = {
+            status.value: await repository.get(status.value, owner_id=ANY_OWNER)
+            for status in DocumentStatus
+        }
+        await manager.close()
+        assert after["completed"].status == DocumentStatus.COMPLETED
+        assert after["failed"].error is None, "an earlier failure keeps its own record"
+        for name in ("queued", "processing"):
+            assert after[name].status == DocumentStatus.FAILED
+            assert "upload it again" in after[name].error
+            assert not (restartable_env / f"{name}.txt").exists()
+            assert after[name].storage_path is None
+        assert (restartable_env / "completed.txt").exists()
 
 
 class TestSourceFileRetention:

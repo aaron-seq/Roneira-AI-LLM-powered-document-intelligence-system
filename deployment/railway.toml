@@ -1,22 +1,22 @@
-# Railway deployment.
+# Settings for a Railway service: a checklist, not tested on Railway.
 #
-# The start command ran `app.main:app`, a legacy tree the service no longer
-# contains, and the health check pointed at `/health`, which 404s because every
-# route is mounted under `/api`.
+# Railway's documentation says that a new service cannot use a railway.toml.
+# Enter these values in the service settings, or in the format it replaced this
+# one with. The [env], [healthCheck] and [scaling] tables were not checked
+# against Railway's reference.
 #
-# `ENVIRONMENT = "production"` is kept, but note what it obliges you to set:
-# the production validator refuses to start with the placeholder secret key,
-# with DEBUG on, or with "*" for hosts or origins. Set SECRET_KEY,
-# ALLOWED_HOSTS and ALLOWED_ORIGINS as Railway variables before deploying.
-# That refusal is the feature — it is far cheaper than discovering an open
-# instance later.
+# Also set SECRET_KEY, ALLOWED_HOSTS, ALLOWED_ORIGINS, DEMO_USER_PASSWORD and
+# ADMIN_USER_PASSWORD. Production refuses to start without them;
+# docs/DEPLOYMENT.md lists the rules.
+#
+# Without a volume, every deploy loses the uploaded files and a SQLite database.
 
 [build]
 buildCommand = "pip install -r requirements.txt"
 watchPatterns = ["**/*.py", "requirements.txt"]
 
 [deploy]
-startCommand = "python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT"
+startCommand = "python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1"
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 3
 
@@ -25,9 +25,6 @@ ENVIRONMENT = "production"
 DEBUG = "false"
 PYTHONPATH = "/app"
 PORT = "8000"
-# Uploads and the vector store are on local disk, so a second instance would
-# not see the first one's index.
-WORKERS = "1"
 # OCR needs the tesseract system binary, which a plain Python build does not
 # provide. Scanned documents are refused with that reason rather than being
 # indexed empty; deploy the Dockerfile instead if you need them.
@@ -43,9 +40,8 @@ path = "/api/health/ready"
 interval = 30
 timeout = 10
 
-# Scaling is capped at one instance on purpose. The vector store and uploaded
-# files are on the instance's own disk; a second replica would answer from an
-# empty index. Move both to shared storage before raising this.
+# One instance on purpose: conversations, upload progress and rate limits are in
+# the memory of one process.
 [scaling]
 minInstances = 1
 maxInstances = 1

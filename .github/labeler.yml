@@ -1,0 +1,25 @@
+# Labels for pull requests, chosen from the changed paths.
+frontend:
+  - changed-files:
+      - any-glob-to-any-file: ['src/**', 'tests/frontend/**', 'index.html', 'theme.ts', 'vite.config.ts', 'package.json']
+python:
+  - changed-files:
+      - any-glob-to-any-file: ['**/*.py', 'requirements.txt', 'pyproject.toml']
+research:
+  - changed-files:
+      - any-glob-to-any-file: 'research/**'
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: '**/*.md'
+testing:
+  - changed-files:
+      - any-glob-to-any-file: ['tests/**', 'backend/tests/**']
+docker:
+  - changed-files:
+      - any-glob-to-any-file: ['Dockerfile*', 'docker-compose*.yml', '.dockerignore']
+devops:
+  - changed-files:
+      - any-glob-to-any-file: '.github/**'
+observability:
+  - changed-files:
+      - any-glob-to-any-file: ['deployment/grafana/**', 'deployment/prometheus/**']

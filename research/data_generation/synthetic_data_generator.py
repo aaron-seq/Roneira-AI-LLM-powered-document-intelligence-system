@@ -52,9 +52,7 @@ class GenerationConfig:
     question_types: List[str] = field(
         default_factory=lambda: ["factual", "inferential", "analytical"]
     )
-    include_negative_examples: bool = True
     negative_ratio: float = 0.2
-    include_edge_cases: bool = True
     seed: Optional[int] = None
 
     def __post_init__(self):
@@ -171,6 +169,15 @@ class SyntheticDataGenerator:
         "Boundary condition: minimum/maximum values for {topic}",
     ]
 
+    # Question openings and other ways to word them
+    PARAPHRASES = [
+        ("What is", ("Can you explain", "Could you describe")),
+        ("How does", ("In what way does", "In which way does")),
+        ("Why is", ("For what reason is",)),
+        ("When did", ("At what time did", "On what date did")),
+        ("Who is", ("Which person is", "What person is")),
+    ]
+
     # Negative example patterns
     NEGATIVE_PATTERNS = [
         "This question cannot be answered from the given context.",
@@ -212,9 +219,9 @@ class SyntheticDataGenerator:
         quoted = re.findall(r'"([^"]+)"', text)
         topics.extend(quoted)
 
-        # Deduplicate and limit
-        topics = list(set(topics))[:20]
-        return topics
+        # Deduplicate and limit, in text order: the order of a set of strings
+        # changes from run to run, which made a seed useless.
+        return list(dict.fromkeys(topics))[:20]
 
     def _select_difficulty(self) -> Difficulty:
         """Select difficulty based on configured distribution."""
@@ -243,31 +250,39 @@ class SyntheticDataGenerator:
         Generate question-answer pairs from documents.
 
         Args:
-            documents: List of document contents
-            num_samples: Number of pairs to generate (uses config if None)
+            documents: List of document contents; blank ones are skipped
+            num_samples: Number of pairs to generate (uses config if None),
+                shared as evenly as possible between the documents
             categories: Optional category labels for documents
 
         Returns:
             List of generated QAPair objects
         """
-        num_samples = num_samples or self.config.num_samples
+        if num_samples is None:
+            num_samples = self.config.num_samples
         categories = categories or ["general"] * len(documents)
 
         if len(categories) != len(documents):
             categories = ["general"] * len(documents)
 
-        pairs = []
-        pairs_per_doc = max(1, num_samples // len(documents))
+        usable = [
+            (doc_idx, document, category)
+            for doc_idx, (document, category) in enumerate(
+                zip(documents, categories, strict=True)
+            )
+            if document.strip()
+        ]
+        if not usable:
+            logger.warning("No document has any text; no QA pairs generated")
+            return []
 
-        for doc_idx, (document, category) in enumerate(
-            zip(documents, categories, strict=True)
-        ):
+        pairs = []
+        pairs_per_doc, remainder = divmod(num_samples, len(usable))
+
+        for position, (doc_idx, document, category) in enumerate(usable):
             topics = self._extract_topics(document)
 
-            for _ in range(pairs_per_doc):
-                if len(pairs) >= num_samples:
-                    break
-
+            for _ in range(pairs_per_doc + (position < remainder)):
                 pair = self._generate_single_pair(
                     context=document,
                     topics=topics,
@@ -379,7 +394,8 @@ class SyntheticDataGenerator:
         Returns:
             List of edge case QAPair objects
         """
-        num_cases = num_cases or max(1, len(base_pairs) // 10)
+        if num_cases is None:
+            num_cases = max(1, len(base_pairs) // 10)
         edge_cases = []
 
         sample_pairs = random.sample(base_pairs, min(num_cases, len(base_pairs)))
@@ -420,6 +436,10 @@ class SyntheticDataGenerator:
         """
         Generate negative examples (unanswerable questions).
 
+        Each one keeps its question and takes the context of another pair. When
+        every pair has the same context there is nothing to take, and the result
+        is empty.
+
         Args:
             positive_pairs: Positive QA pairs
             num_negatives: Number of negative examples (20% of positive if None)
@@ -427,9 +447,8 @@ class SyntheticDataGenerator:
         Returns:
             List of negative example QAPair objects
         """
-        num_negatives = num_negatives or max(
-            1, int(len(positive_pairs) * self.config.negative_ratio)
-        )
+        if num_negatives is None:
+            num_negatives = max(1, int(len(positive_pairs) * self.config.negative_ratio))
         negatives = []
 
         sample_pairs = random.sample(
@@ -437,11 +456,15 @@ class SyntheticDataGenerator:
         )
 
         for pair in sample_pairs:
+            # Another pair with the same context would still answer the question
+            others = [p for p in positive_pairs if p.context != pair.context]
+            if not others:
+                logger.warning("All pairs share one context; no negatives generated")
+                break
+            other_pair = random.choice(others)
+
             topic = pair.metadata.get("topic", "this topic")
             pattern = random.choice(self.NEGATIVE_PATTERNS)
-
-            # Create mismatched context (take context from different pair)
-            other_pair = random.choice([p for p in positive_pairs if p.id != pair.id])
 
             negative_pair = QAPair(
                 id=self._generate_id(),
@@ -474,7 +497,8 @@ class SyntheticDataGenerator:
 
         Args:
             pairs: Original QA pairs
-            augmentation_factor: How many paraphrased versions per pair
+            augmentation_factor: The most paraphrased versions per pair. A
+                question gets fewer when there are no more ways to word it.
 
         Returns:
             List of paraphrased QAPair objects
@@ -482,52 +506,48 @@ class SyntheticDataGenerator:
         augmented = []
 
         # Simple paraphrasing patterns (in production, use LLM)
-        paraphrase_patterns = [
-            ("What is", "Can you explain"),
-            ("How does", "In what way does"),
-            ("Why is", "What is the reason that"),
-            ("When did", "At what time did"),
-            ("Who is", "Which person is"),
-        ]
-
         for pair in pairs:
-            for _i in range(augmentation_factor):
-                new_question = pair.question
+            wordings = ()
+            for opening, options in self.PARAPHRASES:
+                if opening.lower() in pair.question.lower():
+                    wordings = options[:augmentation_factor]
+                    break
 
-                # Apply random paraphrasing
-                for original, replacement in paraphrase_patterns:
-                    if original.lower() in new_question.lower():
-                        new_question = re.sub(
-                            original, replacement, new_question, flags=re.IGNORECASE
-                        )
-                        break
-
-                if new_question != pair.question:
-                    aug_pair = QAPair(
+            for wording in wordings:
+                augmented.append(
+                    QAPair(
                         id=self._generate_id(),
-                        question=new_question,
+                        question=re.sub(
+                            opening, wording, pair.question, flags=re.IGNORECASE
+                        ),
                         answer=pair.answer,
                         context=pair.context,
                         difficulty=pair.difficulty,
                         question_type=pair.question_type,
                         category=pair.category,
                         source_document=pair.source_document,
+                        is_negative=pair.is_negative,
+                        is_edge_case=pair.is_edge_case,
                         metadata={
                             "original_pair": pair.id,
                             "augmentation_type": "paraphrase",
                         },
                     )
-                    augmented.append(aug_pair)
+                )
 
         self.generated_pairs.extend(augmented)
         logger.info(f"Generated {len(augmented)} augmented examples")
         return augmented
 
-    def get_statistics(self) -> GenerationStatistics:
-        """Calculate statistics about generated data."""
-        stats = GenerationStatistics(total_pairs=len(self.generated_pairs))
+    def get_statistics(
+        self, pairs: Optional[List[QAPair]] = None
+    ) -> GenerationStatistics:
+        """Calculate statistics about the given pairs (all generated ones if None)."""
+        if pairs is None:
+            pairs = self.generated_pairs
+        stats = GenerationStatistics(total_pairs=len(pairs))
 
-        for pair in self.generated_pairs:
+        for pair in pairs:
             # By difficulty
             diff_key = pair.difficulty.value
             stats.by_difficulty[diff_key] = stats.by_difficulty.get(diff_key, 0) + 1
@@ -543,16 +563,10 @@ class SyntheticDataGenerator:
                 stats.edge_case_count += 1
 
         # Averages
-        if self.generated_pairs:
-            stats.avg_question_length = sum(
-                len(p.question) for p in self.generated_pairs
-            ) / len(self.generated_pairs)
-            stats.avg_answer_length = sum(
-                len(p.answer) for p in self.generated_pairs
-            ) / len(self.generated_pairs)
-            stats.avg_context_length = sum(
-                len(p.context) for p in self.generated_pairs
-            ) / len(self.generated_pairs)
+        if pairs:
+            stats.avg_question_length = sum(len(p.question) for p in pairs) / len(pairs)
+            stats.avg_answer_length = sum(len(p.answer) for p in pairs) / len(pairs)
+            stats.avg_context_length = sum(len(p.context) for p in pairs) / len(pairs)
 
         return stats
 
@@ -573,7 +587,8 @@ class SyntheticDataGenerator:
         Returns:
             Path to exported file
         """
-        pairs = pairs or self.generated_pairs
+        if pairs is None:
+            pairs = self.generated_pairs
 
         if format == "json":
             with open(output_path, "w", encoding="utf-8") as f:
@@ -582,7 +597,7 @@ class SyntheticDataGenerator:
                         "metadata": {
                             "generated_at": datetime.now().isoformat(),
                             "total_pairs": len(pairs),
-                            "statistics": self.get_statistics().to_dict(),
+                            "statistics": self.get_statistics(pairs).to_dict(),
                         },
                         "data": [p.to_dict() for p in pairs],
                     },

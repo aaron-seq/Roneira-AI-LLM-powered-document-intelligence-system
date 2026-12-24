@@ -1,12 +1,12 @@
 """Exporting a document's analysis.
 
 An export is the most likely thing to be pasted into a ticket or attached to
-an email, which makes it the worst place to leak a card number. The rule the
-rest of the API follows holds here: counts, never values.
+an email, so it has to say plainly that it is not redacted.
 """
 
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -56,8 +56,8 @@ class TestMarkdownExport:
         assert "Page(s) 2" in markdown
         assert "OCR" in markdown
 
-    def test_reports_pii_counts_but_never_values(self):
-        """An export is the worst possible place to carry a card number."""
+    def test_flags_personal_data_and_says_the_text_is_not_redacted(self):
+        """The text is exported whole, so the values it warns about are in it."""
         document = {
             **DOCUMENT,
             "ai_insights": {
@@ -65,7 +65,7 @@ class TestMarkdownExport:
                 "pii": {"found": 1, "confident": 1, "by_type": {"SSN": 1}},
             },
             "result": {
-                "original_text": "Nothing sensitive here.",
+                "original_text": "SSN 123-45-6789",
                 "metadata": {},
             },
         }
@@ -73,7 +73,22 @@ class TestMarkdownExport:
         markdown = render_markdown(document)
 
         assert "1 x ssn" in markdown
-        assert "123-45-6789" not in markdown
+        assert "Nothing is redacted" in markdown
+        assert "123-45-6789" in markdown
+
+    @pytest.mark.parametrize("found", [0, 2])
+    def test_a_partial_check_for_personal_data_is_disclosed(self, found):
+        pii = {"found": found, "by_type": {"SSN": found}, "truncated": True}
+        document = {**DOCUMENT, "ai_insights": {"pii": pii}}
+        assert "Only the first part" in render_markdown(document)
+
+        pii["truncated"] = False
+        assert "Only the first part" not in render_markdown(document)
+
+    def test_pages_that_were_not_read_are_named(self):
+        document = {**DOCUMENT, "ocr_skipped_pages": [3, 7]}
+        assert "Page(s) 3, 7 could not be read" in render_markdown(document)
+        assert "could not be read" not in render_markdown(DOCUMENT)
 
     def test_a_keyword_only_index_is_disclosed(self):
         markdown = render_markdown({**DOCUMENT, "embeddings_are_real": False})
@@ -82,6 +97,46 @@ class TestMarkdownExport:
 
     def test_a_bare_document_still_renders(self):
         assert render_markdown({"document_id": "x"}).startswith("# x")
+
+
+#: Loads an address, or runs, wherever a Markdown viewer renders it.
+ACTIVE = "![x](https://a.example/p.png) <img src=x onerror=run()> [a](javascript:run())"
+
+
+class TestTextStaysText:
+    """Text from a document must not become an active part of the export."""
+
+    def _active_parts(self, exported):
+        outside = re.sub(r"(?ms)^(`{3,})$.*?^\1$", "", exported)
+        return re.findall(r"(?<!\\)(?:\[|<)(?!/?sub)", outside)
+
+    def test_nothing_in_a_document_is_active_in_its_export(self):
+        exported = render_markdown(
+            {
+                **DOCUMENT,
+                "filename": f"{ACTIVE}.pdf",
+                "ai_insights": {
+                    "summary": f"{ACTIVE}\n# Not a heading",
+                    "entities": {"URL": [ACTIVE]},
+                },
+                "result": {"original_text": f"Before\n```\n{ACTIVE}\n````\n{ACTIVE}"},
+            }
+        )
+
+        assert self._active_parts(exported) == []
+        assert "\n# Not a heading" not in exported
+        assert "a.example/p.png" in exported
+
+    def test_nothing_in_a_comparison_is_active_in_its_export(self):
+        exported = render_comparison_markdown(
+            {
+                **TestComparisonExport.COMPARISON,
+                "left_filename": ACTIVE,
+                "changes": [{"kind": "changed", "left": [ACTIVE], "right": [ACTIVE]}],
+            }
+        )
+
+        assert self._active_parts(exported) == []
 
 
 class TestComparisonExport:
@@ -111,6 +166,39 @@ class TestComparisonExport:
         assert "75% unchanged" in markdown
         assert "~~Payment terms are net 30 days.~~" in markdown
         assert "- Payment terms are net 45 days." in markdown
+
+    @pytest.mark.parametrize(
+        ("left", "right", "label"),
+        [
+            (1, 1, " \u2014 page 1"),
+            (1, 3, " \u2014 left p. 1, right p. 3"),
+            (2, None, " \u2014 left p. 2"),
+            (None, 4, " \u2014 right p. 4"),
+            (None, None, ""),
+        ],
+    )
+    def test_the_heading_names_the_page_on_each_side(self, left, right, label):
+        """Same wording as formatComparisonPageLabel in the UI."""
+        change = {
+            **self.COMPARISON["changes"][0],
+            "left_page": left,
+            "right_page": right,
+        }
+        markdown = render_comparison_markdown({**self.COMPARISON, "changes": [change]})
+
+        assert f"## Changed{label}\n" in markdown
+
+    def test_names_the_pages_that_were_not_compared(self):
+        markdown = render_comparison_markdown(
+            {
+                **self.COMPARISON,
+                "left_unread_pages": [2, 3],
+                "right_unread_pages": [],
+            }
+        )
+        assert "not compared: page(s) 2, 3 of v1.txt." in markdown
+        assert "of v2.txt" not in markdown
+        assert "not compared" not in render_comparison_markdown(self.COMPARISON)
 
     def test_says_the_result_is_not_generated(self):
         assert "nothing here is generated" in render_comparison_markdown(self.COMPARISON)
@@ -153,6 +241,48 @@ class TestExportEndpoint:
         assert response.headers["content-type"].startswith("text/markdown")
         assert "attachment" in response.headers["content-disposition"]
         assert response.text.startswith("# export_me.txt")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "契約書.txt",
+            "Q3 \u2013 report.txt",
+            'a "quoted" name.txt',
+            "two\r\nX-Injected: 1.txt",
+        ],
+    )
+    def test_any_filename_can_be_exported(self, client, app, auth_headers, name):
+        from urllib.parse import unquote
+
+        document_id = _upload(client, auth_headers, "plain.txt", self.BODY)
+
+        async def rename():
+            from sqlalchemy import update
+
+            from backend.core.models import Document
+
+            async with app.state.container.db_manager.get_session() as session:
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == document_id)
+                    .values(filename=name)
+                )
+
+        client.portal.call(rename)
+        response = client.get(
+            f"/api/documents/{document_id}/export", headers=auth_headers
+        )
+
+        assert response.status_code == 200
+        assert "x-injected" not in response.headers
+        plain, encoded = (
+            response.headers["content-disposition"]
+            .removeprefix("attachment; filename=")
+            .split("; filename*=utf-8''")
+        )
+        assert unquote(encoded) == f"{name}.md"
+        assert plain.startswith('"') and plain.endswith('.md"')
+        assert plain.count('"') == 2 and plain.isascii()
 
     def test_another_users_document_cannot_be_exported(
         self, client, admin_headers, auth_headers

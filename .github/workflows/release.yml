@@ -1,0 +1,33 @@
+name: Draft release
+
+# A pushed version tag creates a draft. Publishing it stays a manual step.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tag, the backend and package.json name one version
+        run: |
+          backend=$(sed -n '/^    version: str = Field(/,/^    )/s/.*default="\([^"]*\)".*/\1/p' backend/core/config.py)
+          frontend=$(jq -r .version package.json)
+          echo "tag=${TAG#v} backend=$backend package.json=$frontend"
+          [ -n "$backend" ] && [ "$backend" = "${TAG#v}" ] && [ "$frontend" = "${TAG#v}" ]
+
+      - name: CHANGELOG.md has a section for this version
+        run: grep -qF "## [${TAG#v}]" CHANGELOG.md
+
+      - name: Create the draft
+        run: gh release create "$TAG" --draft --verify-tag --generate-notes --title "$TAG" --repo "$GITHUB_REPOSITORY"

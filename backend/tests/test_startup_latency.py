@@ -23,38 +23,24 @@ import asyncio
 
 import pytest
 
+from backend.services import retrieval_service
 from backend.services.embedding_service import EmbeddingModelUnavailable
 from backend.services.retrieval_service import RetrievalService
 
 
 @pytest.fixture
 def retrieval(workspace):
-    """A retrieval service pointed at a throwaway store."""
-    return RetrievalService(
-        collection_name="startup_latency_test",
-        persist_directory=str(workspace / "startup_vectors"),
-        require_real_embeddings=False,
-    )
+    """A retrieval service whose models are not loaded."""
+    return RetrievalService(None, require_real_embeddings=False)
 
 
-class TestTheStoreComesUpWithoutTheModels:
-    @pytest.mark.asyncio
-    async def test_initialize_deferred_leaves_the_models_unloaded(self, retrieval):
-        """The whole point: the caller gets control back immediately."""
-        await retrieval.initialize_deferred()
-
-        assert retrieval.is_initialized, "the vector store must be usable at once"
-        assert retrieval.models_loading, "and the models must not be loaded yet"
-
-    @pytest.mark.asyncio
-    async def test_models_loading_is_true_before_the_task_even_starts(self, retrieval):
-        """Readiness must not pass in the gap between deferring and starting.
+class TestTheModelsLoadInTheBackground:
+    def test_models_loading_is_true_before_the_task_even_starts(self, retrieval):
+        """Readiness must not pass before the load starts.
 
         Otherwise an orchestrator routes traffic to an instance that is about
         to make every search wait for a model download.
         """
-        await retrieval.initialize_deferred()
-
         assert retrieval.model_load_task is None, "not started yet"
         assert retrieval.models_loading, "but readiness must already say no"
 
@@ -65,7 +51,6 @@ class TestTheStoreComesUpWithoutTheModels:
         It is also the only place a failure can be observed from, which is how
         startup decides whether to log the keyword-only warning.
         """
-        await retrieval.initialize_deferred()
         task = retrieval.start_model_load()
 
         assert isinstance(task, asyncio.Task)
@@ -76,8 +61,6 @@ class TestTheStoreComesUpWithoutTheModels:
 
     @pytest.mark.asyncio
     async def test_starting_the_load_twice_reuses_the_same_task(self, retrieval):
-        await retrieval.initialize_deferred()
-
         first = retrieval.start_model_load()
         second = retrieval.start_model_load()
 
@@ -86,10 +69,8 @@ class TestTheStoreComesUpWithoutTheModels:
 
     @pytest.mark.asyncio
     async def test_models_loading_is_false_when_loaded_inline(self, retrieval):
-        """``initialize()`` keeps its old all-at-once meaning."""
-        await retrieval.initialize()
+        await retrieval.ensure_ready()
 
-        assert retrieval.is_initialized
         assert not retrieval.models_loading
         assert retrieval.start_model_load() is None, "nothing left to start"
 
@@ -97,11 +78,8 @@ class TestTheStoreComesUpWithoutTheModels:
 class TestNothingElseUndoesTheDeferral:
     """The deferral is only worth as much as the next line of startup.
 
-    ``DocumentProcessorService.initialize`` and ``ChatService.initialize``
-    both called ``retrieval_service.initialize()`` — the full one — so the
-    models were loaded immediately after the container chose to defer them.
-    Every measurement looked unchanged until this was found: liveness stayed
-    at ~7.4s because the load was still happening inside the lifespan.
+    A service that waits for the models in its own ``initialize`` would keep the
+    server from answering until they are loaded.
     """
 
     @pytest.mark.asyncio
@@ -112,8 +90,6 @@ class TestNothingElseUndoesTheDeferral:
         from backend.repositories.document_repository import DocumentRepository
         from backend.services.document_processor import DocumentProcessorService
         from backend.services.local_llm_service import LocalLLMService
-
-        await retrieval.initialize_deferred()
 
         manager = DatabaseManager()
         await manager.initialize()
@@ -137,8 +113,6 @@ class TestNothingElseUndoesTheDeferral:
         from backend.services.local_llm_service import LocalLLMService
         from backend.services.memory_service import MemoryService
 
-        await retrieval.initialize_deferred()
-
         chat = ChatService(
             retrieval_service=retrieval,
             memory_service=MemoryService(default_context_messages=5),
@@ -149,13 +123,11 @@ class TestNothingElseUndoesTheDeferral:
         assert retrieval.models_loading, (
             "initializing chat must not load the embedding model"
         )
-        assert retrieval.is_initialized, "but the vector store must be open"
 
 
 class TestRequestsWaitRatherThanDegrade:
     @pytest.mark.asyncio
     async def test_ensure_ready_waits_for_an_in_flight_load(self, retrieval):
-        await retrieval.initialize_deferred()
         retrieval.start_model_load()
 
         await retrieval.ensure_ready()
@@ -165,8 +137,6 @@ class TestRequestsWaitRatherThanDegrade:
     @pytest.mark.asyncio
     async def test_ensure_ready_loads_even_if_the_task_never_started(self, retrieval):
         """A request arriving before ``start_model_load`` must still work."""
-        await retrieval.initialize_deferred()
-
         await retrieval.ensure_ready()
 
         assert not retrieval.models_loading
@@ -180,11 +150,7 @@ class TestRequestsWaitRatherThanDegrade:
         the load moved off the startup path, that window is now reachable by
         ordinary traffic rather than only by a test.
         """
-        service = RetrievalService(
-            collection_name="concurrent_load_test",
-            persist_directory=str(workspace / "concurrent_vectors"),
-            require_real_embeddings=False,
-        )
+        service = RetrievalService(None, require_real_embeddings=False)
 
         loads = 0
         original = service.embedding_service._load
@@ -199,30 +165,21 @@ class TestRequestsWaitRatherThanDegrade:
 
         monkeypatch.setattr(service.embedding_service, "_load", counting_load)
 
-        await service.initialize_deferred()
         service.start_model_load()
         await asyncio.gather(*(service.ensure_ready() for _ in range(10)))
 
         assert loads == 1, f"model was loaded {loads} times"
 
     @pytest.mark.asyncio
-    async def test_indexing_before_the_models_are_ready_still_works(self, retrieval):
-        """A document uploaded during the load window is indexed correctly.
-
-        It waits for the model rather than being indexed with lexical vectors
-        that nothing will later be able to match against.
-        """
-        await retrieval.initialize_deferred()
+    async def test_indexing_before_the_models_are_ready_waits(self, retrieval):
+        """Otherwise the document would be indexed without the model."""
         retrieval.start_model_load()
 
-        result = await retrieval.index_document(
-            document_id="during-startup",
-            content="The Zephyr acquisition closed in the second quarter.",
-            owner_id="tester",
+        index = await retrieval.prepare_index(
+            "during-startup", "The Zephyr acquisition closed in the second quarter."
         )
 
-        assert result.success
-        assert result.chunks_indexed >= 1
+        assert len(index.chunks) == 1
         assert not retrieval.models_loading
 
 
@@ -242,65 +199,86 @@ class TestTheLoadAlwaysSettles:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "failure",
+        ("failure", "reason"),
         [
-            ImportError("no module named sentence_transformers"),
+            (ModuleNotFoundError("No module named 'x'"), "is not installed"),
+            # What Windows raises when a policy blocks a compiled extension.
+            (ImportError("DLL load failed while importing x"), "is installed but"),
             # A broken install, not an absent one. torch is exactly the kind
             # of dependency that fails this way.
-            OSError("libtorch_cpu.so: cannot open shared object file"),
-            RuntimeError("numpy.dtype size changed, may indicate binary incompatibility"),
+            (OSError("libtorch_cpu.so: cannot open file"), "is installed but"),
+            (RuntimeError("numpy.dtype size changed"), "is installed but"),
         ],
-        ids=["absent", "broken-shared-library", "incompatible-binary"],
+        ids=["absent", "blocked", "broken-shared-library", "incompatible-binary"],
     )
     async def test_any_import_failure_degrades_rather_than_hanging(
-        self, workspace, monkeypatch, failure
+        self, workspace, monkeypatch, failure, reason
     ):
         import backend.services.embedding_service as module
 
-        service = RetrievalService(
-            collection_name=f"import_failure_{type(failure).__name__}",
-            persist_directory=str(workspace / f"import_fail_{type(failure).__name__}"),
-            require_real_embeddings=False,
-        )
+        service = RetrievalService(None, require_real_embeddings=False)
 
         # Reset the cached import result, then make the import fail.
         monkeypatch.setattr(module, "_SENTENCE_TRANSFORMERS_AVAILABLE", None)
         monkeypatch.setattr(module, "_IMPORT_FAILURE", None)
 
-        def failing_import(name: str):
-            raise failure
+        import_module = module.importlib.import_module
+
+        def failing_import(name: str, *args):
+            if name == "sentence_transformers":
+                raise failure
+            return import_module(name, *args)
 
         monkeypatch.setattr(module.importlib, "import_module", failing_import)
 
-        await service.initialize_deferred()
         task = service.start_model_load()
         assert task is not None
         await task
 
         assert not service.models_loading, "readiness would be stuck at 503"
         assert not service.embeddings_are_real
-        assert service.embedding_service.degraded_reason, "must say why"
+        assert reason in service.embedding_service.degraded_reason
 
     @pytest.mark.asyncio
     async def test_an_unexpected_failure_still_settles_the_load(self, workspace):
         """Belt and braces: whatever escapes, the load ends."""
-        service = RetrievalService(
-            collection_name="unexpected_failure_test",
-            persist_directory=str(workspace / "unexpected_vectors"),
-            require_real_embeddings=False,
-        )
+        service = RetrievalService(None, require_real_embeddings=False)
 
         async def explode() -> None:
             raise RuntimeError("something nobody anticipated")
 
         service.embedding_service.initialize = explode  # type: ignore[method-assign]
 
-        await service.initialize_deferred()
         task = service.start_model_load()
         assert task is not None
         await task
 
         assert not service.models_loading
+
+    async def test_a_slow_download_of_the_reranker_does_not_delay_searches(
+        self, retrieval, monkeypatch
+    ):
+        """Without a network the attempts to get it take about a minute."""
+        monkeypatch.setattr(retrieval_service, "RERANKER_SECONDS", 0.01)
+        arrived = asyncio.Event()
+
+        async def embedding_model() -> None:
+            retrieval.embedding_service.model = object()
+
+        async def reranking_model() -> None:
+            await arrived.wait()
+            retrieval.reranker._model = object()
+
+        monkeypatch.setattr(retrieval.embedding_service, "initialize", embedding_model)
+        monkeypatch.setattr(retrieval.reranker, "initialize", reranking_model)
+
+        await asyncio.wait_for(retrieval.ensure_ready(), 5)
+        assert not retrieval.models_loading
+        assert not retrieval.reranker.is_available
+
+        arrived.set()
+        await retrieval._reranker_task
+        assert retrieval.reranker.is_available, "it is used once it is there"
 
 
 class TestRequireRealEmbeddingsIsNotDeferred:
@@ -319,18 +297,14 @@ class TestRequireRealEmbeddingsIsNotDeferred:
         self, workspace, monkeypatch
     ):
         """The fail-fast contract: the error reaches whoever started the app."""
-        service = RetrievalService(
-            collection_name="require_real_test",
-            persist_directory=str(workspace / "require_real_vectors"),
-            require_real_embeddings=True,
-        )
+        service = RetrievalService(None, require_real_embeddings=True)
         monkeypatch.setattr(
             "backend.services.embedding_service._load_sentence_transformers",
             lambda: False,
         )
 
         with pytest.raises(EmbeddingModelUnavailable):
-            await service.initialize()
+            await service.ensure_ready()
 
     @pytest.mark.asyncio
     async def test_startup_chooses_inline_loading_when_the_model_is_required(
@@ -448,11 +422,7 @@ class TestShutdownDuringStartup:
 
         The load holds the services cleanup is about to tear down.
         """
-        service = RetrievalService(
-            collection_name="shutdown_during_load_test",
-            persist_directory=str(workspace / "shutdown_vectors"),
-            require_real_embeddings=False,
-        )
+        service = RetrievalService(None, require_real_embeddings=False)
 
         never_finishes = asyncio.Event()
 
@@ -461,7 +431,6 @@ class TestShutdownDuringStartup:
 
         service.embedding_service._load = hang  # type: ignore[method-assign]
 
-        await service.initialize_deferred()
         task = service.start_model_load()
         assert task is not None
         await asyncio.sleep(0)  # let the task start

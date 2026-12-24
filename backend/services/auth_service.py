@@ -8,9 +8,8 @@ moment it starts. They are *not* a user management system: see
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import jwt
 from jwt import PyJWTError
@@ -20,9 +19,7 @@ from backend.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# pbkdf2_sha256 is in passlib's core, needs no compiled backend, and is a
-# genuine password KDF. The previous sha256_crypt choice worked but the bcrypt
-# comment above it was misleading about what was actually running.
+# pbkdf2_sha256 is a genuine password KDF and needs no compiled backend.
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 #: Generic message for every failure mode. Distinguishing "no such user" from
@@ -46,8 +43,8 @@ class AuthService:
         ``DEMO_USER_PASSWORD`` / ``ADMIN_USER_PASSWORD`` let a deployment change
         these without a code edit. They are still development accounts.
         """
-        demo_password = os.getenv("DEMO_USER_PASSWORD", "demo")
-        admin_password = os.getenv("ADMIN_USER_PASSWORD", "admin123")
+        demo_password = self.settings.demo_user_password
+        admin_password = self.settings.admin_user_password
 
         if self.settings.is_production:
             logger.warning(
@@ -78,10 +75,6 @@ class AuthService:
         except Exception as exc:
             logger.warning("Password verification error: %s", exc)
             return False
-
-    def hash_password(self, password: str) -> str:
-        """Hash a password for storage."""
-        return pwd_context.hash(password)
 
     # ---------------------------------------------------------------- tokens
     def create_access_token(
@@ -181,8 +174,3 @@ class AuthService:
             "username": payload.get("username"),
             "roles": payload.get("roles", []),
         }
-
-    @property
-    def usernames(self) -> List[str]:
-        """Names of the configured users (for diagnostics, never for auth)."""
-        return list(self._users)

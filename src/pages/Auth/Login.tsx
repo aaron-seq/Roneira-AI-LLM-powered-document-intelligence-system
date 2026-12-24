@@ -17,20 +17,13 @@ interface LocationState {
     from?: { pathname: string };
 }
 
-/**
- * Sign-in page.
- *
- * The previous version rendered a form that submitted nowhere and asked for
- * an email address the API has never accepted — the credential is a username.
- */
 const Login = () => {
-    const { login, isAuthenticated, isLoading: isRestoringSession } = useAuth();
+    const { login, error, isAuthenticated, isLoading: isRestoringSession } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
 
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
-    const [error, setError] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
     const destination = (location.state as LocationState)?.from?.pathname ?? '/dashboard';
@@ -41,16 +34,13 @@ const Login = () => {
 
     const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        setError(null);
         setIsSubmitting(true);
 
         try {
             await login(username.trim(), password);
             navigate(destination, { replace: true });
         } catch {
-            // Deliberately generic: the API does not reveal whether it was the
-            // username or the password that was wrong, and neither should we.
-            setError('Sign in failed. Check your username and password.');
+            // AuthContext holds the message, which the alert above the form shows.
         } finally {
             setIsSubmitting(false);
         }

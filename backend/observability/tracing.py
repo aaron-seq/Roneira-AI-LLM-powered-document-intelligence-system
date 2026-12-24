@@ -29,11 +29,6 @@ try:
 except ImportError:
     OTEL_AVAILABLE = False
     trace = None
-    logger.warning(
-        "opentelemetry packages not installed. Tracing will be disabled. "
-        "Install with: pip install opentelemetry-api opentelemetry-sdk "
-        "opentelemetry-instrumentation-fastapi"
-    )
 
 
 class TracingService:
@@ -64,6 +59,12 @@ class TracingService:
 
         if self.enabled:
             self._init_tracer(enable_console_export)
+        else:
+            logger.warning(
+                "opentelemetry packages not installed. Tracing will be disabled. "
+                "Install with: pip install opentelemetry-api opentelemetry-sdk "
+                "opentelemetry-instrumentation-fastapi"
+            )
 
     def _init_tracer(self, enable_console: bool) -> None:
         """Initialize OpenTelemetry tracer."""

@@ -1,10 +1,3 @@
-/**
- * ESLint configuration.
- *
- * `npm run lint` was declared in package.json but no config file existed, so
- * the script failed with "ESLint couldn't find a configuration file" — the
- * frontend has never actually been linted.
- */
 module.exports = {
     root: true,
     env: { browser: true, es2020: true },
@@ -20,7 +13,6 @@ module.exports = {
         ecmaFeatures: { jsx: true },
     },
     plugins: ['@typescript-eslint', 'react-refresh'],
-    settings: { react: { version: 'detect' } },
     ignorePatterns: ['dist', 'node_modules', '.eslintrc.cjs', 'coverage'],
     overrides: [
         { files: ['tests/frontend/*.mjs'], env: { browser: false, node: true } },
@@ -37,11 +29,6 @@ module.exports = {
             'error',
             { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
         ],
-
-        // `any` is a warning rather than an error: several existing pages
-        // still use it, and failing the build on them would block unrelated
-        // work. Tighten to 'error' once those are typed.
-        '@typescript-eslint/no-explicit-any': 'warn',
 
         // console.error/warn are legitimate in a browser client; a stray
         // console.log is usually a forgotten debug statement.

@@ -13,14 +13,66 @@ the ``env=`` keyword, which pydantic v2 silently ignores.
 from __future__ import annotations
 
 import json
+import logging
+import re
 from functools import lru_cache
-from typing import List, Literal
+from typing import Annotated, Any, List, Literal
+from urllib.parse import parse_qsl, urlencode
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
-# The placeholder shipped in .env.example. Refused outside development.
+logger = logging.getLogger(__name__)
+
+#: Longer than either built-in default, so both are refused.
+MIN_PRODUCTION_PASSWORD_LENGTH = 12
+
+#: What a PostgreSQL URL can set after the ``?``: the arguments of SQLAlchemy's
+#: asyncpg driver that work as text, and the two libpq names translated for it.
+DATABASE_URL_OPTIONS = {
+    "channel_binding",
+    "database",
+    "gsslib",
+    "host",
+    "krbsrvname",
+    "passfile",
+    "password",
+    "port",
+    "prepared_statement_cache_size",
+    "service",
+    "servicefile",
+    "ssl",
+    "sslmode",
+    "target_session_attrs",
+    "user",
+}
+
+#: Common ones that asyncpg does not have. An error names no others, because what
+#: looks like an option can be the end of a password.
+REFUSED_DATABASE_URL_OPTIONS = {
+    "application_name",
+    "connect_timeout",
+    "connection_limit",
+    "gssencmode",
+    "keepalives",
+    "options",
+    "pgbouncer",
+    "pool_timeout",
+    "schema",
+    "sslcert",
+    "sslkey",
+    "sslrootcert",
+}
+
+_ESCAPING_HELP = "In a password, write @ as %40, : as %3A, / as %2F and ? as %3F."
+
+#: User name and password, read as SQLAlchemy does: a password may contain "/" or "?".
+_CREDENTIALS = re.compile(r"(?:[^:/]*(?::(?:[^@/]*|[^@?]*))?@)?")
+
+# Anyone can read these in this repository. Refused outside development.
 INSECURE_SECRET_KEYS = {
+    "local-development-secret-key-change-me-0123456789",
     "your-secret-key-change-in-production",
     "your-super-secret-key-change-this-in-production",
     "a-dev-secret-key",
@@ -65,7 +117,13 @@ class Settings(BaseSettings):
     #: Useful for a local kick-the-tyres run; refused in production.
     require_authentication: bool = Field(default=True)
 
-    #: Requests per minute per client IP, applied to the whole API.
+    #: Passwords for the two built-in accounts. The defaults are public, so
+    #: production refuses them.
+    demo_user_password: str = Field(default="demo", repr=False)
+    admin_user_password: str = Field(default="admin123", repr=False)
+
+    #: Requests per minute for each signed-in user, or for each address without a
+    #: valid token. Applied to the whole API.
     rate_limit_per_minute: int = Field(default=60, ge=1)
     #: Tighter budget for the expensive endpoints (upload, chat, search).
     rate_limit_expensive_per_minute: int = Field(default=20, ge=1)
@@ -84,14 +142,20 @@ class Settings(BaseSettings):
     #: never applied by whichever replica happens to boot first.
     db_auto_migrate: bool = Field(default=True)
 
+    #: Log every SQL statement. Separate from ``debug``, which is on by default:
+    #: one development start runs over a hundred of them.
+    db_echo: bool = Field(default=False)
+
     # ---------------------------------------------------------------- llm
     ollama_base_url: str = Field(default="http://localhost:11434")
     ollama_model: str = Field(default="llama3.2:3b")
     ollama_timeout: int = Field(default=120, ge=1)
+    #: Tokens for a prompt and its answer together. Ollama keeps memory for all
+    #: of them, whether they are used or not.
+    ollama_num_ctx: int = Field(default=8192, ge=2048)
 
     # ---------------------------------------------------- document intake
     upload_directory: str = Field(default="./uploads")
-    processed_files_directory: str = Field(default="./processed")
     max_file_size: int = Field(default=50 * 1024 * 1024, ge=1024)
 
     #: Keep the uploaded source file after processing. Required for the
@@ -106,8 +170,8 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------- rag
     embedding_model: str = Field(default="all-MiniLM-L6-v2")
+    #: Where older versions kept their search index. Used only to remove it.
     vector_store_path: str = Field(default="./chroma_db")
-    vector_collection_name: str = Field(default="documents")
     chunk_size: int = Field(default=1000, ge=100, le=8000)
     chunk_overlap: int = Field(default=200, ge=0)
     max_conversation_history: int = Field(default=10, ge=1)
@@ -134,7 +198,7 @@ class Settings(BaseSettings):
     require_real_embeddings: bool = Field(default=False)
 
     # --------------------------------------------------------------- cors
-    allowed_origins: List[str] = Field(
+    allowed_origins: Annotated[List[str], NoDecode] = Field(
         default=[
             "http://localhost:3000",
             "http://localhost:5173",
@@ -143,18 +207,26 @@ class Settings(BaseSettings):
     )
     #: Host header allow-list. Permissive by default so local and containerised
     #: runs work without configuration; the production validator below refuses
-    #: to start with "*", which forces a real list exactly where it matters.
-    allowed_hosts: List[str] = Field(default=["*"])
+    #: to start with "*" or an empty list, which forces a real list exactly
+    #: where it matters.
+    allowed_hosts: Annotated[List[str], NoDecode] = Field(default=["*"])
 
     # ------------------------------------------------------ observability
     metrics_enabled: bool = Field(default=True)
     log_level: str = Field(default="INFO")
+
+    # ------------------------------------------------------------- server
+    #: Number of Gunicorn worker processes. Multiple workers are refused until
+    #: conversations, upload progress and rate limits move out of process.
+    workers: int = Field(default=1, ge=1)
 
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        # Startup errors are logged, and the input holds the secrets.
+        hide_input_in_errors=True,
     )
 
     # ---------------------------------------------------------- validators
@@ -181,6 +253,71 @@ class Settings(BaseSettings):
             return [str(item).strip() for item in parsed if str(item).strip()]
 
         return [item.strip() for item in stripped.split(",") if item.strip()]
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalise_database_url(cls, value: Any) -> Any:
+        """Rewrite standard PostgreSQL URLs to the asyncpg dialect.
+
+        Managed providers emit ``postgres://`` or ``postgresql://`` with libpq
+        query parameters. SQLAlchemy's async engine needs
+        ``postgresql+asyncpg://``. asyncpg calls ``sslmode`` ``ssl``, and has no
+        ``channel_binding`` option.
+        """
+        if not isinstance(value, str):
+            return value
+
+        stripped = value.strip()
+        scheme, separator, rest = stripped.partition("://")
+        if not separator or scheme.lower() not in {
+            "postgres",
+            "postgresql",
+            "postgresql+asyncpg",
+        }:
+            return value
+
+        credentials = _CREDENTIALS.match(rest).group()
+        location, _, query = rest[len(credentials) :].partition("?")
+        params = parse_qsl(query, keep_blank_values=True)
+        keys = {key for key, _ in params}
+        if ("channel_binding", "require") in params:
+            logger.warning(
+                "DATABASE_URL asks for channel_binding=require. The asyncpg driver "
+                "cannot do that and connects without it (docs/DEPLOYMENT.md)."
+            )
+        # The driver would fail on others at the first connection.
+        if unknown := keys - DATABASE_URL_OPTIONS:
+            named = ", ".join(sorted(unknown & REFUSED_DATABASE_URL_OPTIONS))
+            raise ValueError(
+                "DATABASE_URL has options that the asyncpg driver cannot use"
+                f"{named and f': {named}'}. It knows only "
+                f"{', '.join(sorted(DATABASE_URL_OPTIONS))}. {_ESCAPING_HELP}"
+            )
+        options = [
+            ("ssl" if key == "sslmode" else key, param)
+            for key, param in params
+            if key != "channel_binding" and not (key == "sslmode" and "ssl" in keys)
+        ]
+        url = f"postgresql+asyncpg://{credentials}{location}"
+        if options:
+            url += f"?{urlencode(options, safe='/')}"
+        try:
+            make_url(url)
+        except ValueError:
+            # Its own text can show a part of the address.
+            raise ValueError(f"DATABASE_URL cannot be read. {_ESCAPING_HELP}") from None
+        return url
+
+    @field_validator("workers")
+    @classmethod
+    def _enforce_single_worker(cls, value: int) -> int:
+        if value > 1:
+            raise ValueError(
+                f"WORKERS={value} is not supported: conversations, upload "
+                "progress and rate limits are kept in the memory of one process "
+                "(WORKERS=1)."
+            )
+        return value
 
     @field_validator("log_level")
     @classmethod
@@ -225,10 +362,20 @@ class Settings(BaseSettings):
             )
         if "*" in self.allowed_origins:
             problems.append("ALLOWED_ORIGINS must not be '*' with credentialed CORS.")
-        if "*" in self.allowed_hosts:
-            problems.append("ALLOWED_HOSTS must not be '*' in production.")
+        if "allowed_origins" not in self.model_fields_set:
+            problems.append("ALLOWED_ORIGINS must be set to the web app's address.")
+        # An empty list skips TrustedHostMiddleware exactly as "*" does.
+        if not self.allowed_hosts or "*" in self.allowed_hosts:
+            problems.append("ALLOWED_HOSTS must not be empty or '*' in production.")
         if self.debug:
             problems.append("DEBUG must be false in production.")
+        for name in ("demo_user_password", "admin_user_password"):
+            if len(getattr(self, name)) < MIN_PRODUCTION_PASSWORD_LENGTH:
+                problems.append(
+                    f"{name.upper()} must be set, with at least "
+                    f"{MIN_PRODUCTION_PASSWORD_LENGTH} characters. The built-in "
+                    "accounts can sign in, and their default passwords are public."
+                )
 
         if problems:
             raise ValueError(
@@ -241,10 +388,6 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
-
-    @property
-    def has_ollama_config(self) -> bool:
-        return bool(self.ollama_base_url and self.ollama_model)
 
     @property
     def docs_enabled(self) -> bool:

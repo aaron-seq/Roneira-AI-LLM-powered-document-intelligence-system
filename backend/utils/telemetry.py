@@ -1,9 +1,6 @@
 """Logging configuration.
 
-One logging setup for the whole process. Previously ``utils/telemetry`` and
-``observability/structured_logging`` each configured logging independently and
-whichever ran last won, so the correlation-ID-aware formatter was installed but
-never used.
+The only place that sets up logging: with two, whichever runs last wins.
 
 Handlers are attached to the root logger, and the structured formatter from
 ``observability`` supplies correlation IDs from the request context.
@@ -14,7 +11,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from backend.observability.structured_logging import StructuredFormatter
+from backend.observability.structured_logging import StructuredFormatter, TextFormatter
 
 #: Libraries that log at INFO on every request and drown out our own output.
 NOISY_LOGGERS = {
@@ -22,7 +19,6 @@ NOISY_LOGGERS = {
     "httpx": logging.WARNING,
     "httpcore": logging.WARNING,
     "sentence_transformers": logging.WARNING,
-    "chromadb": logging.WARNING,
     "urllib3": logging.WARNING,
     # Alembic narrates each autogenerate plugin it loads at INFO, which is a
     # dozen lines on every boot now that migrations run at startup. Its own
@@ -54,7 +50,7 @@ def setup_telemetry(level: str = "INFO", json_logs: bool = False) -> None:
         handler.setFormatter(StructuredFormatter(service_name="roneira"))
     else:
         handler.setFormatter(
-            logging.Formatter(
+            TextFormatter(
                 fmt="%(asctime)s %(levelname)-8s %(name)s | %(message)s",
                 datefmt="%H:%M:%S",
             )
@@ -63,6 +59,11 @@ def setup_telemetry(level: str = "INFO", json_logs: bool = False) -> None:
 
     for name, noisy_level in NOISY_LOGGERS.items():
         logging.getLogger(name).setLevel(noisy_level)
+
+    # With DB_ECHO on, SQLAlchemy adds a stdout handler of its own to this logger
+    # unless it already has one, and the root handler above prints the same
+    # statement again. A handler that does nothing leaves only ours.
+    logging.getLogger("sqlalchemy.engine.Engine").handlers[:] = [logging.NullHandler()]
 
     logging.getLogger("backend").info(
         "Logging configured (level=%s, format=%s)",

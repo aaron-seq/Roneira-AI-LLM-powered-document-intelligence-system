@@ -1,10 +1,7 @@
 """Upload validation.
 
-The previous upload path trusted the filename extension, then read the whole
-file into memory *before* checking its size. That accepts a renamed executable
-as a "PDF" and lets an unauthenticated caller allocate arbitrary memory.
-
-This module validates in the order that actually protects the server:
+The order protects the server from a renamed executable and from a file larger
+than memory:
 
 1. Extension is on the allow-list (cheap reject).
 2. Bytes are streamed to disk with a hard cap, aborting mid-transfer.
@@ -16,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Dict, Optional, Set, Tuple
 
@@ -33,7 +32,7 @@ SUPPORTED_TYPES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     ),
     ".txt": ("Plain text", ("text/plain",)),
     ".md": ("Markdown", ("text/plain", "text/markdown")),
-    ".csv": ("CSV", ("text/plain", "text/csv")),
+    ".csv": ("CSV", ("text/plain", "text/csv", "application/csv")),
     ".png": ("PNG image", ("image/png",)),
     ".jpg": ("JPEG image", ("image/jpeg",)),
     ".jpeg": ("JPEG image", ("image/jpeg",)),
@@ -88,6 +87,10 @@ class ValidatedUpload:
     detected_type: str
 
 
+#: Control characters, and those that override the direction of the text.
+_HIDDEN_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
 def normalise_extension(filename: str) -> str:
     """Return the lower-cased extension of ``filename``."""
     return os.path.splitext(filename or "")[1].lower()
@@ -107,6 +110,10 @@ def validate_filename(filename: Optional[str]) -> str:
     # if a future change ever echoes the original name into a path.
     if any(sep in filename for sep in ("/", "\\", "\x00")):
         raise FileValidationError("Filename must not contain path separators.")
+
+    # A line break or a change of direction can make a name look like another.
+    if _HIDDEN_CHARACTERS.search(filename):
+        raise FileValidationError("Filename must not contain control characters.")
 
     extension = normalise_extension(filename)
     if extension not in ALLOWED_EXTENSIONS:
@@ -130,10 +137,23 @@ INCONCLUSIVE_TYPES = frozenset(
 def detect_content_type(head: bytes, extension: str) -> str:
     """Best-effort MIME detection from the first bytes of a file.
 
+    Text is text whatever language it is written in, so a text extension is
+    checked first: libmagic calls JSON and JavaScript "application". Otherwise
     libmagic wins when it identifies something specific — that is what catches
     a renamed executable. When it cannot tell, the signature table decides, so
     the same bytes are classified the same way on every host.
     """
+    known = next(
+        (
+            SUPPORTED_TYPES[extensions[0]][1][0]
+            for signature, extensions in MAGIC_SIGNATURES
+            if head.startswith(signature)
+        ),
+        None,
+    )
+    if extension in TEXT_EXTENSIONS and known is None and _looks_like_text(head):
+        return "text/plain"
+
     if _MAGIC_AVAILABLE:  # pragma: no cover - host dependent
         try:
             detected = _magic.from_buffer(head, mime=True)
@@ -142,29 +162,53 @@ def detect_content_type(head: bytes, extension: str) -> str:
         except Exception as exc:
             logger.debug("libmagic detection failed, using signatures: %s", exc)
 
-    for signature, extensions in MAGIC_SIGNATURES:
-        if head.startswith(signature):
-            return SUPPORTED_TYPES[extensions[0]][1][0]
+    return known or "application/octet-stream"
 
-    if extension in TEXT_EXTENSIONS and _looks_like_text(head):
-        return "text/plain"
-    return "application/octet-stream"
+
+#: Form feeds separate pages in plain text; old DOS files end with 0x1A.
+_ALLOWED_TEXT_CONTROLS = frozenset({"\t", "\n", "\r", "\f", "\x1a"})
+
+
+def _has_control_bytes(text: str) -> bool:
+    """True when decoded text contains NUL or non-whitespace control chars."""
+    return any(
+        unicodedata.category(ch) == "Cc" and ch not in _ALLOWED_TEXT_CONTROLS
+        for ch in text
+    )
 
 
 def _looks_like_text(head: bytes) -> bool:
-    """True when the bytes decode as UTF-8 and hold no NUL characters."""
+    """True when bytes are valid UTF-8 or printable Latin-1/Windows-1252 text."""
     if b"\x00" in head:
         return False
+
     try:
-        head.decode("utf-8")
-        return True
-    except UnicodeDecodeError:
-        # A chunk boundary can split a multi-byte codepoint; tolerate the tail.
+        decoded = head.decode("utf-8")
+        return not _has_control_bytes(decoded)
+    except UnicodeDecodeError as exc:
+        # A 4096-byte head cap can split a multi-byte UTF-8 sequence at the tail.
+        if len(head) >= 4096 and exc.start >= len(head) - 3:
+            tail = head[exc.start :]
+            if (
+                tail
+                and 0xC2 <= tail[0] <= 0xF4
+                and all(0x80 <= b <= 0xBF for b in tail[1:])
+            ):
+                try:
+                    decoded = head[: exc.start].decode("utf-8")
+                    return not _has_control_bytes(decoded)
+                except UnicodeDecodeError:
+                    pass
+
+    for encoding in ("cp1252", "latin-1"):
         try:
-            head[:-4].decode("utf-8")
-            return True
+            decoded = head.decode(encoding)
         except UnicodeDecodeError:
-            return False
+            continue
+        if not _has_control_bytes(decoded):
+            return True
+
+    return False
 
 
 def verify_content_matches_extension(detected: str, extension: str) -> None:
