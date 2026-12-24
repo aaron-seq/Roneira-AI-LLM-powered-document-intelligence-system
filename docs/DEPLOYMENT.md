@@ -163,7 +163,8 @@ async def main():
     database = DatabaseManager()
     await database.initialize()
     try:
-        processor = DocumentProcessorService(DocumentRepository(database), RetrievalService())
+        repository = DocumentRepository(database)
+        processor = DocumentProcessorService(repository, RetrievalService(repository))
         removed = await processor.purge_expired_sources()
         print(f'removed {removed} expired source files')
     finally:
@@ -216,8 +217,11 @@ Search vectors are stored in the database, next to the text they belong to. The 
 
 The same happens after you change `EMBEDDING_MODEL`, or when a model becomes available that was missing before.
 
-To go back, run `alembic downgrade 0001_baseline`, start the older version, and index every document again with
-`POST /api/documents/{id}/index` and the body `{}`.
+Give a changed model a new name: the same name with other weights is not noticed. If you deleted the old folder yourself
+and use SQLite, run `VACUUM` on the database once, because older versions left deleted text in unused parts of the file.
+
+To go back, restore the backup. Without one, run `alembic downgrade 0001_baseline`, start the older version, and index every
+document again with `POST /api/documents/{id}/index` and the body `{}`.
 
 **Limits.** Search compares the question with every passage of the user, so nothing is missed. It was tested with up to
 100,000 passages for one user. Each takes about 1.5 KB of memory, and up to 512 MB of vectors stay in memory.

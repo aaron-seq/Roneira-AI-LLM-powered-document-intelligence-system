@@ -9,8 +9,7 @@
 # ADMIN_USER_PASSWORD. Production refuses to start without them;
 # docs/DEPLOYMENT.md lists the rules.
 #
-# Without a volume, every deploy loses the uploaded files, the search index and
-# a SQLite database.
+# Without a volume, every deploy loses the uploaded files and a SQLite database.
 
 [build]
 buildCommand = "pip install -r requirements.txt"
@@ -41,9 +40,8 @@ path = "/api/health/ready"
 interval = 30
 timeout = 10
 
-# Scaling is capped at one instance on purpose. The vector store and uploaded
-# files are on the instance's own disk; a second replica would answer from an
-# empty index. Move both to shared storage before raising this.
+# One instance on purpose: conversations, upload progress and rate limits are in
+# the memory of one process.
 [scaling]
 minInstances = 1
 maxInstances = 1
