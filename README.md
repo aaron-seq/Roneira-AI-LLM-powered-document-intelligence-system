@@ -69,7 +69,22 @@ source .venv/bin/activate
 python scripts/load_samples.py
 ```
 
-@@LOAD@@
+The script names each file and what is not working yet. It pauses once, because the API accepts 20 uploads a minute.
+It ends with:
+
+```text
+22 indexed, 0 failed, 0 rejected
+42 searchable chunks in the index.
+```
+
+<details>
+<summary>See it in the terminal</summary>
+
+<img src="docs/assets/quickstart.gif" width="760" alt="Terminal recording: the readiness check answers, then the ten sample invoices are uploaded and indexed">
+
+Recorded with [quickstart.tape](docs/assets/quickstart.tape), which loads only the ten invoices.
+
+</details>
 
 Open <http://localhost:3000>, sign in as `demo` with password `demo`, and ask *"What is the total due on INV-2025-1001?"*
 
@@ -110,11 +125,42 @@ Add `--profile observability` for Prometheus (port 9090) and Grafana (port 3001)
 
 ### Compare two documents
 
-@@COMPARE@@
+Open a document, choose another one and press **Compare**. No language model takes part, so nothing is made up.
+
+<img src="docs/assets/compare.png" width="860" alt="Comparison of two leases: counts of changed, added and removed paragraphs, then each change with the old text struck through above the new text">
 
 ### Use the API
 
-@@API@@
+With the samples loaded, sign in and search:
+
+```bash
+TOKEN=$(curl -fsS http://localhost:8000/api/auth/token -d "username=demo&password=demo" \
+  | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+
+curl -fsS http://localhost:8000/api/search \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"query": "What is the total due on INV-2025-1001?", "top_k": 1}'
+```
+
+The answer, with IDs and some metadata left out and the text shortened:
+
+```json
+{
+  "query": "What is the total due on INV-2025-1001?",
+  "results": [
+    {
+      "content": "INVOICE\n\nQuantum Industrial Systems Invoice #: INV-2025-1001 ...",
+      "score": 0.41332316398620605,
+      "metadata": { "filename": "INV-2025-1001.pdf", "page_number": 1 }
+    }
+  ],
+  "total_results": 1,
+  "embeddings_are_real": true
+}
+```
+
+`embeddings_are_real` is `false` when the search model did not load and only keywords were matched. `POST /api/chat` returns
+an answer with its sources, and `"grounded": false` when no answer was written from your documents.
 
 The full reference is at <http://localhost:8000/api/docs> while the API runs.
 
