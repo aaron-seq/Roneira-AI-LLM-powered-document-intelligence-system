@@ -94,6 +94,7 @@ class TestHealthShowsOptionalParts:
     def _reranker(problem: str | None = None) -> Reranker:
         reranker = Reranker()
         reranker._reason = problem
+        reranker._model = None if problem else object()
         return reranker
 
     def test_both_work(self, health):
@@ -106,6 +107,11 @@ class TestHealthShowsOptionalParts:
         body = health(self._reranker("could not load 'typo' (OSError, see the log)"))
         assert body["status"] == body["components"]["reranking"]["status"] == "degraded"
         assert "could not load 'typo'" in body["components"]["reranking"]["detail"]
+
+    def test_a_reranker_that_is_still_loading(self, health):
+        reranker = Reranker()
+        body = health(reranker)
+        assert body["components"]["reranking"]["status"] == "starting"
 
     def test_ocr_that_does_not_work(self, health):
         body = health(self._reranker(), ocr=(False, "The tesseract binary is missing."))

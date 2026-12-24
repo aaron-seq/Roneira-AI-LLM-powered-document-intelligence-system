@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 RETRY_SECONDS = 60
 MAX_RETRY_SECONDS = 3600
 
+#: How long searches wait for the re-ranking model. It only improves the order,
+#: and without a network the attempts to download it take a minute.
+RERANKER_SECONDS = 5
+
 
 @dataclass
 class RetrievalContext:
@@ -110,6 +114,7 @@ class RetrievalService:
         self._models_loaded = False
         self._model_load_task: Optional["asyncio.Task[None]"] = None
         self._embed_missing_task: Optional["asyncio.Task[None]"] = None
+        self._reranker_task: Optional["asyncio.Task[None]"] = None
         #: True between a failure to make missing vectors and a later success.
         self.embed_missing_failed = False
 
@@ -186,10 +191,9 @@ class RetrievalService:
         await self._load_models()
 
     async def _load_models(self) -> None:
-        """Load the embedding model and the reranker.
+        """Load the embedding model, and the reranker if that is quick.
 
-        Both calls are individually idempotent and lock-guarded, so this is
-        safe to call from the background task and from a request that arrives
+        Safe to call from the background task and from a request that arrives
         while that task is still running.
         """
         if self._models_loaded:
@@ -197,7 +201,13 @@ class RetrievalService:
 
         try:
             await self.embedding_service.initialize()
-            await self.reranker.initialize()
+            if self._reranker_task is None:
+                self._reranker_task = asyncio.create_task(
+                    self.reranker.initialize(), name="reranker-load"
+                )
+            await asyncio.wait({self._reranker_task}, timeout=RERANKER_SECONDS)
+            if self._reranker_task.done():
+                self._reranker_task.result()
         except EmbeddingModelUnavailable:
             # REQUIRE_REAL_EMBEDDINGS: the deployment asked for this to be
             # fatal. Mark the load settled so readiness is not left pending
@@ -481,7 +491,11 @@ class RetrievalService:
         """Clean up all resources."""
         # A shutdown during startup leaves these running against services that
         # are about to be torn down.
-        for task in (self._embed_missing_task, self._model_load_task):
+        for task in (
+            self._embed_missing_task,
+            self._model_load_task,
+            self._reranker_task,
+        ):
             if task is not None and not task.done():
                 task.cancel()
                 try:
@@ -490,7 +504,7 @@ class RetrievalService:
                     pass
                 except Exception as exc:
                     logger.debug("%s failed while shutting down: %s", task, exc)
-        self._embed_missing_task = self._model_load_task = None
+        self._embed_missing_task = self._model_load_task = self._reranker_task = None
         self._models_loaded = False
 
         await self.embedding_service.cleanup()

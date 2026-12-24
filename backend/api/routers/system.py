@@ -129,7 +129,7 @@ async def health_check(
         )
     else:
         components["reranking"] = ComponentHealth(
-            status="starting" if retrieval.models_loading else "ok"
+            status="ok" if reranker.is_available else "starting"
         )
 
     if db_ok:
