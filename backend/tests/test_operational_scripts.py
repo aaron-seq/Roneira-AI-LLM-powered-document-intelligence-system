@@ -235,6 +235,39 @@ class TestRetrievalEvaluation:
 
         assert list(tmp_path.glob("roneira-eval-*")) == []
 
+    @pytest.mark.parametrize(
+        ("first", "embeddings", "reranker", "status"),
+        [
+            (9, True, True, 0),
+            (8, True, True, 1),
+            (13, False, True, 1),
+            (13, True, False, 1),
+        ],
+    )
+    async def test_the_minimum_needs_both_models(
+        self, evaluator, monkeypatch, first, embeddings, reranker, status
+    ):
+        """Without the re-ranker the score is close enough to hide that it is gone."""
+
+        async def evaluate(hybrid, rerank):
+            combined = hybrid and rerank
+            return {
+                "embeddings_are_real": embeddings,
+                "reranked": rerank and reranker,
+                "first": first if combined else 0,
+                "recall@1": 0.0,
+                "recall@3": 0.0,
+                "recall@5": 0.0,
+                "mrr": 0.0,
+                "misses": [],
+            }
+
+        monkeypatch.setattr(evaluator, "evaluate", evaluate)
+        for options in (["--compare"], []):
+            arguments = ["eval_retrieval.py", *options, "--minimum", "9"]
+            monkeypatch.setattr("sys.argv", arguments)
+            assert await evaluator.main() == status
+
 
 class TestTheDocumentedPurgeCommand:
     """Run the command out of docs/DEPLOYMENT.md, as an operator would."""

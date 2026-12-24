@@ -371,3 +371,12 @@ jobs:
           done
           docker logs roneira-baked
           exit 1
+
+      # The only place where the re-ranking model is available to a check.
+      - name: Search puts the right sample document first
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/scripts:/app/scripts:ro" \
+            -v "$PWD/docs/samples:/app/docs/samples:ro" \
+            roneira-document-intelligence:baked \
+            python scripts/eval_retrieval.py --compare --minimum 9
