@@ -8,7 +8,6 @@ vector search, and result ranking for RAG applications.
 import asyncio
 import logging
 import math
-import re
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -24,6 +23,7 @@ from backend.services.reranking import Reranker
 from backend.services.text_splitter_service import TextSplitterService
 from backend.services.token_estimate import estimate_tokens, leading_text
 from backend.services.vector_index import SearchResult, VectorIndex
+from backend.services.vector_index import tokenise as _tokenise
 
 logger = logging.getLogger(__name__)
 
@@ -351,7 +351,11 @@ class RetrievalService:
         fetch_k = max(top_k * CANDIDATE_MULTIPLIER, top_k)
 
         results = await self.vector_index.search(
-            query, owner_id=owner_id, document_ids=document_ids, top_k=fetch_k
+            query,
+            owner_id=owner_id,
+            document_ids=document_ids,
+            top_k=fetch_k,
+            keywords=() if self.embeddings_are_real else keywords,
         )
 
         def select_and_rank() -> List[SearchResult]:
@@ -531,14 +535,6 @@ _BM25_B = 0.75
 #: Weight given to keyword match. At 0.5 an exact-identifier hit reliably
 #: overtakes a slightly more similar chunk that lacks the term.
 _LEXICAL_WEIGHT = 0.5
-
-_TOKEN = re.compile(r"[a-z0-9]+(?:[-_./][a-z0-9]+)*")
-
-
-def _tokenise(text: str) -> List[str]:
-    """Lower-case word tokens, keeping identifiers like INV-2025-1001 whole."""
-    return _TOKEN.findall(text.lower())
-
 
 #: Words a question carries that say nothing about its subject.
 _FILLER = frozenset(

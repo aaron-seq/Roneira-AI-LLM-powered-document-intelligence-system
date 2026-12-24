@@ -218,6 +218,26 @@ class TestHybridRanking:
                 )
                 assert found.results[0].document_id == number
 
+    @pytest.mark.parametrize("min_score", [None, 0.0])
+    async def test_a_word_is_found_in_every_passage_without_a_model(
+        self, open_library, min_score
+    ):
+        """Hashed vectors put the passages that share small words much closer."""
+        async with open_library(model=None) as library:
+            for n in range(60):
+                await library.add(f"chatter-{n}", f"What is the plan, what is the {n}.")
+            await library.add(
+                "benefits",
+                "New staff receive a monitor, a chair and a desk. " * 8
+                + "Home office equipment stipend: $100/month.",
+            )
+            found = await library.retrieval.retrieve(
+                "What is the stipend?", owner_id="owner", min_score=min_score, top_k=5
+            )
+        assert found.results[0].document_id == "benefits"
+        # A caller who sets the minimum score also gets passages without the word.
+        assert len(found.results) == (1 if min_score is None else 5)
+
     async def test_ranking_for_a_long_query_does_not_stop_other_requests(
         self, open_library, monkeypatch
     ):

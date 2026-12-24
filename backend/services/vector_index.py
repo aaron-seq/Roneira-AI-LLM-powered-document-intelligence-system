@@ -7,7 +7,10 @@ Tested with 100,000 chunks for one user, which take about 150 MB.
 
 import asyncio
 import logging
+import math
+import re
 import weakref
+import zlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
@@ -30,6 +33,13 @@ _EMBED_BATCH = 128
 
 #: How often to search again when documents changed during the search.
 _ATTEMPTS = 3
+
+_WORD = re.compile(r"[a-z0-9]+(?:[-_./][a-z0-9]+)*")
+
+
+def tokenise(text: str) -> List[str]:
+    """Lower-case words, keeping identifiers like INV-2025-1001 whole."""
+    return _WORD.findall(text.lower())
 
 
 @dataclass
@@ -59,6 +69,13 @@ class _Matrix:
     document_id: str
     version: str
     rows: np.ndarray
+    #: Only without a model: a number for each word, in rising order, and the
+    #: row it is in. Hashed vectors are too coarse to tell which words a chunk has.
+    words: Optional[Tuple[np.ndarray, np.ndarray]] = None
+
+    @property
+    def size(self) -> int:
+        return self.rows.nbytes + sum(part.nbytes for part in self.words or ())
 
 
 class VectorIndex:
@@ -108,15 +125,19 @@ class VectorIndex:
         owner_id: Optional[str],
         document_ids: Optional[Collection[str]] = None,
         top_k: int = 10,
+        keywords: Collection[str] = (),
     ) -> List[SearchResult]:
-        """The ``top_k`` chunks of this user's documents closest to ``query``."""
+        """The ``top_k`` chunks of this user's documents closest to ``query``.
+
+        Without a model, chunks that contain one of the ``keywords`` come first.
+        """
         results: List[SearchResult] = []
         for _ in range(_ATTEMPTS):
             matrices = await self._load(owner_id, document_ids)
             if not matrices:
                 return []
             question = (await self.embed([query]))[0]
-            best = await asyncio.to_thread(_closest, matrices, question, top_k)
+            best = await asyncio.to_thread(_closest, matrices, question, top_k, keywords)
             passages = {
                 (row.DocumentChunk.document_id, row.DocumentChunk.chunk_index): row
                 for row in await self._repository.get_passages(
@@ -177,15 +198,20 @@ class VectorIndex:
             version, texts = await self._repository.get_chunk_texts(document_id)
             if version is None:
                 return None
-            matrix = _Matrix(document_id, version, await self.embed(texts))
+            matrix = _Matrix(
+                document_id,
+                version,
+                await self.embed(texts),
+                await asyncio.to_thread(_find_words, texts),
+            )
 
         outdated = self._cache.pop(document_id, None)
         if outdated is not None:
-            self._cached_bytes -= outdated.rows.nbytes
+            self._cached_bytes -= outdated.size
         self._cache[document_id] = matrix
-        self._cached_bytes += matrix.rows.nbytes
+        self._cached_bytes += matrix.size
         while self._cached_bytes > CACHE_BYTES:
-            self._cached_bytes -= self._cache.popitem(last=False)[1].rows.nbytes
+            self._cached_bytes -= self._cache.popitem(last=False)[1].size
         return matrix
 
     def _result(self, row: Row, score: float) -> SearchResult:
@@ -277,14 +303,58 @@ class VectorIndex:
         self._cached_bytes = 0
 
 
+def _numbers(words: Collection[str]) -> np.ndarray:
+    return np.array([zlib.crc32(word.encode()) for word in words], dtype=np.uint32)
+
+
+def _find_words(texts: List[str]) -> Tuple[np.ndarray, np.ndarray]:
+    """``_Matrix.words`` for these chunks."""
+    found = [_numbers(set(tokenise(text))) for text in texts]
+    numbers = np.concatenate(found)
+    rows = np.repeat(np.arange(len(found), dtype=np.int32), [len(n) for n in found])
+    order = np.argsort(numbers, kind="stable")
+    return numbers[order], rows[order]
+
+
+def _keyword_weights(matrices: List[_Matrix], keywords: Collection[str]) -> np.ndarray:
+    """How much each chunk has of the keywords. A rare one counts for more."""
+    wanted = np.unique(_numbers(keywords))
+    places: List[List[np.ndarray]] = [[] for _ in wanted]
+    total = 0
+    for matrix in matrices:
+        if matrix.words is not None:
+            numbers, rows = matrix.words
+            first = np.searchsorted(numbers, wanted, side="left")
+            last = np.searchsorted(numbers, wanted, side="right")
+            for which in np.flatnonzero(first < last):
+                places[which].append(total + rows[first[which] : last[which]])
+        total += len(matrix.rows)
+    weights = np.zeros(total)
+    for chunks in filter(None, places):
+        chunk = np.concatenate(chunks)
+        weights[chunk] += math.log(1 + total / len(chunk))
+    return weights
+
+
 def _closest(
-    matrices: List[_Matrix], question: np.ndarray, top_k: int
+    matrices: List[_Matrix],
+    question: np.ndarray,
+    top_k: int,
+    keywords: Collection[str] = (),
 ) -> List[Tuple[_Matrix, int, float]]:
-    """The ``top_k`` chunks with the highest scores, best first."""
+    """The ``top_k`` chunks with the highest scores, best first.
+
+    Chunks with a keyword are taken before chunks without one.
+    """
     scores = np.concatenate([matrix.rows @ question for matrix in matrices])
     ends = np.cumsum([len(matrix.rows) for matrix in matrices])
+    order = np.argsort(-scores, kind="stable")
+    if keywords:
+        weights = _keyword_weights(matrices, keywords)
+        chosen = order[np.argsort(-weights[order], kind="stable")[:top_k]]
+        order = chosen[np.argsort(-scores[chosen], kind="stable")]
     best = []
-    for place in np.argsort(-scores, kind="stable")[:top_k]:
+    for place in order[:top_k]:
         which = int(np.searchsorted(ends, place, side="right"))
         matrix = matrices[which]
         index = int(place - (ends[which] - len(matrix.rows)))
