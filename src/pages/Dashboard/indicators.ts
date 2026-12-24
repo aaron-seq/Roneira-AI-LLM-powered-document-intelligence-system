@@ -70,9 +70,10 @@ export function searchIndexNotice(
 export function healthProblems(
     components?: Record<string, { status?: string; detail?: string | null }>,
 ): string[] {
-    return Object.values(components ?? {}).flatMap(({ status, detail }) =>
+    const problems = Object.values(components ?? {}).flatMap(({ status, detail }) =>
         detail && status !== 'ok' && status !== 'disabled' ? [detail] : [],
     );
+    return [...new Set(problems)];
 }
 
 export function formatFeedback(metrics?: DashboardIndicators | null): string {

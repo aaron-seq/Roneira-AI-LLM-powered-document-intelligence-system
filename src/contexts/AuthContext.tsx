@@ -12,8 +12,10 @@ import React, {
     useContext,
     useEffect,
     useMemo,
+    useRef,
     useState,
 } from 'react';
+import toast from 'react-hot-toast';
 
 import { apiClient, UNAUTHORIZED_EVENT } from '../api/client';
 import { extractErrorMessage, isUnauthorized, signInErrorMessage } from '../utils/errors';
@@ -139,8 +141,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     // An expired session leaves its conversations for the same person to find.
     // Once someone is signed in, any that belong to others go.
+    const lastUserId = useRef<string | null>(null);
     useEffect(() => {
-        if (user) clearAllChatSessions(safeSessionStorage(), user.user_id);
+        if (!user) return;
+        clearAllChatSessions(safeSessionStorage(), user.user_id);
+        // Messages can name the files of the person before.
+        if (lastUserId.current && lastUserId.current !== user.user_id) toast.dismiss();
+        lastUserId.current = user.user_id;
     }, [user]);
 
     const login = useCallback(async (username: string, password: string) => {

@@ -49,8 +49,10 @@ import {
     countStoredMessages,
     CUT_OFF_NOTE,
     searchableLabel,
+    shownText,
     similarityLabel,
     SOURCE_ORDER_NOTE,
+    TEXT_ONLY_NOTE,
     deriveModelDisplay,
     waitingLabel,
     withLateAnswer,
@@ -81,6 +83,7 @@ interface ChatMessage {
     embeddingsAreReal?: boolean;
     documentsWaiting?: number;
     truncated?: boolean;
+    textOnly?: boolean;
     error?: string;
     forgotten?: boolean;
 }
@@ -133,7 +136,7 @@ const AIChat = () => {
     const [activeModel, setActiveModel] = useState<string | null>(null);
     const [components, setComponents] = useState<Record<string, HealthComponent>>({});
 
-    const messagesEndRef = useRef<HTMLDivElement>(null);
+    const conversationRef = useRef<HTMLDivElement>(null);
     const questionRef = useRef<HTMLTextAreaElement>(null);
     const hydratedUserRef = useRef<string | undefined>(userId);
 
@@ -224,8 +227,10 @@ const AIChat = () => {
         fetchHealth();
     }, [fetchDocuments, fetchHealth]);
 
+    // Only the conversation scrolls, not the page around it.
     useEffect(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        const conversation = conversationRef.current;
+        if (conversation) conversation.scrollTop = conversation.scrollHeight;
     }, [messages]);
 
     const handleDownload = async (docId: string, filename: string) => {
@@ -446,8 +451,9 @@ const AIChat = () => {
                 display: 'flex',
                 flexDirection: 'column',
                 height: { xs: 'calc(100dvh - 88px)', md: 'calc(100dvh - 108px)' },
-                // A phone held sideways has less room than this, so there the page scrolls.
-                minHeight: 480,
+                // On a small screen the notices, some messages and the question box need
+                // more room than this. Then the page scrolls.
+                minHeight: 'min-content',
                 bgcolor: palette.ink,
                 border: `1px solid ${palette.rule}`,
                 borderRadius: 1.5,
@@ -553,18 +559,21 @@ const AIChat = () => {
 
             {/* Messages Area */}
             <Box
+                ref={conversationRef}
                 role="log"
                 aria-label="Conversation"
                 sx={{
-                    flex: 1,
+                    flex: '1 0 200px',
                     overflowY: 'auto',
+                    scrollBehavior: 'smooth',
+                    overflowWrap: 'anywhere',
                     p: { xs: 2, md: 3 },
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 2.5,
                 }}
             >
-                {messages.map((message) => {
+                {messages.map((message, index) => {
                     const isUser = message.role === 'user';
                     return (
                         <Box
@@ -608,10 +617,10 @@ const AIChat = () => {
                                                 lineHeight: 1.65,
                                             }}
                                         >
-                                            {message.content}
+                                            {shownText(message, index === messages.length - 1)}
                                         </Typography>
 
-                                        {message.truncated && (
+                                        {(message.truncated || message.textOnly) && (
                                             <Typography
                                                 variant="caption"
                                                 sx={{
@@ -620,7 +629,7 @@ const AIChat = () => {
                                                     color: 'text.secondary',
                                                 }}
                                             >
-                                                {CUT_OFF_NOTE}
+                                                {message.textOnly ? TEXT_ONLY_NOTE : CUT_OFF_NOTE}
                                             </Typography>
                                         )}
 
@@ -742,6 +751,7 @@ const AIChat = () => {
                                                                         alignItems: 'center',
                                                                         gap: 1,
                                                                         flex: 1,
+                                                                        minWidth: 0,
                                                                         cursor: 'pointer',
                                                                         flexWrap: 'wrap',
                                                                     }}
@@ -952,7 +962,6 @@ const AIChat = () => {
                         </Box>
                     );
                 })}
-                <div ref={messagesEndRef} />
             </Box>
 
             {/* Input Area */}

@@ -19,7 +19,10 @@ from backend.observability.structured_logging import (
 
 @pytest.fixture
 def captured(request):
-    """Attach a handler with the given formatter, as ``setup_telemetry`` does."""
+    """Attach a handler with the given formatter, as ``setup_telemetry`` does.
+
+    Ask for it after the app: the first app of a test run replaces all handlers.
+    """
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(request.param)
@@ -47,7 +50,7 @@ def failing_client(workspace):
 
 @pytest.mark.parametrize("captured", [StructuredFormatter()], indirect=True)
 def test_json_access_and_traceback_lines_carry_the_correlation_id(
-    captured, failing_client
+    failing_client, captured
 ):
     failing_client.get("/api/boom", headers={"X-Correlation-ID": "find-me"})
 
@@ -64,7 +67,7 @@ def test_json_access_and_traceback_lines_carry_the_correlation_id(
 
 @pytest.mark.parametrize("captured", [TextFormatter("%(message)s")], indirect=True)
 def test_text_access_and_traceback_lines_carry_the_correlation_id(
-    captured, failing_client
+    failing_client, captured
 ):
     failing_client.get("/api/boom", headers={"X-Correlation-ID": "find-me"})
 

@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, Iterator, List, NamedTuple, Set, Tuple
 
 import httpx
+import numpy as np
 import pytest
 import yaml
 from fastapi import FastAPI
@@ -21,6 +23,7 @@ from prometheus_client.parser import text_string_to_metric_families
 
 from backend.api.middleware import MetricsMiddleware, RateLimitMiddleware
 from backend.api.routers import api_router
+from backend.services.embedding_service import EmbeddingCache
 from backend.tests.test_text_extraction import _wait
 
 DEPLOYMENT = Path(__file__).resolve().parents[2] / "deployment"
@@ -139,17 +142,20 @@ def emitted(client, auth_headers, ollama) -> Dict[str, List[Dict[str, str]]]:
         },
     )
     ollama["next"] = generated
-    created = []
-    for name, content in (
-        ("terms.txt", b"The renewal date is 31 March 2026."),
-        ("broken.pdf", b"%PDF-1.4\nnot a real document"),
-    ):
-        upload = client.post(
+
+    def upload(name: str, content: bytes) -> str:
+        response = client.post(
             "/api/documents/upload", headers=auth_headers, files={"file": (name, content)}
         )
-        assert upload.status_code == 202, upload.text
-        created.append(upload.json()["document_id"])
-        _wait(client, auth_headers, created[-1])
+        assert response.status_code == 202, response.text
+        document_id = response.json()["document_id"]
+        _wait(client, auth_headers, document_id)
+        return document_id
+
+    created = [
+        upload("terms.txt", b"The renewal date is 31 March 2026."),
+        upload("broken.pdf", b"%PDF-1.4\nnot a real document"),
+    ]
 
     _chat(client, auth_headers)
     ollama["next"] = httpx.Response(500, text="out of memory")
@@ -161,6 +167,18 @@ def emitted(client, auth_headers, ollama) -> Dict[str, List[Dict[str, str]]]:
     for document_id in created:
         client.delete(f"/api/documents/{document_id}", headers=auth_headers)
     client.post("/api/search", headers=auth_headers, json={"query": "xylophone quartz"})
+
+    # Only a search model uses the cache, and a test machine may not have one. The
+    # second search finds the vector of the first there.
+    embeddings = client.app.state.container.retrieval_service.embedding_service
+    model = SimpleNamespace(encode=lambda texts, **_: np.ones((len(texts), 384)))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(embeddings, "model", model)
+        patch.setattr(embeddings, "cache", EmbeddingCache())
+        document_id = upload("vectors.txt", b"Quartz is a mineral.")
+        for _ in range(2):
+            client.post("/api/search", headers=auth_headers, json={"query": "quartz"})
+        client.delete(f"/api/documents/{document_id}", headers=auth_headers)
 
     return _samples(client)
 

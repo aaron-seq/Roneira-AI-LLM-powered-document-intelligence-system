@@ -16,6 +16,7 @@ import httpx
 from backend.core.config import get_settings
 from backend.observability.metrics import get_metrics
 from backend.observability.structured_logging import get_logger, with_correlation_id
+from backend.services.token_estimate import estimate_tokens, leading_text
 from backend.utils.exceptions import LLMUnavailableError
 
 # Initialize structured logger for telemetry
@@ -242,12 +243,16 @@ class LocalLLMService:
         self, text: str, metadata: Dict[str, Any]
     ) -> str:
         """Create a comprehensive prompt for document analysis"""
+        room = self.prompt_tokens - estimate_tokens(self._analysis_prompt("", metadata))
+        return self._analysis_prompt(leading_text(text[:4000], room), metadata)
 
-        prompt = f"""
+    @staticmethod
+    def _analysis_prompt(text: str, metadata: Dict[str, Any]) -> str:
+        return f"""
 You are an expert document analyst. Analyze the following document and provide structured insights.
 
 Document Text:
-{text[:4000]}
+{text}
 
 Document Metadata:
 - Filename: {metadata.get("filename", "Unknown")}
@@ -273,7 +278,6 @@ Please provide your analysis in the following JSON format:
 
 Respond ONLY with valid JSON, no additional text.
 """
-        return prompt
 
     async def _generate_response(self, prompt: str, *, as_json: bool = False) -> LLMReply:
         """Generate response from local LLM with runtime degradation tracking.
@@ -377,6 +381,11 @@ Respond ONLY with valid JSON, no additional text.
                 cleaned = re.sub(r"\n?```\s*$", "", cleaned).strip()
 
             parsed_response = json.loads(cleaned)
+            # json.loads accepts half of a surrogate pair, which no response can
+            # carry later.
+            parsed_response = json.loads(
+                json.dumps(parsed_response, ensure_ascii=False).encode("utf-8", "replace")
+            )
             if not isinstance(parsed_response, dict):
                 raise json.JSONDecodeError("Expected JSON object", cleaned, 0)
 

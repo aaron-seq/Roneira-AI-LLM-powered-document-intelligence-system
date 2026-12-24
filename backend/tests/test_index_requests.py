@@ -5,6 +5,7 @@ import time
 import pytest
 from pydantic import ValidationError
 
+from backend.common.helpers import MAX_TEXT_CHARS
 from backend.core.config import get_settings
 from backend.models.chat_models import IndexDocumentRequest
 from backend.models.responses import (
@@ -53,10 +54,16 @@ class TestChunkSettings:
         assert (request.chunk_size, request.chunk_overlap) == (size, overlap)
 
     @pytest.mark.parametrize(
-        "body", [{"chunk_overlap": 600}, {"chunk_size": 200, "chunk_overlap": 200}]
+        "body",
+        [
+            {"chunk_overlap": 600},
+            {"chunk_overlap": 301},
+            {"chunk_size": 200, "chunk_overlap": 200},
+            {"chunk_size": 1001, "chunk_overlap": 1000},
+        ],
     )
-    def test_an_overlap_as_large_as_the_chunk_is_refused(self, server_settings, body):
-        with pytest.raises(ValidationError, match="must be smaller than chunk_size"):
+    def test_an_overlap_above_half_of_the_chunk_is_refused(self, server_settings, body):
+        with pytest.raises(ValidationError, match="at most half of chunk_size"):
             IndexDocumentRequest(**body)
 
     def test_a_small_chunk_size_alone_is_accepted(self, client, auth_headers):
@@ -107,6 +114,25 @@ class TestUnfinishedDocuments:
 
 
 class TestReplacementText:
+    def test_a_page_number_can_be_any_length(self, client, auth_headers):
+        """Python refuses to convert a number with thousands of digits."""
+        document_id = _upload(client, auth_headers)
+        text = f"--- Page {'7' * 5000} ---\nThe zebra lease."
+        response = client.post(
+            f"/api/documents/{document_id}/index",
+            headers=auth_headers,
+            json={"content": text},
+        )
+        assert response.status_code == 200, response.text
+
+    def test_it_has_the_limit_of_an_uploaded_text(self, client, auth_headers):
+        response = client.post(
+            "/api/documents/some-id/index",
+            headers=auth_headers,
+            json={"content": "a" * (MAX_TEXT_CHARS + 1)},
+        )
+        assert response.status_code == 422
+
     def test_the_document_shows_the_text_that_search_finds(self, client, auth_headers):
         document_id = _upload(client, auth_headers)
         before = client.get(f"/api/documents/{document_id}", headers=auth_headers).json()

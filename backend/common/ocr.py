@@ -14,7 +14,7 @@ unavailable and the caller degrades visibly — the same contract the embedding
 and LLM services follow.
 
 This lives in ``common`` rather than ``services`` on purpose: it is a detail of
-text extraction, used only by ``common/helpers.py``. Importing it from
+text extraction, which ``common/helpers.py`` needs. Importing it from
 ``backend.services`` would load that package's ``__init__``, which imports
 ``document_processor``, which imports ``helpers`` — a cycle.
 """
@@ -163,7 +163,8 @@ def _ocr_image_sync(file_path: str) -> Tuple[Dict[int, str], int]:
                 if _is_preview(image):
                     continue
                 page_count = page_number
-                if page_number > MAX_OCR_PAGES:
+                # Without time the pages are still counted, but not decoded.
+                if page_number > MAX_OCR_PAGES or time.monotonic() >= deadline:
                     continue
                 if image.width * image.height > MAX_IMAGE_PIXELS:
                     raise ValueError(f"it is too large ({image.width} x {image.height})")
@@ -192,6 +193,9 @@ def _ocr_pdf_pages_sync(
     try:
         total_pages = len(pdf)
         for page_number in page_numbers:
+            if time.monotonic() >= deadline:
+                logger.warning("No time is left for page %s and later", page_number)
+                break
             if page_number < 1 or page_number > total_pages:
                 logger.warning(
                     "Skipping out-of-range PDF page %s (total pages: %s)",

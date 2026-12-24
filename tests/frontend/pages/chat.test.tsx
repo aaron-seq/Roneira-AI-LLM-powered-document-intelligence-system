@@ -170,15 +170,85 @@ test('an answer that was written after you left is there when you return', async
     await waitFor(() => expect(history).toHaveLength(1));
 
     await leaveAndReturn();
-    await screen.findByText(/^This page closed before the answer arrived\. Reload it/);
+    await screen.findByText(/^No answer arrived while this page was open\. Reload it/);
 
     finished.send();
     await leaveAndReturn();
     await screen.findByText('Answer to: First?');
-    expect(screen.queryByText(/^This page closed before/)).toBeNull();
+    screen.getByText(/^The sources and warnings of this answer were not kept/);
+    expect(screen.queryByText(/^No answer arrived/)).toBeNull();
 
     await ask('Second?');
     await screen.findByText('Answer to: Second?');
+    expect(server.questions().map((sent) => sent.truncate_history_to)).toEqual([0, 2]);
+});
+
+test('the first answer to a question is not taken for the late second one', async () => {
+    const replies: unknown[] = [{ message: 'It ends in March.' }, later<object>().answer];
+    const history: Array<{ role: string; content: string }> = [];
+    const server = chatServer({
+        'POST /chat': ({ body }: ApiRequest) => {
+            if (history.length === 0) {
+                history.push({ role: 'user', content: (body as ChatRequest).message });
+                history.push({ role: 'assistant', content: 'It ends in March.' });
+            }
+            return replies.shift() ?? { message: 'Third answer.' };
+        },
+        'GET /memory/*': () => ({ messages: history }),
+    });
+    openApp('/chat');
+    await ask('When?');
+    await screen.findByText('It ends in March.');
+    await ask('When?');
+    await waitFor(() => expect(server.questions()).toHaveLength(2));
+
+    fireEvent.click(screen.getByText('Upload'));
+    await screen.findByText('Upload Documents');
+    fireEvent.click(screen.getByText('Ask'));
+    await screen.findByText(/^No answer arrived while this page was open\. Reload it/);
+    expect(screen.getAllByText('It ends in March.')).toHaveLength(1);
+    expect(screen.queryByText(/The server no longer has/)).toBeNull();
+
+    // Once more is asked, the server drops the turn, so looking again is no use.
+    await ask('And who signed?');
+    await screen.findByText('Third answer.');
+    screen.getByText('No answer arrived while this page was open. Regenerate it to get one.');
+    expect(server.questions()[2].truncate_history_to).toBe(2);
+});
+
+test('an answer that cannot be written again stays', async () => {
+    const replies = [{ message: 'One.' }, fail(503, 'The model is busy.')];
+    chatServer({ 'POST /chat': () => replies.shift() });
+    openApp('/chat');
+    await ask('First?');
+    await screen.findByText('One.');
+
+    await user.click(screen.getByLabelText('Regenerate answer'));
+    await screen.findByText('The model is busy.');
+    screen.getByText('One.');
+    expect(screen.queryByText('Analyzing documents...')).toBeNull();
+});
+
+test('regenerating counts only what the server still holds', async () => {
+    const server = chatServer();
+    openApp('/chat');
+    await ask('First?');
+    await ask('Second?');
+    await screen.findByText('Answer 2 to: Second?');
+
+    server.restart();
+    await user.click(screen.getAllByLabelText('Regenerate answer')[1]);
+    await screen.findByText('Answer 1 to: Second?');
+    expect(server.questions().at(-1)?.truncate_history_to).toBe(0);
+});
+
+test('you can ask when the history of the server cannot be read', async () => {
+    const server = chatServer({ 'GET /memory/*': fail(503, 'Not now.') });
+    openApp('/chat');
+    await ask('First?');
+    await screen.findByText('Answer 1 to: First?');
+    await ask('Second?');
+    await screen.findByText('Answer 2 to: Second?');
     expect(server.questions().map((sent) => sent.truncate_history_to)).toEqual([0, 2]);
 });
 

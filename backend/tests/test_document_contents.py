@@ -114,9 +114,8 @@ class TestScans:
         text, metadata = await extract_text_from_file(str(path))
 
         pages = dict(iter_pages(text))
-        assert [
-            name in pages[n] for n, name in enumerate(("alpha", "bravo", "charlie"), 1)
-        ]
+        for number, name in enumerate(("alpha", "bravo", "charlie"), 1):
+            assert name in pages[number]
         assert "charlie" in pages[3] and "alpha" not in pages[3]
         assert metadata["pages"] == 3
         assert metadata["ocr_pages"] == [1, 2, 3]

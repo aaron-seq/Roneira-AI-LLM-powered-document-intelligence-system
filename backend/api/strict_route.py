@@ -6,6 +6,10 @@ from typing import Any, Callable, Coroutine
 from fastapi import HTTPException, Request, Response, status
 from fastapi.routing import APIRoute
 
+#: Lists and objects inside each other. No request needs more, and a reply that
+#: repeats what was sent could not be written with far more.
+MAX_DEPTH = 20
+
 
 class _StrictRequest(Request):
     async def json(self) -> Any:
@@ -25,25 +29,31 @@ class StrictRoute(APIRoute):
 
     Python's JSON parser accepts NaN, Infinity and unpaired surrogates. They
     cannot be stored or sent back. PostgreSQL also has no NUL character, so it is
-    taken out of texts, and no path with one exists.
+    taken out of texts, and nothing has an address with one.
     """
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handle = super().get_route_handler()
 
         async def checked(request: Request) -> Response:
-            if "\x00" in request.scope["path"]:
+            address = [request.scope["path"], *request.query_params.values()]
+            if any("\x00" in part for part in address):
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
             return await handle(_StrictRequest(request.scope, request.receive))
 
         return checked
 
 
-def _without_nul(value: Any) -> Any:
+def _without_nul(value: Any, depth: int = 0) -> Any:
+    if depth > MAX_DEPTH:
+        raise json.JSONDecodeError("Values are nested too deeply", "", 0)
     if isinstance(value, str):
         return value.replace("\x00", "")
     if isinstance(value, list):
-        return [_without_nul(item) for item in value]
+        return [_without_nul(item, depth + 1) for item in value]
     if isinstance(value, dict):
-        return {_without_nul(key): _without_nul(item) for key, item in value.items()}
+        return {
+            _without_nul(key): _without_nul(item, depth + 1)
+            for key, item in value.items()
+        }
     return value

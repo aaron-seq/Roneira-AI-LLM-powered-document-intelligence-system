@@ -44,7 +44,7 @@ Checks run in this order:
 4. The content, which must match the extension. Empty files are refused.
 5. What it takes to read. A PDF, Word file or image is read in a process of its own, which gets 10 minutes and 1.5 GB of
    memory. A `.docx`, which is a zip file, may have at most 10,000 entries and 100 MB unpacked, an image at most 90
-   megapixels, and any document at most 5,000,000 characters of text. Otherwise the document fails with that reason.
+   megapixels, and any uploaded document at most 5,000,000 characters of text. Otherwise it fails with that reason.
 
 Two to four files are read at the same time, depending on the number of processors, and no user can take the last place.
 The memory limit needs Linux, which includes the Docker image. On macOS and Windows there is none, so use those for
@@ -55,8 +55,9 @@ only, so a browser never opens an uploaded file as a page of this site.
 
 ### Rate limits
 
-`RATE_LIMIT_PER_MINUTE` covers all requests except health and metrics. Uploads, chat, search and comparisons have their
-own, lower limit in `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. A comparison is given up after about 10 seconds.
+`RATE_LIMIT_PER_MINUTE` covers all requests except health and metrics. Uploads, indexing, chat, search and comparisons
+have their own, lower limit in `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. Comparisons run one after the other, and each is given
+up after about 10 seconds.
 
 Clients are told apart by the user in a valid token, otherwise by network address. Sign-in always counts per address.
 Behind a proxy, set `FORWARDED_ALLOW_IPS` to the proxy's own address. Never use `*` or a network that clients connect
@@ -83,6 +84,7 @@ Text from a document is escaped in a Markdown export, so that opening one shows 
 | **No encryption at rest** | Originals and text are stored as plain files and database rows | Use an encrypted disk. Set `RETAIN_SOURCE_FILES=false` to delete originals after processing |
 | **No audit log** | Nothing records who read which document | Keep the access logs. They have paths and correlation IDs, but no user names |
 | **Personal data is not removed** | The app counts possible personal data and shows types and counts. The text is stored and searchable as it is | Do not upload what must not be stored |
+| **The reading process is not a sandbox** | Its limits are against overload. It runs as the same system user as the server, so a flaw in a PDF, Word or image library could reach the app's files and settings | Install updates of `requirements.txt`. If you do not trust everyone who uploads, run the app in a container of its own |
 | **No malware scan** | An uploaded file can be downloaded again | Scan `UPLOAD_DIRECTORY` if you do not trust everyone who uploads |
 | **Tokens cannot be revoked** | A token works until it expires, 30 minutes by default | Keep `ACCESS_TOKEN_EXPIRE_MINUTES` low. Changing `SECRET_KEY` ends every session |
 

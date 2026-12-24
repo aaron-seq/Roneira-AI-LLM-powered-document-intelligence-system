@@ -49,8 +49,11 @@ MAX_SECONDS_BEFORE_LAST_PAGE = MAX_SECONDS - 60
 #: Memory of the process, and of each tesseract process that it starts.
 MAX_MEMORY_BYTES = 1536 * 1024 * 1024
 
-#: Messages of the process that go to the server's log.
+#: What goes from the process to the server's log. A message can quote the file, so
+#: its length has a limit as well.
 MAX_LOG_LINES = 50
+MAX_LINE_CHARS = 4000
+MAX_LOG_BYTES = 16 * 1024
 
 _ROOT = str(Path(__file__).resolve().parents[2])
 
@@ -114,9 +117,12 @@ def _read_in_process(file_path: str, given_up: threading.Event) -> Dict[str, Any
         process = _start(file_path, folder, stdin)
         with process:
             try:
-                output, notes = _wait(process, file_path, given_up)
+                output = _wait(process, file_path, given_up)
             finally:
                 _stop(process)
+        notes = b""
+        with suppress(FileNotFoundError), open(_log_file(folder), "rb") as log:
+            notes = log.read(MAX_LOG_BYTES)
 
     if notes:
         logger.warning(
@@ -132,36 +138,42 @@ def _read_in_process(file_path: str, given_up: threading.Event) -> Dict[str, Any
     return json.loads(output)
 
 
+def _log_file(folder: str) -> str:
+    return os.path.join(folder, "messages.log")
+
+
 def _start(file_path: str, folder: str, stdin: IO[bytes]) -> "subprocess.Popen[bytes]":
     settings = get_settings()
-    return subprocess.Popen(  # noqa: S603 - this program, not a shell
-        [sys.executable, "-m", __name__, file_path, folder],
-        env={
-            # One thread per page: with more, a few scans take every core.
-            "OMP_THREAD_LIMIT": "1",
-            **os.environ,
-            "ENABLE_OCR": str(settings.enable_ocr),
-            "TESSERACT_PATH": settings.tesseract_path or "",
-            "PYTHONPATH": os.pathsep.join(
-                [_ROOT, *filter(None, [os.environ.get("PYTHONPATH")])]
-            ),
-        },
-        stdin=stdin,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        # Its own group, so that tesseract is stopped with it.
-        start_new_session=True,
-    )
+    with open(_log_file(folder), "wb") as log:
+        return subprocess.Popen(  # noqa: S603 - this program, not a shell
+            [sys.executable, "-m", __name__, file_path, folder],
+            env={
+                # One thread per page: with more, a few scans take every core.
+                "OMP_THREAD_LIMIT": "1",
+                **os.environ,
+                "ENABLE_OCR": str(settings.enable_ocr),
+                "TESSERACT_PATH": settings.tesseract_path or "",
+                "PYTHONPATH": os.pathsep.join(
+                    [_ROOT, *filter(None, [os.environ.get("PYTHONPATH")])]
+                ),
+            },
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            # Not a pipe: the server would have to keep all of it in memory.
+            stderr=log,
+            # Its own group, so that tesseract is stopped with it.
+            start_new_session=True,
+        )
 
 
 def _wait(
     process: "subprocess.Popen[bytes]", file_path: str, given_up: threading.Event
-) -> Tuple[bytes, bytes]:
+) -> bytes:
     """Return what the process wrote, unless there is a reason to give up."""
     until = time.monotonic() + MAX_SECONDS
     while True:
         try:
-            return process.communicate(timeout=0.5)
+            return process.communicate(timeout=0.5)[0]
         except subprocess.TimeoutExpired:
             if given_up.is_set() or not threading.main_thread().is_alive():
                 raise TextExtractionError("The server is stopping.") from None
@@ -212,6 +224,11 @@ def _limit_this_process() -> None:
             logger.debug("No limit for %s on this system", kind)
 
 
+class _ShortFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return super().format(record)[:MAX_LINE_CHARS]
+
+
 def main(file_path: str, folder: str) -> None:
     """Read one file and write the result to standard output as JSON."""
     _limit_this_process()
@@ -223,6 +240,7 @@ def main(file_path: str, folder: str) -> None:
     output = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     handler = logging.StreamHandler()
+    handler.setFormatter(_ShortFormatter())
     lines = itertools.count(1)
     handler.addFilter(lambda _record: next(lines) <= MAX_LOG_LINES)
     logging.basicConfig(level=logging.WARNING, handlers=[handler])

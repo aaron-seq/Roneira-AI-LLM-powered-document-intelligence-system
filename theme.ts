@@ -105,6 +105,8 @@ export const theme = createTheme({
         '@media (prefers-reduced-motion: reduce)': {
           '*': {
             animationDuration: '0.01ms !important',
+            // An endless one would restart in every frame, and flicker.
+            animationIterationCount: '1 !important',
             // Not nearly zero, but zero: a transition of any length keeps an
             // opening menu hidden for a moment, and hidden things take no focus.
             transitionDuration: '0s !important',

@@ -55,7 +55,7 @@ from backend.models.responses import (
 )
 from backend.services.auth_service import AuthService
 from backend.services.chat_service import ChatService
-from backend.services.document_comparison import compare_documents
+from backend.services.document_comparison import compare_documents, comparison_thread
 from backend.services.document_export import (
     render_comparison_markdown,
     render_markdown,
@@ -242,7 +242,8 @@ async def compare(
             )
         documents[side] = document
 
-    result = await asyncio.to_thread(
+    result = await asyncio.get_running_loop().run_in_executor(
+        comparison_thread,
         compare_documents,
         documents["left"].extracted_text,
         documents["right"].extracted_text,
@@ -408,7 +409,7 @@ async def supported_formats() -> Dict[str, Any]:
     from backend.core.config import get_settings
 
     settings = get_settings()
-    ocr_avail = ocr_is_available()
+    ocr_avail = await asyncio.to_thread(ocr_is_available)
     ocr_reason: Optional[str] = None
     if not ocr_avail:
         ocr_reason = (

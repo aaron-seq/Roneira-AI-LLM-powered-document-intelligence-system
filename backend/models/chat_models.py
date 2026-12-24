@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from backend.common.helpers import MAX_TEXT_CHARS
 from backend.core.config import get_settings
 
 #: Characters of a search query. Chat refuses a longer message too.
@@ -184,6 +185,7 @@ class IndexDocumentRequest(BaseModel):
             "Text that replaces the document's own; its summary, word count and "
             "other analysis are made again. Left out: the stored text is indexed"
         ),
+        max_length=MAX_TEXT_CHARS,
     )
     metadata: Optional[Dict[str, Any]] = Field(None, description="Optional metadata")
     chunk_size: Optional[int] = Field(
@@ -198,7 +200,7 @@ class IndexDocumentRequest(BaseModel):
 
     @field_validator("content")
     @classmethod
-    def _clean_content(cls, value: Optional[str]) -> Optional[str]:
+    def _reject_blank_content(cls, value: Optional[str]) -> Optional[str]:
         if value is not None and not value.strip():
             raise ValueError("content must not be empty when provided")
         return value
@@ -212,9 +214,10 @@ class IndexDocumentRequest(BaseModel):
             # A small chunk gets the same share of overlap as a normal one.
             share = self.chunk_size * settings.chunk_overlap // settings.chunk_size
             self.chunk_overlap = min(settings.chunk_overlap, share)
-        if self.chunk_overlap >= self.chunk_size:
+        elif self.chunk_overlap > self.chunk_size // 2:
+            # Nearly as large as the chunk, it would store every word many times.
             raise ValueError(
-                f"chunk_overlap ({self.chunk_overlap}) must be smaller than "
+                f"chunk_overlap ({self.chunk_overlap}) may be at most half of "
                 f"chunk_size ({self.chunk_size})"
             )
         return self

@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from fnmatch import fnmatchcase
 from typing import Callable, Optional
 
 from fastapi import HTTPException, status
@@ -338,7 +339,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         return f"ip:{request.client.host if request.client else 'unknown'}"
 
     def _limit_for(self, path: str) -> int:
-        if any(path.startswith(prefix) for prefix in self.expensive_paths):
+        if any(fnmatchcase(path, f"{start}*") for start in self.expensive_paths):
             return self.expensive_per_minute
         return self.requests_per_minute
 

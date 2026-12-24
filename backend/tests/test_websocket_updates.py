@@ -12,6 +12,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import UploadFile
@@ -167,7 +168,7 @@ class TestSignIn:
 
     def test_the_connection_ends_when_the_token_does(self, client, container):
         token = container.auth_service.create_access_token(
-            {"sub": "demo", "username": "demo"}, expires_delta=timedelta(seconds=1.5)
+            {"sub": "demo", "username": "demo"}, expires_delta=timedelta(seconds=3)
         )
         with client.websocket_connect(
             SOCKET, headers={"Authorization": f"Bearer {token}"}
@@ -212,14 +213,20 @@ class TestOwnership:
         assert _comparable(someone_elses) == _comparable(unknown)
         assert after_broadcast == []
 
-    @pytest.mark.parametrize("document_id", [None, 7, ["doc"], {"id": "doc"}])
-    def test_a_document_id_that_is_not_text_is_not_found(
-        self, client, auth_headers, document_id
+    @pytest.mark.parametrize(
+        "document_id", [None, 7, ["doc"], {"id": "doc"}, "a\0b", "\ud800"]
+    )
+    def test_a_value_that_is_no_document_id_is_not_found(
+        self, client, auth_headers, container, monkeypatch, document_id
     ):
+        """A database refuses some of them with an error."""
+        find = AsyncMock()
+        monkeypatch.setattr(container.document_repository, "get", find)
         with client.websocket_connect(SOCKET, headers=auth_headers) as socket:
             socket.receive_json()
             (reply,) = _subscribe(socket, document_id)
         assert reply["error_code"] == "not_found"
+        find.assert_not_awaited()
 
     def test_two_clients_with_the_same_client_id_both_get_updates(
         self, client, auth_headers, queued_document, process

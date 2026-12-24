@@ -37,7 +37,7 @@ class FeedbackRequest(BaseModel):
 
     message_id: str = Field(..., min_length=1, max_length=128)
     is_positive: bool
-    session_id: Optional[str] = None
+    session_id: Optional[str] = Field(default=None, max_length=128)
     comment: Optional[str] = Field(default=None, max_length=2000)
 
 
@@ -154,7 +154,8 @@ async def health_check(
             )
     else:
         components["vector_store"] = ComponentHealth(
-            status="unavailable", detail="Kept in the database, which is unavailable"
+            status="unavailable",
+            detail="The search index is kept in the database, which is unavailable",
         )
 
     # In a thread: the first call starts the tesseract program.

@@ -41,6 +41,7 @@ import {
     CUT_OFF_NOTE,
     similarityLabel,
     SOURCE_ORDER_NOTE,
+    TEXT_ONLY_NOTE,
 } from '../AIChat/chatHelpers';
 import { POLL_INTERVAL_MS, pollDelayAfterError, startPolling } from '../DocumentUpload/uploadHelpers';
 import {
@@ -691,7 +692,11 @@ const DocumentViewer = () => {
                                         spacing={0.75}
                                         sx={{ mt: 0.75, flexWrap: 'wrap', gap: 0.75 }}
                                     >
-                                        {entry.grounded !== undefined && (
+                                        {entry.grounded === undefined ? (
+                                            <Typography variant="caption" color="text.secondary">
+                                                {TEXT_ONLY_NOTE}
+                                            </Typography>
+                                        ) : (
                                             <AnswerBasisChip
                                                 grounded={entry.grounded}
                                                 hasSources={Boolean(entry.sources?.length)}
@@ -836,7 +841,12 @@ const DocumentViewer = () => {
                                 <em>Choose a document…</em>
                             </MenuItem>
                             {otherDocuments.map((doc) => (
-                                <MenuItem key={doc.document_id} value={doc.document_id}>
+                                <MenuItem
+                                    key={doc.document_id}
+                                    value={doc.document_id}
+                                    // Names that begin alike differ only at the end.
+                                    sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                                >
                                     {doc.filename || UNNAMED_DOCUMENT}
                                 </MenuItem>
                             ))}
@@ -937,7 +947,10 @@ const DocumentViewer = () => {
             >
                 <DialogTitle id="delete-document-dialog-title">Delete document</DialogTitle>
                 <DialogContent>
-                    <DialogContentText id="delete-document-dialog-description">
+                    <DialogContentText
+                        id="delete-document-dialog-description"
+                        sx={{ overflowWrap: 'anywhere' }}
+                    >
                         Delete <strong>{documentData.filename || UNNAMED_DOCUMENT}</strong>? This removes
                         the stored file, extracted text, and search index entries permanently.
                     </DialogContentText>

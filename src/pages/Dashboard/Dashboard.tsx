@@ -199,18 +199,24 @@ const DistributionBar = ({
             </Typography>
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-            <LinearProgress
-                variant="determinate"
-                value={value}
-                sx={{
-                    flex: 1,
-                    height: 6,
-                    borderRadius: 3,
-                    bgcolor: palette.rule,
-                    '& .MuiLinearProgress-bar': { bgcolor: color, borderRadius: 3 },
-                }}
-            />
-            <Typography variant="caption" sx={{ width: 38, textAlign: 'right', color: 'text.secondary' }}>
+            {count !== null && (
+                <LinearProgress
+                    variant="determinate"
+                    aria-label={label}
+                    value={value}
+                    sx={{
+                        flex: 1,
+                        height: 6,
+                        borderRadius: 3,
+                        bgcolor: palette.rule,
+                        '& .MuiLinearProgress-bar': { bgcolor: color, borderRadius: 3 },
+                    }}
+                />
+            )}
+            <Typography
+                variant="caption"
+                sx={{ width: 38, ml: 'auto', textAlign: 'right', color: 'text.secondary' }}
+            >
                 {count === null ? UNKNOWN : `${Math.round(value)}%`}
             </Typography>
         </Box>
@@ -851,7 +857,10 @@ const Dashboard = () => {
             >
                 <DialogTitle id="delete-document-dialog-title">Delete document</DialogTitle>
                 <DialogContent>
-                    <DialogContentText id="delete-document-dialog-description">
+                    <DialogContentText
+                        id="delete-document-dialog-description"
+                        sx={{ overflowWrap: 'anywhere' }}
+                    >
                         Delete{' '}
                         <strong>{deleteTarget?.filename || UNNAMED_DOCUMENT}</strong>?
                         This removes the stored file, extracted text, and search index entries permanently.

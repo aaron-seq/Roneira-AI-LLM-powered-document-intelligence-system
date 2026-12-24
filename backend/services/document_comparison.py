@@ -18,6 +18,7 @@ import difflib
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import takewhile
 from typing import Any, Dict, List, Literal, Optional
@@ -39,13 +40,16 @@ MIN_PARAGRAPH_CHARS = 3
 #: file, and is compared line by line. Otherwise one edit would change it all.
 MAX_LINES_PER_PARAGRAPH = 12
 
-#: Seconds one comparison may take. It runs in a thread, but slows the others.
+#: Seconds one comparison may take.
 MAX_SECONDS = 10
 
 #: Pairs of equal lines, one from each document, above which very frequent lines
 #: start no match. The result can then name more changes than necessary, but
 #: never misses one.
 MAX_PAIRS = 1_000_000
+
+#: Comparisons take turns, and none of the threads that searches need.
+comparison_thread = ThreadPoolExecutor(1, thread_name_prefix="compare")
 
 _PARAGRAPH_SPLIT = re.compile(r"\n\s*\n")
 _WHITESPACE = re.compile(r"\s+")
@@ -143,7 +147,7 @@ class _LimitedMatcher(difflib.SequenceMatcher):
         if self.autojunk:
             # Without the frequent lines, which difflib has just left out.
             pairs = sum(len(self.b2j.get(line, ())) for line in a)
-        if pairs > 50 * MAX_PAIRS:
+        if pairs > 5 * MAX_PAIRS:
             raise ComparisonTooLong()
 
     def find_longest_match(self, *args: Any, **kwargs: Any) -> difflib.Match:

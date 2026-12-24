@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, screen } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
+import toast from 'react-hot-toast';
 import { expect, test } from 'vitest';
 import { ANN, fail, openApp, serve, user } from './app';
 
@@ -68,6 +69,8 @@ test('when someone else signs in in another tab, this one follows', async () => 
     openApp('/dashboard');
     await dashboard();
     sessionStorage.setItem('roneira.chat.session.ann', '{}');
+    act(() => void toast('Uploaded salary.pdf', { duration: Infinity }));
+    await screen.findByText('Uploaded salary.pdf');
 
     anotherTabSets('the-token-of-ben');
 
@@ -76,4 +79,5 @@ test('when someone else signs in in another tab, this one follows', async () => 
     const checks = server.to('GET', '/auth/me').map(({ config }) => config.headers.Authorization);
     expect(checks).toEqual(['Bearer a-token', 'Bearer the-token-of-ben']);
     expect(sessionStorage).toHaveLength(0);
+    await waitFor(() => expect(screen.queryByText('Uploaded salary.pdf')).toBeNull());
 });

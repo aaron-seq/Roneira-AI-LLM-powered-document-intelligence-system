@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import os
 import subprocess
@@ -10,11 +11,14 @@ import sys
 import time
 import zipfile
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
+from backend.common.extraction import READERS
 from backend.common.helpers import TextExtractionError, extract_text_from_file
 from backend.core.models import DocumentStatus
+from backend.services import document_processor
 from backend.tests.test_document_contents import PAGE, _scan_pdf
 from backend.tests.test_text_extraction import (
     SCAN_LINES,
@@ -100,6 +104,34 @@ class TestOneFile:
         assert "too large or too complex" in body["error"]
 
     @pytest.mark.asyncio
+    async def test_a_large_text_file_is_refused_without_reading_it(
+        self, tmp_path, monkeypatch
+    ):
+        """Text files are read in the server, whose memory everyone shares."""
+        from backend.common import helpers
+
+        monkeypatch.setattr(helpers, "_decode", None)
+        path = tmp_path / "long.txt"
+        with path.open("wb") as file:
+            file.truncate(4 * helpers.MAX_TEXT_CHARS + 1)
+        with pytest.raises(TextExtractionError, match="5,000,000 characters"):
+            await extract_text_from_file(str(path))
+
+    def test_decoding_needs_little_more_memory_than_the_text(self):
+        import tracemalloc
+
+        from backend.common.helpers import _decode
+
+        data = "\N{CYRILLIC SMALL LETTER ZHE}".encode("cp1251") * 1_000_000
+        tracemalloc.start()
+        try:
+            _decode(data)
+            _, most = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert most < 10 * len(data)
+
+    @pytest.mark.asyncio
     async def test_too_much_text_is_refused_and_not_cut(self, tmp_path):
         from backend.common.helpers import MAX_TEXT_CHARS
 
@@ -144,6 +176,24 @@ class TestOneFile:
         assert metadata["ocr_skipped_pages"] == [2, 3]
 
     @requires_ocr
+    @pytest.mark.parametrize("kind", ["pdf", "tiff"])
+    def test_no_page_is_prepared_when_no_time_is_left(self, tmp_path, monkeypatch, kind):
+        """Drawing the pages of a large scan can take longer than what is left."""
+        from backend.common import ocr
+
+        path = tmp_path / f"long.{kind}"
+        page = _render_scan(SCAN_LINES, PAGE)
+        page.save(path, save_all=True, append_images=[page, page])
+        prepared = []
+        monkeypatch.setattr(ocr, "deadline", time.monotonic())
+        monkeypatch.setattr(ocr, "_image_to_text", prepared.append)
+        if kind == "pdf":
+            assert ocr._ocr_pdf_pages_sync(str(path), [1, 2, 3]) == {}
+        else:
+            assert ocr._ocr_image_sync(str(path)) == ({}, 3)
+        assert prepared == []
+
+    @requires_ocr
     @pytest.mark.asyncio
     async def test_deleting_the_file_ends_it(self, endless_file, readers):
         from backend.common import extraction
@@ -183,6 +233,20 @@ class TestOneFile:
         file.touch()  # a missing one counts as deleted
         with pytest.raises(error, match=message):
             await extraction.extract_text_from_file(str(file))
+
+    @pytest.mark.asyncio
+    async def test_its_messages_have_a_limit(self, tmp_path, monkeypatch, caplog):
+        """An error in a parser can quote the whole file."""
+        from backend.common import extraction
+
+        # Not a document, so python-docx names what it found instead.
+        monkeypatch.setattr(extraction, "MAX_LOG_BYTES", 100)
+        path = tmp_path / "notes.docx"
+        path.write_bytes(b"not a zip file")
+        with pytest.raises(TextExtractionError):
+            await extraction.extract_text_from_file(str(path))
+        (message,) = [r.getMessage() for r in caplog.records if "While" in r.msg]
+        assert 0 < len(message.partition("\n")[2]) <= 100
 
     @requires_ocr
     def test_the_process_ends_with_the_server_and_leaves_nothing(
@@ -272,25 +336,50 @@ class TestSeveralFiles:
     async def test_a_waiting_document_stays_queued(
         self, open_library, endless_file, monkeypatch
     ):
-        from backend.common.extraction import READERS
-
-        monkeypatch.setattr("backend.services.document_processor.SHUTDOWN_SECONDS", 0)
+        monkeypatch.setattr(document_processor, "SHUTDOWN_SECONDS", 0)
         async with open_library() as library:
             for number in range(READERS):
                 await _begin(library, f"scan-{number}", endless_file)
-            await asyncio.sleep(0.5)
-            states = [
-                (await library.repository.get(f"scan-{number}", owner_id="owner")).status
-                for number in range(READERS)
-            ]
-            assert states.count(DocumentStatus.PROCESSING) == READERS - 1
-            assert states.count(DocumentStatus.QUEUED) == 1
+
+            async def states():
+                return [
+                    (await library.repository.get(f"scan-{n}", owner_id="owner")).status
+                    for n in range(READERS)
+                ]
+
+            for _ in range(200):
+                if (await states()).count(DocumentStatus.PROCESSING) == READERS - 1:
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)  # time in which the last one could start, too
+            now = await states()
+            assert now.count(DocumentStatus.PROCESSING) == READERS - 1
+            assert now.count(DocumentStatus.QUEUED) == 1
 
             # Somebody else's document is not held up.
             await asyncio.wait_for(library.add("note", owner_id="other"), 10)
             note = await library.repository.get("note", owner_id="other")
             assert note.status == DocumentStatus.COMPLETED
             await library.processor.close()
+
+    @pytest.mark.asyncio
+    async def test_a_document_deleted_while_it_waits_is_not_read(
+        self, open_library, tmp_path, monkeypatch
+    ):
+        read = AsyncMock()
+        monkeypatch.setattr(document_processor, "extract_text_from_file", read)
+        path = tmp_path / "note.txt"
+        path.write_text("A note.")
+        async with open_library() as library:
+            queue = library.processor._reading_queue
+            async with contextlib.AsyncExitStack() as places:
+                for _ in range(READERS - 1):
+                    await places.enter_async_context(queue.turn("owner"))
+                await _begin(library, "doc", str(path))
+                await asyncio.sleep(0.2)
+                assert await library.processor.delete_document("doc", "owner")
+            await library.processor.close()
+        read.assert_not_awaited()
 
 
 async def _begin(library, document_id: str, path: str) -> None:

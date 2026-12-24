@@ -692,6 +692,30 @@ class TestMidFlightDeletion:
             assert failures == {"get": 0, "mark_failed": 0}
             assert not library.processor._in_flight
 
+    async def test_a_finished_document_stays_finished_when_the_database_fails(
+        self, open_library, monkeypatch
+    ):
+        monkeypatch.setattr(document_processor, "RETRY_DELAYS", (0,))
+        async with open_library() as library:
+            get, save_index = library.repository.get, library.repository.save_index
+
+            async def fail_once(*_args, **_kwargs):
+                monkeypatch.setattr(library.repository, "get", get)
+                raise RuntimeError("database is locked")
+
+            async def save_then_lose(*args, **kwargs):
+                saved = await save_index(*args, **kwargs)
+                monkeypatch.setattr(library.repository, "get", fail_once)
+                return saved
+
+            monkeypatch.setattr(library.repository, "save_index", save_then_lose)
+            updates = []
+            await library.add(progress_callback=updates.append)
+
+            document = await get("doc", owner_id="owner")
+            assert document.status.value == "completed"
+            assert updates[-1]["status"] == "completed"
+
     async def test_a_database_that_stays_away_does_not_break_the_caller(
         self, open_library, monkeypatch
     ):

@@ -115,6 +115,7 @@ test('the dashboard says what is missing when the server works only in part', as
             status: 'degraded',
             components: {
                 database: { status: 'ok' },
+                vector_store: { status: 'ok', detail: 'backend=database, chunks=12' },
                 reranking: { status: 'degraded', detail: 'Passages are not re-ranked: no model.' },
                 ocr: { status: 'disabled', detail: 'Switched off (ENABLE_OCR=false)' },
             },
@@ -124,7 +125,7 @@ test('the dashboard says what is missing when the server works only in part', as
 
     await screen.findByText('Reduced capabilities');
     screen.getByText('Passages are not re-ranked: no model.');
-    expect(screen.queryByText(/ENABLE_OCR/)).toBeNull();
+    expect(screen.queryByText(/ENABLE_OCR|backend=/)).toBeNull();
 });
 
 test('while the server is down the dashboard claims no numbers', async () => {
@@ -133,7 +134,8 @@ test('while the server is down the dashboard claims no numbers', async () => {
     openApp('/dashboard');
 
     await screen.findByText('The server is restarting.');
-    expect(screen.queryByText(/^0( |$)/)).toBeNull();
+    expect(screen.queryByText(/^0( |%|$)/)).toBeNull();
+    expect(screen.queryByRole('progressbar')).toBeNull();
 });
 
 test('an answer about one document comes from that one and says so', async () => {
@@ -165,6 +167,29 @@ test('an answer about one document comes from that one and says so', async () =>
     expect(screen.getByRole('log').scrollTop).toBe(700);
     expect(screen.getAllByText('Sources (1)')).toHaveLength(2);
     expect(screen.getAllByText(/similar in meaning/)).toHaveLength(1);
+});
+
+test('a document page says what is missing from the text and from earlier answers', async () => {
+    serve({
+        'GET /documents/*': {
+            document_id: 'd1',
+            filename: 'lease.pdf',
+            status: 'completed',
+            ocr_skipped_pages: [2],
+            unreadable_characters: 3,
+        },
+        'GET /memory/*': {
+            messages: [
+                { role: 'user', content: 'When does it end?' },
+                { role: 'assistant', content: 'On 4 March.' },
+            ],
+        },
+    });
+    openApp('/documents/d1');
+    await screen.findByText('On 4 March.');
+    screen.getByText(/^The sources and warnings of this answer were not kept/);
+    screen.getByText(/Page 2 could not be read/);
+    screen.getByText(/3 characters could not be read/);
 });
 
 test('a comparison that the server gives up on says why', async () => {

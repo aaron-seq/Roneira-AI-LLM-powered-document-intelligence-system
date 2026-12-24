@@ -344,17 +344,16 @@ class TestComparisonEndpoint:
         assert "Page(s) 2 could not be read" in export.text
 
     def test_the_diff_runs_off_the_event_loop(self, client, auth_headers, monkeypatch):
-        """#76: a large diff is CPU-bound and would stall every other request."""
-        import asyncio
+        """#76: a large diff is CPU-bound and would stall every other request.
 
-        on_loop = []
+        In the shared threads, a few of them would keep every search waiting.
+        """
+        import threading
+
+        threads = []
 
         def spy(left_text, right_text):
-            try:
-                asyncio.get_running_loop()
-                on_loop.append(True)
-            except RuntimeError:
-                on_loop.append(False)
+            threads.append(threading.current_thread().name)
             return compare_documents(left_text, right_text)
 
         monkeypatch.setattr("backend.api.routers.documents.compare_documents", spy)
@@ -367,7 +366,7 @@ class TestComparisonEndpoint:
         )
 
         assert response.status_code == 200, response.text
-        assert on_loop == [False]
+        assert threads == ["compare_0"]
 
     def test_the_literal_path_is_not_read_as_a_document_id(self, client, auth_headers):
         """`/compare` must not be matched by `/{document_id}`.

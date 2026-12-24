@@ -48,7 +48,10 @@ Changes that people who use or run Roneira will notice. The format follows
   memory (Linux) and text, two to four files at a time. The others show as queued ([#76]).
 - A question about a document of yours that is not ready, or that failed, gets 409.
 - Request bodies other than uploads are limited to 10 MB. Search queries are limited to 10,000 characters.
-- Comparisons count towards `RATE_LIMIT_EXPENSIVE_PER_MINUTE`, and one that takes longer than about 10 seconds is refused.
+- Comparisons and `POST /api/documents/{id}/index` count towards `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. Comparisons take
+  turns, and one that takes longer than about 10 seconds is refused.
+- In `POST /api/documents/{id}/index`, `chunk_overlap` may be at most half of `chunk_size`, and `content` may have at most
+  5,000,000 characters. Lists and objects in a JSON body may be nested about 20 levels deep.
 - The document WebSocket closes when the token expires, and one address can have 50 connections.
 - Names of uploaded files may not hold control characters.
 - Regenerating an earlier answer removes the later turns, after asking ([#63]).
@@ -109,8 +112,10 @@ Changes that people who use or run Roneira will notice. The format follows
 - Values that are not valid JSON, such as `NaN`, are refused with 422, and NUL characters are taken out of texts. With
   PostgreSQL both ended in a server error ([#78]).
 - The upload page and the chat say in plain words why a file or a question is refused.
-- Long file names wrap, and with reduced motion switched on, Escape closes the menu on a phone ([#84]).
-- The chat message box stays inside the window, and text contrast meets WCAG AA ([#84]).
+- Long file names wrap, and with reduced motion switched on, Escape closes the menu on a phone and nothing goes on moving
+  ([#84]).
+- The chat message box stays within reach on small phones, and text contrast meets WCAG AA ([#84]).
+- After someone else signs in, no message on screen names files of the person before.
 - Every dashboard panel shows recorded data ([#88]).
 - The research tools: nDCG stays at or below 1 (thanks to [feiiiiii5](https://github.com/feiiiiii5)), and generated data sets
   and the ontology handle edge cases ([#89]).

@@ -70,7 +70,7 @@ MAX_STAMP_CHARS = 500
 #: anything shown to a user or sent to a model must strip it first — see
 #: ``strip_page_markers``. Defined here, next to the only code that emits it,
 #: because three modules had drifted their own copies of this pattern.
-PAGE_MARKER = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)
+PAGE_MARKER = re.compile(r"^--- Page (\d{1,6}) ---$", re.MULTILINE)
 
 
 def format_page_marker(number: int) -> str:
@@ -208,6 +208,14 @@ async def extract_text_from_file(file_path: str) -> Tuple[str, Dict[str, Any]]:
                 f"unavailable: {unavailable_reason}",
                 metadata=metadata,
             )
+        skipped = metadata.get("ocr_skipped_pages")
+        if skipped:
+            raise TextExtractionError(
+                f"OCR found no text in this document, and could not read {len(skipped)} "
+                "of its pages. They may be damaged, may take too long to read, or "
+                f"come after the first {MAX_OCR_PAGES}.",
+                metadata=metadata,
+            )
         raise TextExtractionError(
             "No text could be read from this document. It may be a scan "
             "without a text layer, password-protected, or empty."
@@ -238,18 +246,17 @@ def _decode(data: bytes) -> str:
         text = data.decode("utf-8", "replace")
     lost = text.count("\ufffd")
     # A few bad bytes among many accented letters: still UTF-8.
-    if 2 * lost <= len(re.findall(r"[^\x00-\x7f]", text)):
+    if 2 * lost <= len(text) - len(text.encode("ascii", "ignore")):
         return text
 
-    # Latin-1 accepts every byte. cp1252 goes first because latin-1 turns its curly
-    # quotes into control characters.
-    try:
-        return data.decode("cp1252")
-    except UnicodeDecodeError:
-        return data.decode("latin-1")
+    # Not Latin-1, which has control characters where this has curly quotes.
+    return data.decode("cp1252", "replace")
 
 
 def _read_text_file_sync(file_path: str) -> str:
+    # No encoding takes more than four bytes for a character.
+    if os.path.getsize(file_path) > 4 * MAX_TEXT_CHARS:
+        raise TextExtractionError(TOO_MUCH_TEXT)
     with open(file_path, "rb") as handle:
         text = _decode(handle.read())
     return _own_text(text.replace("\r\n", "\n").replace("\r", "\n"))
@@ -462,7 +469,8 @@ async def _extract_from_image(file_path: str) -> Tuple[str, Dict[str, Any]]:
             "took too long to read."
         )
     pages = {number: _own_text(body) for number, body in pages.items()}
-    if not any(body.strip() for body in pages.values()):
+    unread = sorted(set(range(1, page_count + 1)) - set(pages))
+    if not unread and not any(body.strip() for body in pages.values()):
         raise TextExtractionError(
             "OCR ran on this image but found no readable text. It may be a "
             "photo without writing, or too low-resolution to read."
@@ -476,7 +484,6 @@ async def _extract_from_image(file_path: str) -> Tuple[str, Dict[str, Any]]:
         "ocr_pages": sorted(number for number, body in pages.items() if body.strip()),
         "ocr_engine": reason,
     }
-    unread = sorted(set(range(1, page_count + 1)) - set(pages))
     if unread:
         metadata["ocr_skipped_pages"] = unread
     return _join_pages(pages), metadata

@@ -64,6 +64,9 @@ interface FileWithStatus {
 
 const MAX_CONCURRENT_UPLOADS = 2;
 
+/** Longer than usual, for what nothing on the current page repeats. */
+const AWAY_NOTICE_MS = 20_000;
+
 const DocumentUpload = () => {
     const navigate = useNavigate();
     const [files, setFiles] = useState<FileWithStatus[]>([]);
@@ -72,6 +75,17 @@ const DocumentUpload = () => {
         useState<SupportedFormatsConfig>(DEFAULT_SUPPORTED_FORMATS);
     const [dropRejectionErrors, setDropRejectionErrors] = useState<string[]>([]);
     const [isUploading, setIsUploading] = useState(false);
+    const isUploadingRef = useRef(false);
+    /** The message that other pages show while the uploads go on without this one. */
+    const awayNotice = useRef<string | null>(null);
+
+    useEffect(
+        () => () => {
+            if (!isUploadingRef.current) return;
+            awayNotice.current = toast.loading('Your files are still being uploaded. Keep this tab open.');
+        },
+        [],
+    );
 
     // Fetch backend format capabilities on mount so dropzone & banners stay accurate.
     useEffect(() => {
@@ -244,9 +258,16 @@ const DocumentUpload = () => {
         if (targets.length === 0) return;
 
         setIsUploading(true);
+        isUploadingRef.current = true;
 
-        // The files belong to whoever chose them, so another session sends none.
+        // The files belong to whoever chose them, so another session sends none, and
+        // does not get to see their names.
         const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+        const currentToken = () => localStorage.getItem(TOKEN_STORAGE_KEY);
+        const notify = (show: typeof toast.success, message: string) => {
+            if (currentToken() && currentToken() !== token) return;
+            show(message, awayNotice.current ? { duration: AWAY_NOTICE_MS } : undefined);
+        };
         // They go on when another page is opened, but not when the tab is closed.
         const warnBeforeClosing = (event: BeforeUnloadEvent) => event.preventDefault();
         window.addEventListener('beforeunload', warnBeforeClosing);
@@ -270,7 +291,7 @@ const DocumentUpload = () => {
                     uploadProgress: 100,
                     errorMessage: undefined,
                 });
-                toast.success(`Uploaded ${fileWrapper.file.name}`);
+                notify(toast.success, `Uploaded ${fileWrapper.file.name}`);
 
                 setProcessingStatuses((prev) => ({
                     ...prev,
@@ -281,7 +302,7 @@ const DocumentUpload = () => {
             {
                 maxConcurrent: MAX_CONCURRENT_UPLOADS,
                 maxRetriesOn429: 2,
-                shouldContinue: () => localStorage.getItem(TOKEN_STORAGE_KEY) === token,
+                shouldContinue: () => currentToken() === token,
                 onItemSettled: (result) => {
                     if (result.status !== 'rejected') return;
                     const message = extractErrorMessage(
@@ -292,18 +313,20 @@ const DocumentUpload = () => {
                         uploadStatus: 'error',
                         errorMessage: message,
                     });
-                    toast.error(`Failed to upload ${result.item.file.name}: ${message}`);
+                    notify(toast.error, `Failed to upload ${result.item.file.name}: ${message}`);
                 },
             },
         );
 
         window.removeEventListener('beforeunload', warnBeforeClosing);
         setIsUploading(false);
+        isUploadingRef.current = false;
+        if (awayNotice.current) toast.dismiss(awayNotice.current);
 
         const notSent = results.filter((result) => result.status === 'not-started');
         if (notSent.length > 0) {
             const names = notSent.map((result) => result.item.file.name).join(', ');
-            toast.error(`Not uploaded, because your session ended: ${names}`);
+            notify(toast.error, `Not uploaded, because your session ended: ${names}`);
         }
     };
 

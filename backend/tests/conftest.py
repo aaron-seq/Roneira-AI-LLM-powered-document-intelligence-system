@@ -130,6 +130,7 @@ class Library:
         document_id: str = "doc",
         text: str = "The zebra lease ends on 4 March 2027. Rent is 900 dollars.",
         owner_id: str = "owner",
+        progress_callback=None,
     ) -> Path:
         """Upload and process one text file, returning its path."""
         path = self.folder / f"{document_id}.txt"
@@ -148,6 +149,7 @@ class Library:
             file_path=str(path),
             options={"enhance_with_ai": False},
             filename=path.name,
+            progress_callback=progress_callback,
         )
         return path
 

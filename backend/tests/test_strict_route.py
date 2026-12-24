@@ -30,6 +30,15 @@ def test_a_value_that_is_not_json_is_refused(client, auth_headers, path, value):
     assert "not allowed" in response.json()["detail"][0]["ctx"]["error"]
 
 
+@pytest.mark.parametrize(("levels", "status"), [(15, 404), (30, 422), (5000, 422)])
+def test_deeply_nested_values_are_refused(client, auth_headers, levels, status):
+    """They could be stored, but a search that returns them would fail."""
+    value = '{"a":' * levels + "1" + "}" * levels
+    path = "/api/documents/some-id/index"
+    response = _post(client, auth_headers, path, f'"metadata": {value}')
+    assert response.status_code == status, response.text
+
+
 def test_a_pair_of_surrogates_is_a_character(client, auth_headers):
     """JSON may write a character outside the basic plane this way."""
     response = _post(client, auth_headers, "/api/search", r'"query": "\ud83e\udd93"')
@@ -41,6 +50,13 @@ def test_a_nul_character_is_taken_out(client, auth_headers):
     """PostgreSQL has no such character."""
     response = _post(client, auth_headers, "/api/search", r'"query": "ze\u0000bra"')
     assert response.json()["query"] == "zebra"
+
+
+def test_no_document_has_a_nul_character_in_a_query(client, auth_headers):
+    response = client.get(
+        "/api/documents/compare?left=a%00b&right=c", headers=auth_headers
+    )
+    assert (response.status_code, response.json()) == (404, {"detail": "Not found"})
 
 
 @pytest.mark.parametrize("path", ["", "/status", "/source"])

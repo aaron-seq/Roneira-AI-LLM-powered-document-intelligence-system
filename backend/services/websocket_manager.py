@@ -161,6 +161,15 @@ class WebSocketManager:
 
     async def _subscribe(self, connection: _Connection, document_id: Any) -> None:
         """Follow a document, if it is one of the user's own."""
+        # The database refuses a NUL character or half a surrogate pair, and the
+        # reply could not carry it either.
+        if not (
+            isinstance(document_id, str)
+            and document_id.isascii()
+            and document_id.isprintable()
+        ):
+            document_id = None
+
         if len(connection.documents) >= MAX_SUBSCRIPTIONS:
             await self._send(
                 connection,
@@ -172,10 +181,7 @@ class WebSocketManager:
             )
             return
 
-        if (
-            not isinstance(document_id, str)
-            or await connection.find_document(document_id) is None
-        ):
+        if document_id is None or await connection.find_document(document_id) is None:
             # One reply for "no such document" and "someone else's", as the
             # HTTP routes do: a different one would confirm that it exists.
             await self._send(

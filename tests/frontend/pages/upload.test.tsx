@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
-import { type ApiRequest, fail, later, openApp, passTime, serve, user } from './app';
+import { ANN, type ApiRequest, fail, later, openApp, passTime, serve, user } from './app';
 
 const file = (name: string, type = 'text/plain') => new File(['text'], name, { type });
 
@@ -123,10 +123,15 @@ test('files that wait their turn are still sent after you leave the page', async
 
     fireEvent.click(screen.getByText('Ask'));
     await screen.findByPlaceholderText('Ask about your documents...');
+    await screen.findByText(/^Your files are still being uploaded/);
+    vi.useFakeTimers();
     slow.send({});
+    await passTime(15_000);
 
-    await screen.findByText('Uploaded c.txt');
-    await screen.findByText(/^Failed to upload d\.txt: Disk full/);
+    // Nothing else says what happened, so these stay longer than usual.
+    screen.getByText('Uploaded c.txt');
+    screen.getByText(/^Failed to upload d\.txt: Disk full/);
+    expect(screen.queryByText(/^Your files are still being uploaded/)).toBeNull();
     expect(server.uploaded()).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
 });
 
@@ -148,6 +153,75 @@ test('signing out during an upload stops the files that were waiting, and says s
 
     await screen.findByText(/^Not uploaded, because your session ended: c\.txt/);
     expect(server.uploaded()).toEqual(['a.txt', 'b.txt']);
+});
+
+test('the next person sends none of your files and does not see their names', async () => {
+    const slow = later<object>();
+    const server = uploadServer({
+        'POST /documents/upload': async (request: ApiRequest) => {
+            if (nameOf(request) === 'a.txt') return fail(500, 'Disk full.');
+            await slow.answer;
+            return { document_id: nameOf(request) };
+        },
+        'POST /auth/token': { ...ANN, user_id: 'ben', username: 'ben', access_token: 'bens' },
+    });
+    openApp('/upload');
+    await drop(file('a.txt'), file('b.txt'), file('c.txt'), file('d.txt'));
+    await user.click(await screen.findByText('Upload 4 Files'));
+    await screen.findByText(/^Failed to upload a\.txt/);
+    await waitFor(() => expect(server.uploaded()).toHaveLength(3));
+
+    fireEvent.click(screen.getByLabelText('Sign out'));
+    await user.type(await screen.findByLabelText(/Username/), 'ben');
+    await user.type(screen.getByLabelText(/Password/), 'secret');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await screen.findByLabelText('Sign out');
+    const names = () => document.body.textContent?.match(/\b[a-d]\.txt/g);
+    await waitFor(() => expect(names()).toBeNull());
+
+    vi.useFakeTimers();
+    slow.send({});
+    await passTime(2_000);
+    expect(server.uploaded()).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    expect(names()).toBeNull();
+});
+
+test('closing the tab during an upload asks first', async () => {
+    const slow = later<object>();
+    uploadServer({ 'POST /documents/upload': () => slow.answer });
+    const asksBeforeClosing = () =>
+        !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    openApp('/upload');
+    await drop(file('a.txt'));
+    expect(asksBeforeClosing()).toBe(false);
+    await user.click(await screen.findByText('Upload 1 File'));
+    await screen.findByText(/^Uploading/);
+    expect(asksBeforeClosing()).toBe(true);
+
+    slow.send({ document_id: 'a.txt' });
+    await screen.findByText('Uploaded a.txt');
+    await waitFor(() => expect(asksBeforeClosing()).toBe(false));
+});
+
+test('the page says which part of a file could not be read', async () => {
+    uploadServer({
+        'GET /documents': {
+            documents: [
+                {
+                    document_id: 'a.txt',
+                    status: 'completed',
+                    progress: 100,
+                    ocr_skipped_pages: [2],
+                    unreadable_characters: 3,
+                },
+            ],
+        },
+    });
+    openApp('/upload');
+    await drop(file('a.txt'));
+    await user.click(await screen.findByText('Upload 1 File'));
+    await screen.findByText(/Page 2 could not be read/);
+    screen.getByText(/3 characters could not be read/);
 });
 
 test('a document can be opened once it is ready, and the page stops asking', async () => {

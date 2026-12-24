@@ -21,6 +21,8 @@ export interface ChatMessageLike {
     documentsWaiting?: number;
     /** The model stopped at its length limit. */
     truncated?: boolean;
+    /** Filled in from the server's history, without sources or warnings. */
+    textOnly?: boolean;
     error?: string;
     /** An answer the server held once but no longer does, e.g. after a restart. */
     forgotten?: boolean;
@@ -60,7 +62,11 @@ export function buildChatRequestPayload(opts: {
     return payload;
 }
 
-export const LEFT_EARLY = 'This page closed before the answer arrived.';
+export const LEFT_EARLY = 'No answer arrived while this page was open.';
+
+/** For an answer from the server's history, which holds nothing but the text. */
+export const TEXT_ONLY_NOTE =
+    'The sources and warnings of this answer were not kept. Ask again to see them.';
 
 export const CUT_OFF_NOTE = 'This answer was cut off at the length limit.';
 
@@ -182,9 +188,14 @@ export function withLateAnswer<T extends ChatMessageLike>(
         last?.error === INTERRUPTED &&
         answer?.role === 'assistant' &&
         question.role === 'user' &&
-        question.content === messages.at(-2)?.content;
+        question.content === messages.at(-2)?.content &&
+        // The same question may have been asked before. If this turn is that one, the
+        // answer on screen would be missing from the server's history without it.
+        findForgottenAnswerIds(messages, serverMessages).size ===
+            findForgottenAnswerIds(messages, serverMessages.slice(0, -2)).size;
     if (!isFinished) return messages;
-    return [...messages.slice(0, -1), { ...last, content: answer.content, error: undefined }];
+    const lateAnswer = { ...last, content: answer.content, error: undefined, textOnly: true };
+    return [...messages.slice(0, -1), lateAnswer];
 }
 
 export function prepareRegenerate<T extends ChatMessageLike>(
@@ -211,6 +222,7 @@ export function prepareRegenerate<T extends ChatMessageLike>(
                   embeddingsAreReal: undefined,
                   documentsWaiting: undefined,
                   truncated: undefined,
+                  textOnly: undefined,
                   error: undefined,
                   forgotten: undefined,
               }
@@ -248,6 +260,13 @@ export function deriveModelDisplay(
 }
 
 const INTERRUPTED = `${LEFT_EARLY} Reload it to look again, or regenerate the answer.`;
+
+/** What a message says. The server drops an unfinished turn once more is asked. */
+export function shownText(message: ChatMessageLike, isLast: boolean): string {
+    return message.error === INTERRUPTED && !isLast
+        ? `${LEFT_EARLY} Regenerate it to get one.`
+        : message.content;
+}
 
 export function getChatSessionKey(userId?: string | null): string {
     return `${CHAT_SESSION_KEY_PREFIX}${userId || 'anonymous'}`;

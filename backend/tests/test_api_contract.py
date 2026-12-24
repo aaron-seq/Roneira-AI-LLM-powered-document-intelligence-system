@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from backend.api.middleware import RateLimitMiddleware
 from backend.core.config import get_settings
 
 
@@ -224,6 +225,26 @@ class TestRateLimiting:
         """Infrastructure polls these on a fixed schedule."""
         assert "X-RateLimit-Limit" not in client.get("/api/health").headers
 
+    @pytest.mark.parametrize(
+        ("path", "is_expensive"),
+        [
+            ("/api/documents/some-id/index", True),
+            ("/api/documents/compare", True),
+            ("/api/chat", True),
+            ("/api/documents/some-id/status", False),
+            ("/api/documents", False),
+        ],
+    )
+    def test_what_takes_much_work_has_the_lower_limit(self, app, path, is_expensive):
+        (options,) = [
+            layer.kwargs
+            for layer in app.user_middleware
+            if layer.cls is RateLimitMiddleware
+        ]
+        limits = {**options, "requests_per_minute": 100, "expensive_per_minute": 1}
+        middleware = RateLimitMiddleware(app, **limits)
+        assert middleware._limit_for(path) == (1 if is_expensive else 100)
+
     def test_a_comparison_counts_as_expensive(self, client, auth_headers):
         response = client.get(
             "/api/documents/compare",
@@ -242,6 +263,13 @@ class TestRateLimiting:
             "/api/documents", params={"offset": 10**30}, headers=auth_headers
         )
 
+        assert response.status_code == 422
+
+    @pytest.mark.parametrize("field", ["message_id", "session_id"])
+    def test_feedback_ids_fit_their_columns(self, client, auth_headers, field):
+        """PostgreSQL refuses a longer one with an error."""
+        body = {"message_id": "m", "is_positive": True, field: "x" * 129}
+        response = client.post("/api/feedback", headers=auth_headers, json=body)
         assert response.status_code == 422
 
     def test_feedback_names_a_message_not_a_text(self, client, auth_headers):

@@ -150,8 +150,7 @@ const withoutFailedRequests =
 
 beforeEach(() => {
     localStorage.setItem('token', 'a-token');
-    // jsdom has no layout, so it cannot scroll or tell the size of the screen.
-    Element.prototype.scrollIntoView = () => undefined;
+    // jsdom has no layout, so it cannot tell the size of the screen.
     const listen = () => undefined;
     window.matchMedia = (media) =>
         ({ media, matches: false, addListener: listen, removeListener: listen }) as unknown as MediaQueryList;

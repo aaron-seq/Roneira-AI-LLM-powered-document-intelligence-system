@@ -196,6 +196,15 @@ class TestRepliesThatAreNotAnswers:
         assert result["summary"] == "The lease ends on 4 March 2027."
         assert result["key_points"] == []
 
+    async def test_half_a_character_does_not_make_the_reply_unsendable(self, ollama):
+        """json.loads accepts half of a surrogate pair, but UTF-8 has none."""
+        ollama.reply = {
+            "response": r'{"summary": "ok \ud83d", "entities": [{"value": "\ud83d"}]}'
+        }
+        result = await (await _started()).enhance_document_data("Text.", {})
+        assert result["summary"] == "ok ?"
+        json.dumps(result, ensure_ascii=False).encode()
+
     async def test_ollama_must_return_json_for_a_summary_but_not_for_chat(self, ollama):
         """Without it, Llama 3.2 3B leaves out the last brace of some replies."""
         llm = await _started()
@@ -293,6 +302,17 @@ class TestThePromptFitsTheContextWindow:
             assert refused.value.status_code == 422
             assert "too long" in refused.value.message
             assert await chat.get_session_history("s", "owner") == before
+
+    @pytest.mark.parametrize("window", [2048, 8192])
+    async def test_the_analysis_of_a_document_fits_too(self, ollama, window):
+        ollama.context_length = window
+        letters = "\N{CYRILLIC SMALL LETTER ZHE}" * 9 + " "
+        await (await _started()).enhance_document_data(
+            letters * 400, {"filename": "report " * 30}
+        )
+        sent = ollama.sent
+        assert letters * 10 in sent["prompt"]
+        assert estimate_tokens(sent["prompt"]) + sent["options"]["num_predict"] <= window
 
     async def test_a_model_with_a_shorter_limit_uses_its_own(self, ollama):
         ollama.context_length = 2048

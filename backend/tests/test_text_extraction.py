@@ -88,6 +88,15 @@ class TestExtractionSucceeds:
         assert text == "\u201cNet 30\u201d \u2013 \u20ac100"
 
     @pytest.mark.asyncio
+    async def test_a_byte_that_no_encoding_has_is_counted(self, tmp_path):
+        path = tmp_path / "damaged.txt"
+        path.write_bytes(b"The rent is \x81 dollars.")
+
+        text, metadata = await extract_text_from_file(str(path))
+        assert text == "The rent is \ufffd dollars."
+        assert metadata["unreadable_characters"] == 1
+
+    @pytest.mark.asyncio
     async def test_pdf_pages_are_marked_for_citation(self, tmp_path, minimal_pdf_bytes):
         path = tmp_path / "report.pdf"
         path.write_bytes(minimal_pdf_bytes)
@@ -715,6 +724,30 @@ class TestPagesThatWereNotRead:
 
         monkeypatch.setattr(ocr_mod, "_image_to_text", lambda _image: "")
         with pytest.raises(TextExtractionError, match="found no readable text"):
+            await extract_text_from_file(str(path))
+
+    @requires_ocr
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["pdf", "tiff"])
+    async def test_pages_that_ocr_fails_on_are_not_called_empty(
+        self, tmp_path, monkeypatch, kind
+    ):
+        """One blank page, then two that take too long."""
+        import backend.common.ocr as ocr_mod
+
+        path = tmp_path / f"scan.{kind}"
+        page = _render_scan(SCAN_LINES)
+        page.save(path, save_all=True, append_images=[page, page])
+        replies = iter([""])
+
+        def blank_then_time_out(_image):
+            try:
+                return next(replies)
+            except StopIteration:
+                raise RuntimeError("Tesseract process timeout") from None
+
+        monkeypatch.setattr(ocr_mod, "_image_to_text", blank_then_time_out)
+        with pytest.raises(TextExtractionError, match="could not read 2 of its pages"):
             await extract_text_from_file(str(path))
 
     @staticmethod

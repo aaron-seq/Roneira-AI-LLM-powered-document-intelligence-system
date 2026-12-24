@@ -272,12 +272,12 @@ class DocumentProcessorService:
         self._in_flight.add(document_id)
 
         try:
-            if await self._is_aborted(document_id):
-                await self._cleanup_aborted(document_id, file_path)
-                return
-
             # The document stays "queued" until it is this one's turn.
             async with self._reading_queue.turn(owner_id):
+                if await self._is_aborted(document_id):
+                    await self._cleanup_aborted(document_id, file_path)
+                    return
+
                 await self._advance(
                     document_id,
                     DocumentStatus.PROCESSING,
@@ -340,8 +340,9 @@ class DocumentProcessorService:
                 await self._cleanup_aborted(document_id, file_path)
                 return
 
-            await self._maybe_delete_source(document_id, file_path)
-            await self._notify(document_id, progress_callback)
+            # An error from here on must not fail a document that is complete.
+            await self._persistently(self._maybe_delete_source, document_id, file_path)
+            await self._persistently(self._notify, document_id, progress_callback)
 
             duration = time.perf_counter() - started
             self._record_metrics("success", file_extension, duration)
@@ -391,7 +392,7 @@ class DocumentProcessorService:
     async def _persistently(step: Callable, *args, **kwargs) -> Any:
         """Repeat a step that needs the database until it works.
 
-        What made the document fail is often the database itself, locked or
+        What made a document fail is often the database itself, locked or
         restarting. Giving up at once would leave the document "processing" for
         good. After the last attempt, the next start of the service marks it.
         """
