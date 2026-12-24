@@ -11,7 +11,8 @@ import asyncio
 import json
 import logging
 import os
-from typing import Any, Dict, Optional
+import time
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
 
 from fastapi import (
@@ -141,7 +142,7 @@ async def upload_document(
 )
 async def list_documents(
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
     status_filter: Optional[str] = Query(
         default=None,
         description="Filter by status: queued, processing, completed, failed",
@@ -435,30 +436,43 @@ async def websocket_document_updates(
     ``client_id`` stays in the path for existing clients and has no effect: the
     server gives every connection its own id.
     """
-    user = await _accept_signed_in(websocket, auth_service)
-    if user is None:
-        return
+    address = websocket.client.host if websocket.client else "unknown"
+    with websocket_manager.admit(address) as admitted:
+        if not admitted:
+            raise WebSocketException(
+                status.WS_1013_TRY_AGAIN_LATER, "Too many connections"
+            )
+        signed_in = await _accept_signed_in(websocket, auth_service)
+        if signed_in is None:
+            return
+        user, seconds_left = signed_in
 
-    async def find_document(document_id: str) -> Optional[Dict[str, Any]]:
-        return await processor.get_document_status(document_id, owner_id=user.user_id)
+        async def find_document(document_id: str) -> Optional[Dict[str, Any]]:
+            return await processor.get_document_status(document_id, owner_id=user.user_id)
 
-    connection_id = await websocket_manager.connect(websocket, find_document)
-    try:
-        while True:
-            message = await _receive_text(websocket)
-            await websocket_manager.handle_client_message(connection_id, message)
-    except WebSocketDisconnect:
-        pass
-    finally:
-        await websocket_manager.disconnect(connection_id)
+        connection_id = await websocket_manager.connect(websocket, find_document)
+        try:
+            async with asyncio.timeout(seconds_left):
+                while True:
+                    message = await _receive_text(websocket)
+                    await websocket_manager.handle_client_message(connection_id, message)
+        except TimeoutError as exc:
+            raise WebSocketException(
+                status.WS_1008_POLICY_VIOLATION, "The sign-in has expired"
+            ) from exc
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await websocket_manager.disconnect(connection_id)
 
 
 async def _accept_signed_in(
     websocket: WebSocket, auth_service: AuthService
-) -> Optional[CurrentUser]:
+) -> Optional[Tuple[CurrentUser, Optional[float]]]:
     """Accept a connection and identify its user, by the HTTP routes' rules.
 
-    Returns ``None`` when the client left first.
+    Returns the user and the seconds until their token expires, or ``None`` when
+    the client left first.
 
     Raises:
         WebSocketException: closes the connection with 1008 (policy violation).
@@ -476,10 +490,12 @@ async def _accept_signed_in(
     try:
         if not token and settings.require_authentication:
             token = await _token_from_first_message(websocket)
-        return await get_current_user(
+        user = await get_current_user(
             HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
             auth_service,
         )
+        claims = auth_service.verify_token(token) if token else None
+        return user, claims["exp"] - time.time() if claims else None
     except HTTPException as exc:
         raise WebSocketException(
             status.WS_1008_POLICY_VIOLATION, "Not authenticated"

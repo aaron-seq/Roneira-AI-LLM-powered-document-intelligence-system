@@ -43,8 +43,9 @@ DATABASE_URL_OPTIONS = {
     "user",
 }
 
-# The placeholder shipped in .env.example. Refused outside development.
+# Anyone can read these in this repository. Refused outside development.
 INSECURE_SECRET_KEYS = {
+    "local-development-secret-key-change-me-0123456789",
     "your-secret-key-change-in-production",
     "your-super-secret-key-change-this-in-production",
     "a-dev-secret-key",

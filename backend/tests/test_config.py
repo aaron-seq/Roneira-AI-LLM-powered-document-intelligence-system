@@ -22,6 +22,12 @@ from backend.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
+#: The default in the development Compose file, which anyone can read.
+COMPOSE_SECRET_KEY = re.search(
+    r"SECRET_KEY: \$\{SECRET_KEY:-(.+)\}",
+    (ROOT / "docker-compose.yml").read_text(encoding="utf-8"),
+).group(1)
+
 
 def build(**overrides) -> Settings:
     """Construct settings from explicit values, ignoring any .env file."""
@@ -198,6 +204,7 @@ class TestProductionHardening:
         "overrides,problem",
         [
             ({"secret_key": "your-secret-key-change-in-production"}, "placeholder"),
+            ({"secret_key": COMPOSE_SECRET_KEY}, "placeholder"),
             ({"secret_key": "tooshort"}, "at least 32 characters"),
             ({"require_authentication": False}, "REQUIRE_AUTHENTICATION"),
             ({"allowed_hosts": ["*"]}, "ALLOWED_HOSTS"),

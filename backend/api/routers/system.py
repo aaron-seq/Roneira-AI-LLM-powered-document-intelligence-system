@@ -32,7 +32,7 @@ router = APIRouter()
 class FeedbackRequest(BaseModel):
     """A thumbs up/down on an assistant answer."""
 
-    message_id: str = Field(..., min_length=1)
+    message_id: str = Field(..., min_length=1, max_length=128)
     is_positive: bool
     session_id: Optional[str] = None
     comment: Optional[str] = Field(default=None, max_length=2000)

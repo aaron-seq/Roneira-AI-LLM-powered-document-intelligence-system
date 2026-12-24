@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.repositories.document_repository import ANY_OWNER
+from backend.services import document_processor
 
 
 def _upload(client, headers, name, content, content_type="text/plain"):
@@ -657,6 +658,71 @@ class TestMidFlightDeletion:
             await library.repository.delete("doc", owner_id=ANY_OWNER)
             await getattr(library.repository, change)(*arguments)
             assert await library.repository.get("doc", owner_id=ANY_OWNER) is None
+
+    async def test_a_document_is_not_left_processing_when_the_database_fails(
+        self, open_library, monkeypatch
+    ):
+        monkeypatch.setattr(document_processor, "RETRY_DELAYS", (0, 0, 0))
+
+        async with open_library() as library:
+            get, mark_failed = library.repository.get, library.repository.mark_failed
+            failures = {"get": 2, "mark_failed": 2}
+
+            def locked(name, real):
+                async def step(*args, **kwargs):
+                    if failures[name]:
+                        failures[name] -= 1
+                        raise RuntimeError("database is locked")
+                    return await real(*args, **kwargs)
+
+                return step
+
+            async def unreadable(_path):
+                monkeypatch.setattr(library.repository, "get", locked("get", get))
+                raise RuntimeError("database is locked")
+
+            monkeypatch.setattr(
+                library.repository, "mark_failed", locked("mark_failed", mark_failed)
+            )
+            monkeypatch.setattr(document_processor, "extract_text_from_file", unreadable)
+            await library.add()
+
+            document = await get("doc", owner_id="owner")
+            assert document.status.value == "failed"
+            assert failures == {"get": 0, "mark_failed": 0}
+            assert not library.processor._in_flight
+
+    async def test_a_database_that_stays_away_does_not_break_the_caller(
+        self, open_library, monkeypatch
+    ):
+        monkeypatch.setattr(document_processor, "RETRY_DELAYS", (0,))
+        monkeypatch.setattr(
+            document_processor,
+            "extract_text_from_file",
+            AsyncMock(side_effect=RuntimeError("database is locked")),
+        )
+        async with open_library() as library:
+            monkeypatch.setattr(
+                library.repository,
+                "mark_failed",
+                AsyncMock(side_effect=RuntimeError("database is locked")),
+            )
+            await library.add()
+            assert not library.processor._in_flight
+            monkeypatch.undo()
+            # The next start of the service finishes it.
+            assert await library.processor.fail_interrupted() == 1
+
+    async def test_deleting_says_when_the_original_was_not_found(
+        self, open_library, caplog
+    ):
+        async with open_library() as library:
+            source = await library.add()
+            source.rename(source.with_name("moved.txt"))
+
+            assert await library.processor.delete_document("doc", "owner") is True
+
+        assert "original file of a deleted document was not found" in caplog.text
 
     async def test_nothing_is_saved_for_a_document_that_is_gone(self, open_library):
         async with open_library() as library:

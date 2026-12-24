@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+from backend.core.config import get_settings
+
 
 class TestHealth:
     def test_health_reports_each_component(self, client):
@@ -221,6 +223,35 @@ class TestRateLimiting:
     def test_health_checks_are_exempt(self, client):
         """Infrastructure polls these on a fixed schedule."""
         assert "X-RateLimit-Limit" not in client.get("/api/health").headers
+
+    def test_a_comparison_counts_as_expensive(self, client, auth_headers):
+        response = client.get(
+            "/api/documents/compare",
+            params={"left": "a", "right": "b"},
+            headers=auth_headers,
+        )
+
+        assert response.headers["X-RateLimit-Limit"] == str(
+            get_settings().rate_limit_expensive_per_minute
+        )
+
+    def test_a_page_beyond_any_library_is_refused_not_an_error(
+        self, client, auth_headers
+    ):
+        response = client.get(
+            "/api/documents", params={"offset": 10**30}, headers=auth_headers
+        )
+
+        assert response.status_code == 422
+
+    def test_feedback_names_a_message_not_a_text(self, client, auth_headers):
+        response = client.post(
+            "/api/feedback",
+            json={"message_id": "x" * 129, "is_positive": True},
+            headers=auth_headers,
+        )
+
+        assert response.status_code == 422
 
     def test_exceeding_the_budget_returns_429(self):
         """Built with a deliberately tiny budget rather than by hammering."""

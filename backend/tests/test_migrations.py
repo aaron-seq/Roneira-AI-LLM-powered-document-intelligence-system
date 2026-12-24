@@ -89,6 +89,23 @@ async def _build_legacy_database(url: str) -> None:
         await engine.dispose()
 
 
+class TestAnInterruptedMigration:
+    async def test_the_next_start_finishes_it(self, database):
+        """SQLite keeps a table although the migration that made it did not end."""
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("UPDATE alembic_version SET version_num='0001_baseline'")
+
+        manager = DatabaseManager()
+        await manager.initialize()
+        await manager.close()
+
+        assert _revision(database) == HEAD
+        assert "document_vectors" in _tables(database)
+
+
 class TestAFreshDatabase:
     @pytest.mark.asyncio
     async def test_startup_creates_the_schema_and_records_the_revision(self, database):

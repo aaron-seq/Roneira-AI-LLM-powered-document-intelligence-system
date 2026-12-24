@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Dict, Optional, Set, Tuple
@@ -86,6 +87,10 @@ class ValidatedUpload:
     detected_type: str
 
 
+#: Control characters, and those that override the direction of the text.
+_HIDDEN_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
 def normalise_extension(filename: str) -> str:
     """Return the lower-cased extension of ``filename``."""
     return os.path.splitext(filename or "")[1].lower()
@@ -105,6 +110,10 @@ def validate_filename(filename: Optional[str]) -> str:
     # if a future change ever echoes the original name into a path.
     if any(sep in filename for sep in ("/", "\\", "\x00")):
         raise FileValidationError("Filename must not contain path separators.")
+
+    # A line break or a change of direction can make a name look like another.
+    if _HIDDEN_CHARACTERS.search(filename):
+        raise FileValidationError("Filename must not contain control characters.")
 
     extension = normalise_extension(filename)
     if extension not in ALLOWED_EXTENSIONS:

@@ -47,6 +47,14 @@ class TestFilenameValidation:
         with pytest.raises(FileValidationError, match="path separators"):
             validate_filename(name)
 
+    @pytest.mark.parametrize("character", ["\n", "\x1b", "\x7f", "\u202e", "\u2066"])
+    def test_rejects_characters_that_hide_the_real_name(self, character):
+        with pytest.raises(FileValidationError, match="control"):
+            validate_filename(f"invoice{character}fdp.txt")
+
+    def test_accepts_names_in_any_language(self):
+        assert validate_filename("می\u200cخواهم \u200fעברית 報告.pdf") == ".pdf"  # noqa: RUF001
+
     def test_rejects_a_null_byte(self):
         with pytest.raises(FileValidationError):
             validate_filename("evil\x00.txt")

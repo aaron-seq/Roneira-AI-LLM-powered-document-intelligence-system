@@ -11,7 +11,33 @@ flagged. That is not redaction: the export also carries the document's own text.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
+
+#: What starts formatting, a link, a picture or HTML inside a line. An underscore
+#: inside a word, as in a filename, starts nothing.
+_ACTIVE = re.compile(r"([\\`*\[<]|~(?=~)|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9]))")
+#: What starts a heading, list, quote or rule at the start of a line.
+_BLOCK_START = re.compile(
+    r"(?m)^([ \t]*)(>|#+(?=\s|$)|[-+](?=\s|$|-)|=+(?=[ \t]*$))|^([ \t]*\d+)([.)])(?=\s|$)"
+)
+
+
+def _plain(text: Any) -> str:
+    """Text from a document, so that a Markdown viewer shows it and nothing more.
+
+    A picture in it could otherwise be loaded from its author's server as soon
+    as someone opens the export.
+    """
+    escaped = _ACTIVE.sub(r"\\\1", str(text))
+    return _BLOCK_START.sub(lambda m: f"{m[1] or m[3] or ''}\\{m[2] or m[4]}", escaped)
+
+
+def _fenced(text: str) -> List[str]:
+    """Text in a code block that nothing in it can close."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence, text, fence]
 
 
 def _lines_for_entities(entities: Dict[str, List[str]]) -> List[str]:
@@ -19,7 +45,7 @@ def _lines_for_entities(entities: Dict[str, List[str]]) -> List[str]:
         return []
     lines = ["## Extracted details", ""]
     for entity_type, values in sorted(entities.items()):
-        lines.append(f"- **{entity_type.title()}**: {', '.join(values)}")
+        lines.append(f"- **{entity_type.title()}**: {', '.join(map(_plain, values))}")
     lines.append("")
     return lines
 
@@ -59,7 +85,7 @@ def render_markdown(document: Dict[str, Any]) -> str:
     metadata = result.get("metadata") or {}
 
     title = document.get("filename") or document.get("document_id") or "Document"
-    lines: List[str] = [f"# {title}", ""]
+    lines: List[str] = [f"# {_plain(title)}", ""]
 
     facts = []
     if document.get("page_count"):
@@ -105,14 +131,14 @@ def render_markdown(document: Dict[str, Any]) -> str:
                 "_Short enough to read in full, so nothing was summarised._",
                 "",
             ]
-        lines += [insights["summary"], ""]
+        lines += [_plain(insights["summary"]), ""]
 
     lines += _lines_for_entities(insights.get("entities") or {})
     lines += _lines_for_pii(insights.get("pii") or {})
 
     text = result.get("original_text") or ""
     if text.strip():
-        lines += ["## Extracted text", "", "```", text.strip(), "```", ""]
+        lines += ["## Extracted text", "", *_fenced(text.strip()), ""]
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -129,8 +155,8 @@ def _page_label(left: Optional[int], right: Optional[int]) -> str:
 
 def render_comparison_markdown(comparison: Dict[str, Any]) -> str:
     """Render a document comparison as Markdown."""
-    left = comparison.get("left_filename") or comparison.get("left_document_id")
-    right = comparison.get("right_filename") or comparison.get("right_document_id")
+    left = _plain(comparison.get("left_filename") or comparison["left_document_id"])
+    right = _plain(comparison.get("right_filename") or comparison["right_document_id"])
 
     similarity = round((comparison.get("similarity") or 0) * 100)
     lines = [
@@ -154,9 +180,9 @@ def render_comparison_markdown(comparison: Dict[str, Any]) -> str:
         pages = _page_label(change.get("left_page"), change.get("right_page"))
         lines += [f"## {change['kind'].title()}{pages}", ""]
         for paragraph in change.get("left", []):
-            lines.append(f"- ~~{paragraph}~~")
+            lines.append(f"- ~~{_plain(paragraph)}~~")
         for paragraph in change.get("right", []):
-            lines.append(f"- {paragraph}")
+            lines.append(f"- {_plain(paragraph)}")
         lines.append("")
 
     if comparison.get("truncated"):

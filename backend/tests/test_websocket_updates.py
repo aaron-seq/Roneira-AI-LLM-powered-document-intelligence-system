@@ -10,7 +10,7 @@ import io
 import json
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List
 
 import pytest
@@ -165,6 +165,19 @@ class TestSignIn:
         with client.websocket_connect(SOCKET) as socket:
             assert socket.receive_json()["status"] == "connected"
 
+    def test_the_connection_ends_when_the_token_does(self, client, container):
+        token = container.auth_service.create_access_token(
+            {"sub": "demo", "username": "demo"}, expires_delta=timedelta(seconds=1.5)
+        )
+        with client.websocket_connect(
+            SOCKET, headers={"Authorization": f"Bearer {token}"}
+        ) as socket:
+            assert socket.receive_json()["status"] == "connected"
+            with pytest.raises(WebSocketDisconnect) as closed:
+                socket.receive_json()
+        assert closed.value.code == POLICY_VIOLATION
+        assert "expired" in closed.value.reason
+
     def test_only_an_allowed_browser_origin_connects(self, client, auth_headers):
         allowed = documents.get_settings().allowed_origins[0]
         with client.websocket_connect(
@@ -246,6 +259,19 @@ class TestOwnership:
 
 
 class TestLimits:
+    def test_an_address_holds_a_limited_number_of_connections(
+        self, client, auth_headers, monkeypatch
+    ):
+        monkeypatch.setattr(websocket_manager, "MAX_CONNECTIONS_PER_ADDRESS", 1)
+        # Not signed in yet, and counted all the same.
+        with client.websocket_connect(SOCKET):
+            with pytest.raises(WebSocketDisconnect):
+                with client.websocket_connect(SOCKET, headers=auth_headers):
+                    pass
+        # Leaving makes room again.
+        with client.websocket_connect(SOCKET, headers=auth_headers) as socket:
+            assert socket.receive_json()["status"] == "connected"
+
     def test_a_connection_follows_a_limited_number_of_documents(
         self, client, auth_headers, queued_document, monkeypatch
     ):

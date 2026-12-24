@@ -41,6 +41,9 @@ Changes that people who use or run Roneira will notice. The format follows
 - `POST /api/documents/{id}/index` applies `chunk_size` and `chunk_overlap` and uses the server's values without them. New
   `content` also replaces the stored text and summary. While the document is being processed the answer is 409 ([#78]).
 - Request bodies other than uploads are limited to 10 MB.
+- Comparisons count towards `RATE_LIMIT_EXPENSIVE_PER_MINUTE`, and one that takes longer than about 10 seconds is refused.
+- The document WebSocket closes when the token expires, and one address can have 50 connections.
+- Names of uploaded files may not hold control characters.
 - Regenerating an earlier answer removes the later turns, after asking ([#63]).
 - Production logs are JSON on every line, and each line about a request has its correlation ID.
 - The Markdown export says that personal data is not removed from it ([#95]).
@@ -69,7 +72,9 @@ Changes that people who use or run Roneira will notice. The format follows
   are compared paragraph by paragraph. Before, one edit marked the whole page or file as changed. Upload a document again
   to get its paragraphs.
 - Summaries by the language model no longer fail when a small model leaves its JSON incomplete ([#77]).
-- Exports work for every filename.
+- Exports work for every filename, and show text from a document as text instead of as formatting, links or pictures.
+- A document is no longer left "processing" when the database was locked or away for a while as it failed.
+- The [retention command](docs/DEPLOYMENT.md#retention) keeps on record the files that it could not find, and names them.
 - Keyword search ignores filler words such as "what" and "the", so a question about an invoice number finds that invoice.
 - The production Compose file passes on every documented setting. It silently dropped 16 of them.
 - The details of a document show amounts such as "$1.2M" whole (it said "$1"), dates such as "1 February 2027", and phone
@@ -94,6 +99,7 @@ Changes that people who use or run Roneira will notice. The format follows
 - The document WebSocket requires a token, and conversations are kept per user.
 - Sign-in attempts are always counted per address, and an upload without a valid token is refused before it is read.
 - The web app is served with a Content-Security-Policy.
+- Production refuses the default `SECRET_KEY` of `docker-compose.yml` as well.
 - Deleted text is overwritten in the SQLite database ([#97]).
 - axios, Vite and semver are updated for published advisories, and CI fails on a new one ([#90]).
 

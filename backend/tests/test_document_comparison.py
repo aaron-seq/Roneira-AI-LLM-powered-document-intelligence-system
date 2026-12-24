@@ -12,6 +12,7 @@ import pytest
 from docx import Document as DocxDocument
 
 from backend.common.helpers import extract_text_from_file
+from backend.services import document_comparison
 from backend.services.document_comparison import compare_documents, split_paragraphs
 from backend.tests.conftest import pdf_with_lines
 
@@ -205,6 +206,48 @@ class TestComparison:
         result = compare_documents("", "")
         assert result["similarity"] == 1.0
         assert result["changes"] == []
+
+
+class TestLongComparisons:
+    """One comparison may not keep a thread busy without end."""
+
+    def test_many_equal_lines_are_compared_quickly(self):
+        left = "\n".join(["Not applicable."] * 2_000)
+        right = "\n".join(
+            "Not applicable." if n % 2 else f"Clause number {n}." for n in range(2_000)
+        )
+
+        started = time.perf_counter()
+        result = compare_documents(left, right)
+
+        assert time.perf_counter() - started < 5
+        assert result["added"] + result["changed"] > 0
+
+    def test_one_new_row_in_a_long_repetitive_table_is_named(self):
+        rows = [f"status {n % 3},ok" for n in range(6_000)]
+
+        result = compare_documents(
+            "\n".join(rows), "\n".join([*rows[:3_000], "status 9,failed", *rows[3_000:]])
+        )
+
+        assert [change["right"] for change in result["changes"]] == [["status 9,failed"]]
+        assert result["unchanged_paragraphs"] == 6_000
+
+    def test_a_comparison_that_takes_too_long_says_so(
+        self, client, auth_headers, monkeypatch
+    ):
+        monkeypatch.setattr(document_comparison, "MAX_SECONDS", 0)
+        left = _upload(client, auth_headers, "a.txt", b"One clause of the first text.")
+        right = _upload(client, auth_headers, "b.txt", b"Another clause of the second.")
+
+        response = client.get(
+            "/api/documents/compare",
+            params={"left": left, "right": right},
+            headers=auth_headers,
+        )
+
+        assert response.status_code == 422
+        assert "too long" in response.json()["message"]
 
 
 def _upload(client, headers, name, body, content_type="text/plain"):

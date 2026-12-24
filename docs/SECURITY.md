@@ -31,7 +31,8 @@ development passwords are public. There is no registration, password reset or us
 
 **WebSocket** (`/api/documents/ws/{client_id}`): sign in with an `Authorization: Bearer` header, or send
 `{"type": "auth", "token": "..."}` within 10 seconds. A browser's `Origin` must be in `ALLOWED_ORIGINS`, and a client
-can follow only its own user's documents. `client_id` has no effect.
+can follow only its own user's documents. `client_id` has no effect. The connection closes when the token expires, and
+one address can have 50 open.
 
 ### Uploads
 
@@ -39,7 +40,7 @@ Checks run in this order:
 
 1. The token, before the body is read.
 2. The size. Above `MAX_FILE_SIZE` the upload stops with 413. Every other request is limited to 10 MB.
-3. The extension, against the accepted list.
+3. The name, which may not hold control characters, and the extension, against the accepted list.
 4. The content, which must match the extension. Empty files are refused.
 5. While the text is extracted: a `.docx`, which is a zip file, may have at most 10,000 entries and 100 MB unpacked, and
    an image at most 90 megapixels. Otherwise the document fails with that reason.
@@ -49,8 +50,8 @@ only, so a browser never opens an uploaded file as a page of this site.
 
 ### Rate limits
 
-`RATE_LIMIT_PER_MINUTE` covers all requests except health and metrics. Uploads, chat and search have their own, lower
-limit in `RATE_LIMIT_EXPENSIVE_PER_MINUTE`.
+`RATE_LIMIT_PER_MINUTE` covers all requests except health and metrics. Uploads, chat, search and comparisons have their
+own, lower limit in `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. A comparison is given up after about 10 seconds.
 
 Clients are told apart by the user in a valid token, otherwise by network address. Sign-in always counts per address.
 Behind a proxy, set `FORWARDED_ALLOW_IPS` to the proxy's own address. Never use `*` or a network that clients connect
@@ -64,6 +65,10 @@ from, because a client could then choose the address it is counted under.
 - `Strict-Transport-Security` is sent only in production.
 - The nginx image that serves the web app sends its own policy: scripts from its own address only.
 - An unexpected error returns a general message and a correlation ID. The details go only to the logs.
+
+### Exports
+
+Text from a document is escaped in a Markdown export, so that opening one shows the text and loads nothing.
 
 ## What is not defended against
 
@@ -89,7 +94,8 @@ from, because a client could then choose the address it is counted under.
 ### Deletion
 
 Deleting a document removes its record, text, passages, vectors, original file and the conversation in its viewer.
-If a step fails, the document stays and the error says so.
+If a step fails, the document stays and the error says so. If the original is no longer where it was stored, the document
+is deleted and the log names the missing file.
 
 - **SQLite** overwrites deleted text in the database file.
 - **PostgreSQL** keeps deleted rows in its files until `VACUUM FULL` runs, and in its write-ahead log until that is

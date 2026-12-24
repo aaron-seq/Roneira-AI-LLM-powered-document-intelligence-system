@@ -7,9 +7,11 @@ A client can only ask for documents its user owns.
 import json
 import logging
 import uuid
+from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Dict, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, Iterator, Optional, Set
 
 from fastapi import WebSocket
 from fastapi.encoders import jsonable_encoder
@@ -22,6 +24,9 @@ DocumentLookup = Callable[[str], Awaitable[Optional[Dict[str, Any]]]]
 
 #: Subscriptions one connection may hold.
 MAX_SUBSCRIPTIONS = 100
+
+#: Connections open from one address, signed in or not.
+MAX_CONNECTIONS_PER_ADDRESS = 50
 
 
 @dataclass
@@ -40,6 +45,22 @@ class WebSocketManager:
 
     def __init__(self):
         self._connections: Dict[str, _Connection] = {}
+        self._per_address: Counter[str] = Counter()
+
+    @contextmanager
+    def admit(self, address: str) -> Iterator[bool]:
+        """Count a connection while it is open, or say that there are too many."""
+        if self._per_address[address] >= MAX_CONNECTIONS_PER_ADDRESS:
+            logger.warning("Too many WebSocket connections from %s", address)
+            yield False
+            return
+        self._per_address[address] += 1
+        try:
+            yield True
+        finally:
+            self._per_address[address] -= 1
+            if not self._per_address[address]:
+                del self._per_address[address]
 
     async def connect(self, websocket: WebSocket, find_document: DocumentLookup) -> str:
         """Register an accepted connection.

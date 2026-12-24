@@ -174,7 +174,9 @@ asyncio.run(main())
 "
 ```
 
-It is safe while the service runs, because it uses only the database and the upload directory.
+It is safe while the service runs, because it uses only the database and the upload directory. A warning names every
+file that it could not find or delete, and the next run tries those again. If it finds none of them, it runs in the wrong
+directory or without the upload volume.
 
 ## Database migrations
 

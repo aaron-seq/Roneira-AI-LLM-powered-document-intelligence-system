@@ -201,8 +201,8 @@ def _install_rate_limiting(
 ) -> None:
     """Attach per-client rate limiting.
 
-    Uploads, chat and search get a tighter budget than plain reads because
-    each one costs a document parse or an LLM inference.
+    Uploads, chat, search and comparisons get a tighter budget than plain reads
+    because each one takes far more work.
     """
     active_settings = current_settings or get_settings()
     application.add_middleware(
@@ -213,13 +213,14 @@ def _install_rate_limiting(
             UPLOAD_PATH,
             "/api/chat",
             "/api/search",
+            "/api/documents/compare",
         ),
         # Polled by infrastructure on a fixed schedule; throttling these would
         # make a busy service look down.
         exempt_paths=tuple(sorted(INFRASTRUCTURE_PROBE_PATHS)),
     )
     logger.info(
-        "Rate limiting enabled: %s req/min (%s req/min for upload, chat, search)",
+        "Rate limiting enabled: %s req/min (%s req/min for upload, chat, search, comparison)",
         active_settings.rate_limit_per_minute,
         active_settings.rate_limit_expensive_per_minute,
     )

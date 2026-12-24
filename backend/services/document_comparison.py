@@ -16,10 +16,14 @@ from __future__ import annotations
 
 import difflib
 import re
+import time
+from collections import Counter
 from dataclasses import dataclass, field
+from itertools import takewhile
 from typing import Any, Dict, List, Literal, Optional
 
 from backend.common.helpers import PAGE_MARKER, iter_pages
+from backend.utils.exceptions import AppError
 
 #: Changes returned per comparison. A rewritten hundred-page contract would
 #: otherwise produce a response nobody can read and a payload nobody wants.
@@ -34,6 +38,14 @@ MIN_PARAGRAPH_CHARS = 3
 #: Text with more lines per paragraph than this marks no paragraphs, as in a CSV
 #: file, and is compared line by line. Otherwise one edit would change it all.
 MAX_LINES_PER_PARAGRAPH = 12
+
+#: Seconds one comparison may take. It runs in a thread, but slows the others.
+MAX_SECONDS = 10
+
+#: Pairs of equal lines, one from each document, above which very frequent lines
+#: start no match. The result can then name more changes than necessary, but
+#: never misses one.
+MAX_PAIRS = 1_000_000
 
 _PARAGRAPH_SPLIT = re.compile(r"\n\s*\n")
 _WHITESPACE = re.compile(r"\s+")
@@ -105,25 +117,74 @@ def split_paragraphs(content: str, by_line: bool = False) -> List[Paragraph]:
     return paragraphs
 
 
+class ComparisonTooLong(AppError):
+    """These two documents would keep a thread busy for too long."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "These documents take too long to compare. They are too long, or repeat "
+            "the same lines too often.",
+            status_code=422,
+        )
+
+
+class _LimitedMatcher(difflib.SequenceMatcher):
+    """A matcher that gives up after about ``MAX_SECONDS``.
+
+    One search for the longest match looks at every pair of equal lines, and
+    there can be as many searches as lines.
+    """
+
+    def __init__(self, a: List[str], b: List[str]) -> None:
+        self._deadline = time.monotonic() + MAX_SECONDS
+        repeats = Counter(b)
+        pairs = sum(repeats[line] for line in a)
+        super().__init__(a=a, b=b, autojunk=pairs > MAX_PAIRS)
+        if self.autojunk:
+            # Without the frequent lines, which difflib has just left out.
+            pairs = sum(len(self.b2j.get(line, ())) for line in a)
+        if pairs > 50 * MAX_PAIRS:
+            raise ComparisonTooLong()
+
+    def find_longest_match(self, *args: Any, **kwargs: Any) -> difflib.Match:
+        if time.monotonic() > self._deadline:
+            raise ComparisonTooLong()
+        return super().find_longest_match(*args, **kwargs)
+
+
+def _shared_start(a: List[str], b: List[str]) -> int:
+    """How many lines both lists start with."""
+    return sum(
+        1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(a, b, strict=False))
+    )
+
+
 def compare_documents(left_content: str, right_content: str) -> Dict[str, Any]:
     """Return the paragraph-level differences between two documents.
 
     ``left`` is the older or baseline document; ``right`` is what it is being
     compared against.
+
+    Raises:
+        ComparisonTooLong: when it would take longer than ``MAX_SECONDS``.
     """
     # Both the same way, or equal text would look different.
     by_line = not (_marks_paragraphs(left_content) and _marks_paragraphs(right_content))
     left = split_paragraphs(left_content, by_line)
     right = split_paragraphs(right_content, by_line)
 
-    matcher = difflib.SequenceMatcher(
-        a=[p.text for p in left], b=[p.text for p in right], autojunk=False
-    )
+    # What both start and end with needs no search. In a long table that is
+    # usually nearly all of it.
+    a, b = [p.text for p in left], [p.text for p in right]
+    start = _shared_start(a, b)
+    end = _shared_start(a[start:][::-1], b[start:][::-1])
+    matcher = _LimitedMatcher(a[start : len(a) - end], b[start : len(b) - end])
 
     changes: List[Change] = []
-    unchanged = 0
+    unchanged = start + end
 
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, *positions in matcher.get_opcodes():
+        i1, i2, j1, j2 = (start + position for position in positions)
         if tag == "equal":
             unchanged += i2 - i1
             continue

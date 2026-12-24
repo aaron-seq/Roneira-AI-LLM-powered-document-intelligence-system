@@ -48,6 +48,9 @@ from backend.utils.exceptions import AppError, ProcessingError
 
 logger = get_logger(__name__)
 
+#: Seconds between attempts to record how a document ended.
+RETRY_DELAYS = (1, 2, 4, 8, 15, 30, 60, 60, 60)
+
 DELETE_UNFINISHED = "Deleting this document did not finish. Please delete it again."
 
 
@@ -320,7 +323,7 @@ class DocumentProcessorService:
             )
 
         except Exception as exc:
-            if await self._is_aborted(document_id):
+            if await self._persistently(self._is_aborted, document_id):
                 await self._cleanup_aborted(document_id, file_path)
                 return
             logger.error(
@@ -329,27 +332,56 @@ class DocumentProcessorService:
                 error=str(exc),
                 exc_info=True,
             )
+            self._record_metrics("error", file_extension, time.perf_counter() - started)
             refused = getattr(exc, "metadata", None)
-            # Only these are written for the uploader. Anything else can carry
-            # paths or driver text, so it stays in the log above.
-            await self.repository.mark_failed(
+            await self._persistently(
+                self.repository.mark_failed,
                 document_id,
+                # Only these are written for the uploader. Anything else can carry
+                # paths or driver text, so it stays in the log above.
                 str(exc)
                 if isinstance(exc, (TextExtractionError, ProcessingError))
                 else "This document could not be processed because of a server "
                 "error. Please try uploading it again.",
                 doc_metadata=refused and {**refused, "filename": filename},
             )
-            await self._maybe_delete_source(document_id, file_path)
-            await self._notify(document_id, progress_callback)
-            self._record_metrics("error", file_extension, time.perf_counter() - started)
+            await self._persistently(self._maybe_delete_source, document_id, file_path)
+            await self._persistently(self._notify, document_id, progress_callback)
         finally:
             self._in_flight.discard(document_id)
             self._deleted_ids.discard(document_id)
             if document_id in self._failed_deletes:
                 # It would otherwise look unfinished, or complete, for good.
                 self._failed_deletes.discard(document_id)
-                await self.repository.mark_failed(document_id, DELETE_UNFINISHED)
+                await self._persistently(
+                    self.repository.mark_failed, document_id, DELETE_UNFINISHED
+                )
+
+    @staticmethod
+    async def _persistently(step: Callable, *args, **kwargs) -> Any:
+        """Repeat a step that needs the database until it works.
+
+        What made the document fail is often the database itself, locked or
+        restarting. Giving up at once would leave the document "processing" for
+        good. After the last attempt, the next start of the service marks it.
+        """
+        for delay in (*RETRY_DELAYS, None):
+            try:
+                return await step(*args, **kwargs)
+            except Exception as exc:
+                if delay is None:
+                    logger.error(
+                        "The outcome of a document could not be saved",
+                        document_id=args[0],
+                        error=str(exc),
+                    )
+                    return None
+                logger.warning(
+                    "Saving the outcome of a document failed, trying again",
+                    document_id=args[0],
+                    error=str(exc),
+                )
+                await asyncio.sleep(delay)
 
     async def _enrich(
         self,
@@ -598,9 +630,10 @@ class DocumentProcessorService:
             try:
                 os.remove(path)
                 removed += 1
-            except FileNotFoundError:
-                pass
             except OSError as exc:
+                # A missing file is kept on record too: this may be the wrong
+                # folder or a container without the volume, and the original
+                # would then stay on the disk with nothing pointing to it.
                 logger.warning(f"Retention purge failed for {path}: {exc}")
                 continue
             await self.repository.clear_storage_path(document_id)
@@ -658,7 +691,12 @@ class DocumentProcessorService:
                 try:
                     os.remove(storage_path)
                 except FileNotFoundError:
-                    pass
+                    logger.warning(
+                        "The original file of a deleted document was not found. If "
+                        "it was moved, delete it there",
+                        document_id=document_id,
+                        path=storage_path,
+                    )
                 except OSError as exc:
                     # The row holds the only record of where this file is.
                     raise ProcessingError(

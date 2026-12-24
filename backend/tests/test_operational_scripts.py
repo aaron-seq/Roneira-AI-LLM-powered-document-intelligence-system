@@ -294,9 +294,10 @@ class TestTheDocumentedPurgeCommand:
         files = {}
         connection = sqlite3.connect(database)
         columns = [row[1:4] for row in connection.execute("PRAGMA table_info(documents)")]
-        for name, age in (("old", 45), ("new", 1)):
+        for name, age in (("old", 45), ("new", 1), ("missing", 45)):
             files[name] = tmp_path / f"{name}.pdf"
-            files[name].write_bytes(b"%PDF-1.4")
+            if name != "missing":
+                files[name].write_bytes(b"%PDF-1.4")
             known = {
                 "id": name,
                 "storage_path": str(files[name]),
@@ -333,3 +334,12 @@ class TestTheDocumentedPurgeCommand:
         assert "removed 1 expired source files" in result.stdout
         assert not files["old"].exists()
         assert files["new"].exists()
+        # Run in the wrong folder, it finds none of the files. They must stay on
+        # record, or deleting the document later would leave them behind.
+        assert "missing.pdf" in result.stderr
+        connection = sqlite3.connect(database)
+        kept = connection.execute(
+            "SELECT id FROM documents WHERE storage_path IS NOT NULL ORDER BY id"
+        ).fetchall()
+        connection.close()
+        assert kept == [("missing",), ("new",)]

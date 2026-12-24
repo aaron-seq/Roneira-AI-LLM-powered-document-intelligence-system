@@ -6,6 +6,7 @@ an email, so it has to say plainly that it is not redacted.
 
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -96,6 +97,46 @@ class TestMarkdownExport:
 
     def test_a_bare_document_still_renders(self):
         assert render_markdown({"document_id": "x"}).startswith("# x")
+
+
+#: Loads an address, or runs, wherever a Markdown viewer renders it.
+ACTIVE = "![x](https://a.example/p.png) <img src=x onerror=run()> [a](javascript:run())"
+
+
+class TestTextStaysText:
+    """Text from a document must not become an active part of the export."""
+
+    def _active_parts(self, exported):
+        outside = re.sub(r"(?ms)^(`{3,})$.*?^\1$", "", exported)
+        return re.findall(r"(?<!\\)(?:\[|<)(?!/?sub)", outside)
+
+    def test_nothing_in_a_document_is_active_in_its_export(self):
+        exported = render_markdown(
+            {
+                **DOCUMENT,
+                "filename": f"{ACTIVE}.pdf",
+                "ai_insights": {
+                    "summary": f"{ACTIVE}\n# Not a heading",
+                    "entities": {"URL": [ACTIVE]},
+                },
+                "result": {"original_text": f"Before\n```\n{ACTIVE}\n````\n{ACTIVE}"},
+            }
+        )
+
+        assert self._active_parts(exported) == []
+        assert "\n# Not a heading" not in exported
+        assert "a.example/p.png" in exported
+
+    def test_nothing_in_a_comparison_is_active_in_its_export(self):
+        exported = render_comparison_markdown(
+            {
+                **TestComparisonExport.COMPARISON,
+                "left_filename": ACTIVE,
+                "changes": [{"kind": "changed", "left": [ACTIVE], "right": [ACTIVE]}],
+            }
+        )
+
+        assert self._active_parts(exported) == []
 
 
 class TestComparisonExport:

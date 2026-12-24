@@ -25,6 +25,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    # SQLite keeps the table when this migration is interrupted after creating
+    # it. Only that can have made it, and nothing in it was used yet.
+    op.execute("DROP TABLE IF EXISTS document_vectors")
     op.create_table(
         "document_vectors",
         sa.Column("document_id", sa.String(length=36), nullable=False),
