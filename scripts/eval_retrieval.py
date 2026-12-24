@@ -107,6 +107,8 @@ async def _score(database: "DatabaseManager") -> dict:
 
     repository = DocumentRepository(database)
     retrieval = RetrievalService(repository)
+    # Searches do not wait for a slow download of this model, the figures must.
+    await retrieval.reranker.initialize()
 
     # Index the *whole* corpus, not just the documents the questions point at.
     # With only the five answer documents present, "is the right one in the top

@@ -79,15 +79,24 @@ def _load_sentence_transformers() -> bool:
 
 
 def _hub_answers() -> bool:
-    """Whether huggingface.co, or the mirror set in HF_ENDPOINT, can be reached."""
+    """Whether huggingface.co, or the mirror set in HF_ENDPOINT, hands out files.
+
+    Asks for a file, because the front page can answer while the files do not. A
+    mirror without this file answers 404, which is an answer too.
+    """
     from huggingface_hub import constants
     from huggingface_hub.utils import get_session
 
+    url = (
+        f"{constants.ENDPOINT}/sentence-transformers/{EmbeddingService.DEFAULT_MODEL}"
+        "/resolve/main/config.json"
+    )
     try:
-        get_session().head(constants.ENDPOINT, timeout=3)
+        status = get_session().head(url, timeout=3).status_code
     except Exception:
         return False
-    return True
+    # 429: the library would wait for minutes until it may ask again.
+    return status < 500 and status != 429
 
 
 def load_model(model_class: Any, name: str) -> Any:

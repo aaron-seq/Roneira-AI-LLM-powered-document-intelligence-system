@@ -62,7 +62,7 @@ The image includes Tesseract and runs as a user without root rights.
 | Endpoint | Use it for | Answer |
 |---|---|---|
 | `/api/health/live` | Deciding whether to restart the container | 200 while the process runs. It checks nothing else, so a database outage cannot cause a restart loop. With `REQUIRE_REAL_EMBEDDINGS=true` it answers only after the models are loaded: build them in with `BAKE_MODELS=true`, or allow time for the download |
-| `/api/health/ready` | Deciding whether to send traffic | 503 while the database is unreachable or the search model is loading |
+| `/api/health/ready` | Deciding whether to send traffic | 503 while the database is unreachable or the search model is loading. It waits at most 5 seconds for the re-ranking model, which only improves the order |
 | `/api/health` | Finding out what is wrong | Each part with its reason: `healthy`, `starting`, `degraded` or `unhealthy` |
 
 If the search model cannot be loaded, the service becomes ready anyway, reports `degraded` and searches by keyword, unless
@@ -74,7 +74,8 @@ The health and metrics paths ignore `ALLOWED_HOSTS`, so a probe can use the cont
 
 Ollama writes the answers and summaries. Without it, search, comparison, export and extractive summaries still work.
 
-Install it from [ollama.com](https://ollama.com/download), then get the default model:
+Install it from [ollama.com](https://ollama.com/download), then get the default model. If it is missing, the app downloads it
+in the background and `/api/health` says so:
 
 ```bash
 ollama pull llama3.2:3b
@@ -85,6 +86,7 @@ ollama pull llama3.2:3b
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Where it runs. Inside a container, `localhost` is the container; both Compose files use `host.docker.internal` instead |
 | `OLLAMA_MODEL` | `llama3.2:3b` | The exact name that `ollama list` shows |
 | `OLLAMA_TIMEOUT` | 120 | Seconds to wait for a reply |
+| `OLLAMA_NUM_CTX` | 8192 | Tokens that a question, its passages, earlier messages and the answer may take together. A model with a smaller limit uses its own. `llama3.2:3b` takes 2.7 GB of memory with 2,048, 2.9 GB with 4,096 and 3.5 GB with 8,192 |
 
 On Linux, Ollama listens only on its own machine's loopback address, which containers cannot reach. Start it with
 `OLLAMA_HOST` set to the Docker bridge address. It has no sign-in, so do not open it to a network.
@@ -228,4 +230,5 @@ To go back, restore the backup. Without one, run `alembic downgrade 0001_baselin
 document again with `POST /api/documents/{id}/index` and the body `{}`.
 
 **Limits.** Search compares the question with every passage of the user, so nothing is missed. It was tested with up to
-100,000 passages for one user. Each takes about 1.5 KB of memory, and up to 512 MB of vectors stay in memory.
+100,000 passages for one user. Each takes about 1.5 KB of memory, or 2.4 KB without a search model, and up to 512 MB stay in
+memory.

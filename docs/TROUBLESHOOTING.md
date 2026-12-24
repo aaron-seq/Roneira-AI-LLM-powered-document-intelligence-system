@@ -10,7 +10,7 @@ working and why. For a failed request, search the server log for the `X-Correlat
 | Chat lists sources but writes no answer | Ollama is not running or lacks the model. Compare `ollama list` with `OLLAMA_MODEL`, and check `OLLAMA_BASE_URL`. In a container, `localhost` is the container; see [Ollama](DEPLOYMENT.md#ollama) |
 | Answers take too long or stop with a timeout | Use a smaller model in `OLLAMA_MODEL`, or raise `OLLAMA_TIMEOUT` up to 300 seconds |
 | Search finds only exact words, and `embeddings_are_real` is `false` | The search model did not load. The `embeddings` entry in `/api/health` gives the reason. The first start needs access to `huggingface.co` |
-| `/api/health/ready` stays at 503 | The search model is still being downloaded (about 180 MB), or the database cannot be reached |
+| `/api/health/ready` stays at 503 | The search model is still being downloaded (about 180 MB), or the database cannot be reached. Without a network and without the model it takes about a minute and a half, then the API answers with keyword search |
 | A scan or image is refused | Install Tesseract (`sudo apt-get install tesseract-ocr` or `brew install tesseract`) and restart the API. If it is not on the `PATH`, set `TESSERACT_PATH` |
 | A document says that some pages were not read | See the [OCR limits](#documents) below |
 | A document failed after a restart | Processing does not continue after a restart. Upload the file again |
@@ -23,6 +23,18 @@ working and why. For a failed request, search the server log for the `X-Correlat
 | Windows: `WinError 206` while installing | Use a shorter folder path. PyTorch has deeply nested files |
 | Windows: `uvicorn.exe` is blocked | Run `python -m uvicorn backend.main:app --reload` |
 | Windows: Python crashes in Git Bash (`TP_NUM_C_BUFS`) | Use PowerShell or cmd |
+
+## Search or chat leaves something out
+
+| What you see | What to do |
+|---|---|
+| "2 of your documents cannot be searched yet", or `documents_waiting` above 0 | They are being processed, or their search vectors are being made after an upgrade or a change of model. Wait. If making them failed, `vector_store` in `/api/health` says so, and it is tried again without a restart |
+| Error 409 with "cannot be searched" | The question names a document that is still being processed, or whose processing failed. Its status has the reason |
+| "The conversation is too long for the language model" | Start a new conversation or ask a shorter question. With enough memory, raise [`OLLAMA_NUM_CTX`](DEPLOYMENT.md#ollama) |
+| "This question is too long for the language model" (422) | The question leaves no room for passages. Shorten it, or raise `OLLAMA_NUM_CTX` |
+| Chat has forgotten the start of a long conversation | The model gets only the last few messages, up to 2,000 tokens. Repeat what matters in the question |
+| `/api/health` says that Ollama is downloading the model | Wait. Answers start by themselves when it is there |
+| `reranking` is `starting` or `degraded` in `/api/health` | Search works, only the order of the results is less refined. The first start needs access to `huggingface.co`. `RERANK_RESULTS=false` switches it off |
 
 ## Known limits
 

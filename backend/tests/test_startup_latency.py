@@ -23,6 +23,7 @@ import asyncio
 
 import pytest
 
+from backend.services import retrieval_service
 from backend.services.embedding_service import EmbeddingModelUnavailable
 from backend.services.retrieval_service import RetrievalService
 
@@ -253,6 +254,31 @@ class TestTheLoadAlwaysSettles:
         await task
 
         assert not service.models_loading
+
+    async def test_a_slow_download_of_the_reranker_does_not_delay_searches(
+        self, retrieval, monkeypatch
+    ):
+        """Without a network the attempts to get it take about a minute."""
+        monkeypatch.setattr(retrieval_service, "RERANKER_SECONDS", 0.01)
+        arrived = asyncio.Event()
+
+        async def embedding_model() -> None:
+            retrieval.embedding_service.model = object()
+
+        async def reranking_model() -> None:
+            await arrived.wait()
+            retrieval.reranker._model = object()
+
+        monkeypatch.setattr(retrieval.embedding_service, "initialize", embedding_model)
+        monkeypatch.setattr(retrieval.reranker, "initialize", reranking_model)
+
+        await asyncio.wait_for(retrieval.ensure_ready(), 5)
+        assert not retrieval.models_loading
+        assert not retrieval.reranker.is_available
+
+        arrived.set()
+        await retrieval._reranker_task
+        assert retrieval.reranker.is_available, "it is used once it is there"
 
 
 class TestRequireRealEmbeddingsIsNotDeferred:

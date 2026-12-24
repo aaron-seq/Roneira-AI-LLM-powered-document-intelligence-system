@@ -1,6 +1,8 @@
 """Models that are on this machine load without waiting for huggingface.co."""
 
 import socket
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -56,6 +58,22 @@ def test_a_hub_that_refuses_connections_does_not_answer(monkeypatch):
     monkeypatch.setattr("huggingface_hub.constants.ENDPOINT", endpoint)
 
     assert embedding_service._hub_answers() is False
+
+
+@pytest.mark.parametrize(
+    "status, answers", [(200, True), (404, True), (429, False), (503, False)]
+)
+def test_a_front_page_is_not_enough(monkeypatch, status, answers):
+    """The files decide, or a cached model would wait for a hub in trouble."""
+
+    def head(url, timeout):
+        path = urlsplit(url).path
+        return SimpleNamespace(status_code=status if len(path) > 1 else 200)
+
+    monkeypatch.setattr(
+        "huggingface_hub.utils.get_session", lambda: SimpleNamespace(head=head)
+    )
+    assert embedding_service._hub_answers() is answers
 
 
 @pytest.mark.asyncio
