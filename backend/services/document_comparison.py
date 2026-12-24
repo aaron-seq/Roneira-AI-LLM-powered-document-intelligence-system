@@ -18,12 +18,11 @@ import asyncio
 import difflib
 import re
 import time
-import weakref
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import takewhile
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
 from backend.common.helpers import PAGE_MARKER, iter_pages
 from backend.utils.exceptions import AppError
@@ -52,8 +51,8 @@ MAX_PAIRS = 1_000_000
 
 # Not the default pool: search and the database use that one.
 _threads = ThreadPoolExecutor(2, thread_name_prefix="compare")
-#: One for each user who compares. Weak, so a lock goes away with its last use.
-_turns: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+#: Users with a comparison that is running.
+_comparing: Set[str] = set()
 
 _PARAGRAPH_SPLIT = re.compile(r"\n\s*\n")
 _WHITESPACE = re.compile(r"\s+")
@@ -234,14 +233,32 @@ def compare_documents(left_content: str, right_content: str) -> Dict[str, Any]:
     }
 
 
-async def compare_in_turn(
+class ComparisonRunning(AppError):
+    """This user has to wait for the comparison before."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Your last comparison is still running. Try again in a few seconds.",
+            status_code=429,
+        )
+
+
+async def compare_for(
     owner_id: str, left_content: str, right_content: str
 ) -> Dict[str, Any]:
     """Compare in a thread, one at a time for each user.
 
-    Whoever starts many long comparisons waits for them alone.
+    Raises:
+        ComparisonRunning: when this user has one running already. Waiting ones would
+            keep their texts in memory and the server from stopping.
+        ComparisonTooLong: see ``compare_documents``.
     """
-    async with _turns.setdefault(owner_id, asyncio.Lock()):
+    if owner_id in _comparing:
+        raise ComparisonRunning()
+    _comparing.add(owner_id)
+    try:
         return await asyncio.get_running_loop().run_in_executor(
             _threads, compare_documents, left_content, right_content
         )
+    finally:
+        _comparing.discard(owner_id)

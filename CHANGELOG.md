@@ -48,8 +48,8 @@ Changes that people who use or run Roneira will notice. The format follows
   memory (Linux) and text, two to four files at a time. The others show as queued ([#76]).
 - A question about a document of yours that is not ready, or that failed, gets 409.
 - Request bodies other than uploads are limited to 10 MB. Search queries are limited to 10,000 characters.
-- Comparisons and `POST /api/documents/{id}/index` count towards `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. A user's
-  comparisons run one after the other, and one that takes longer than about 10 seconds is refused.
+- Comparisons and `POST /api/documents/{id}/index` count towards `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. A user can
+  run one comparison at a time, and one that takes longer than about 10 seconds is refused.
 - In `POST /api/documents/{id}/index`, `chunk_overlap` may be at most half of `chunk_size`, and `content` may have at most
   5,000,000 characters, `metadata` 10,000. Lists and objects in a JSON body may be nested about 20 levels deep.
 - The document WebSocket closes when the token expires, and one address can have 50 connections.

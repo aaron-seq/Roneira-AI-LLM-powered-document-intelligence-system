@@ -56,8 +56,8 @@ only, so a browser never opens an uploaded file as a page of this site.
 ### Rate limits
 
 `RATE_LIMIT_PER_MINUTE` covers all requests except health and metrics. Uploads, indexing, chat, search and comparisons
-have their own, lower limit in `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. A user's comparisons run one after the other, and
-each is given up after about 10 seconds.
+have their own, lower limit in `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. A user can run one comparison at a time, and it is
+given up after about 10 seconds.
 
 Clients are told apart by the user in a valid token, otherwise by network address. Sign-in always counts per address.
 Behind a proxy, set `FORWARDED_ALLOW_IPS` to the proxy's own address. Never use `*` or a network that clients connect

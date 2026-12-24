@@ -260,12 +260,12 @@ const DocumentUpload = () => {
         setIsUploading(true);
         isUploadingRef.current = true;
 
-        // The files belong to whoever chose them, so another session sends none, and
-        // does not get to see their names.
+        // The files belong to whoever chose them. After they sign out, no more are sent and
+        // no message has a name in it.
         const token = localStorage.getItem(TOKEN_STORAGE_KEY);
         const currentToken = () => localStorage.getItem(TOKEN_STORAGE_KEY);
         const notify = (show: typeof toast.success, message: string) => {
-            if (currentToken() && currentToken() !== token) return;
+            if (currentToken() !== token) return;
             show(message, awayNotice.current ? { duration: AWAY_NOTICE_MS } : undefined);
         };
         // They go on when another page is opened, but not when the tab is closed.
@@ -323,10 +323,12 @@ const DocumentUpload = () => {
         isUploadingRef.current = false;
         if (awayNotice.current) toast.dismiss(awayNotice.current);
 
-        const notSent = results.filter((result) => result.status === 'not-started');
-        if (notSent.length > 0) {
-            const names = notSent.map((result) => result.item.file.name).join(', ');
-            notify(toast.error, `Not uploaded, because your session ended: ${names}`);
+        if (!currentToken()) {
+            const uploaded = results.filter((result) => result.status === 'fulfilled').length;
+            toast(
+                `You were signed out during an upload. ${uploaded} of ${results.length} files were uploaded.`,
+                { duration: AWAY_NOTICE_MS },
+            );
         }
     };
 

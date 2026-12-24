@@ -6,6 +6,8 @@ it does not depend on the LLM and cannot report a change that is not there.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 
 import pytest
@@ -14,8 +16,10 @@ from docx import Document as DocxDocument
 from backend.common.helpers import extract_text_from_file
 from backend.services import document_comparison
 from backend.services.document_comparison import (
+    ComparisonRunning,
+    ComparisonTooLong,
     compare_documents,
-    compare_in_turn,
+    compare_for,
     split_paragraphs,
 )
 from backend.tests.conftest import pdf_with_lines
@@ -368,8 +372,6 @@ class TestComparisonEndpoint:
 
         In the shared threads, a few of them would keep every search waiting.
         """
-        import threading
-
         threads = []
 
         def spy(left_text, right_text):
@@ -389,10 +391,7 @@ class TestComparisonEndpoint:
         assert threads == ["compare_0"]
 
     @pytest.mark.asyncio
-    async def test_one_user_cannot_keep_the_others_waiting(self, monkeypatch):
-        import asyncio
-        import threading
-
+    async def test_a_user_gets_one_comparison_at_a_time(self, monkeypatch):
         may_end = threading.Event()
 
         def compare(left_text, _right_text):
@@ -400,14 +399,25 @@ class TestComparisonEndpoint:
             return {"text": left_text}
 
         monkeypatch.setattr(document_comparison, "compare_documents", compare)
-        long = [asyncio.create_task(compare_in_turn("ann", "long", "")) for _ in range(5)]
+        long = asyncio.create_task(compare_for("ann", "long", ""))
         await asyncio.sleep(0)
         try:
-            result = await asyncio.wait_for(compare_in_turn("ben", "short", ""), 5)
+            with pytest.raises(ComparisonRunning) as refusal:
+                await compare_for("ann", "short", "")
+            assert refusal.value.status_code == 429
+            # Nobody else has to wait for it.
+            other = await asyncio.wait_for(compare_for("ben", "short", ""), 5)
         finally:
             may_end.set()
-            assert await asyncio.gather(*long) == [{"text": "long"}] * 5
-        assert result == {"text": "short"}
+        assert (await long, other) == ({"text": "long"}, {"text": "short"})
+        assert await compare_for("ann", "short", "") == {"text": "short"}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_comparison_does_not_block_the_next(self, monkeypatch):
+        monkeypatch.setattr(document_comparison, "MAX_SECONDS", -1)
+        for _ in range(2):
+            with pytest.raises(ComparisonTooLong):
+                await compare_for("ann", "One clause.", "Another clause.")
 
     def test_the_literal_path_is_not_read_as_a_document_id(self, client, auth_headers):
         """`/compare` must not be matched by `/{document_id}`.

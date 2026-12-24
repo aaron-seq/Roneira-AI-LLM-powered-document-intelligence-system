@@ -228,11 +228,23 @@ const AIChat = () => {
         fetchHealth();
     }, [fetchDocuments, fetchHealth]);
 
-    // Only the conversation scrolls, not the page around it.
+    // To the start of the last message. The end of a long answer is only its sources.
     useEffect(() => {
         const conversation = conversationRef.current;
-        if (conversation) conversation.scrollTop = conversation.scrollHeight;
+        const last = conversation?.lastElementChild;
+        if (conversation && last instanceof HTMLElement) {
+            conversation.scrollTop = last.offsetTop - conversation.offsetTop - 16;
+        }
     }, [messages]);
+
+    // On a small screen, notices can push the conversation out of the window. A question
+    // and its answer bring it back.
+    useEffect(() => {
+        if (!isLoading) return undefined;
+        const showConversation = () => pageRef.current?.scrollIntoView({ block: 'end' });
+        showConversation();
+        return showConversation;
+    }, [isLoading]);
 
     const handleDownload = async (docId: string, filename: string) => {
         try {
@@ -301,8 +313,6 @@ const AIChat = () => {
         setMessages((prev) => [...prev, userMessage, assistantMessage]);
         setInputValue('');
         setIsLoading(true);
-        // On a small screen, notices can fill the window. The answer comes at the end.
-        pageRef.current?.scrollIntoView({ block: 'end' });
 
         try {
             const data = await queryLLM(
@@ -462,6 +472,8 @@ const AIChat = () => {
                 border: `1px solid ${palette.rule}`,
                 borderRadius: 1.5,
                 overflow: 'clip',
+                // Room for the question box, which would cover what the Tab key reaches.
+                '& :is(a, button, [role="button"])': { scrollMarginBottom: '130px' },
             }}
         >
             {/* Header */}
@@ -504,7 +516,14 @@ const AIChat = () => {
                         </Box>
                     </Box>
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Box
+                        sx={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: { xs: 0, sm: 1 },
+                            minWidth: 0,
+                        }}
+                    >
                         <Tooltip describeChild title={DETAILED_LABEL}>
                             <Chip
                                 label={
