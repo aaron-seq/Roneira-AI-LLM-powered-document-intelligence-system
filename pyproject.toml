@@ -62,7 +62,6 @@ ignore = [
 "backend/observability/tracing.py" = ["B039"]
 "backend/services/pii_detection_service.py" = ["B007"]
 "backend/services/text_splitter_service.py" = ["B007"]
-"backend/services/vector_store_service.py" = ["ASYNC240"]
 "backend/training/data_preparation.py" = ["S311", "S324"]
 
 # The research tree, now out of the frontend source root and linted for the

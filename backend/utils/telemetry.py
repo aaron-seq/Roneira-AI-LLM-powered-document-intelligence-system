@@ -22,7 +22,6 @@ NOISY_LOGGERS = {
     "httpx": logging.WARNING,
     "httpcore": logging.WARNING,
     "sentence_transformers": logging.WARNING,
-    "chromadb": logging.WARNING,
     "urllib3": logging.WARNING,
     # Alembic narrates each autogenerate plugin it loads at INFO, which is a
     # dozen lines on every boot now that migrations run at startup. Its own

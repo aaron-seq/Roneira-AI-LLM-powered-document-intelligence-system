@@ -288,23 +288,6 @@ jobs:
         # is not reachable here and add it to the list with the reason.
         run: |
           accepted=(
-            # chromadb: all four are in its HTTP server and its authorization
-            # providers. The service embeds Chroma with PersistentClient and
-            # never starts that server. No fixed release exists.
-            # https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/46
-            --ignore-vuln PYSEC-2026-311
-            --ignore-vuln PYSEC-2026-3813
-            --ignore-vuln PYSEC-2026-3814
-            --ignore-vuln PYSEC-2026-3815
-
-            # orjson: installed by chromadb, which uses it only in that HTTP
-            # server and in its HTTP clients. No fixed release exists.
-            # https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/90
-            --ignore-vuln PYSEC-2026-4403
-            --ignore-vuln PYSEC-2026-4404
-            --ignore-vuln PYSEC-2026-4405
-            --ignore-vuln PYSEC-2026-4406
-
             # Pillow: a crash in ImageMath division, which neither this code nor
             # any package it installs calls. No fixed release exists.
             # https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/90
