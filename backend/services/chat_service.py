@@ -61,16 +61,14 @@ class ChatService:
 
     def __init__(
         self,
-        retrieval_service: Optional[RetrievalService] = None,
+        retrieval_service: RetrievalService,
         memory_service: Optional[MemoryService] = None,
         prompt_service: Optional[PromptService] = None,
         llm_service: Optional[LocalLLMService] = None,
     ):
-        # The retrieval service is injected, not constructed here. When chat
-        # built its own instance it also built its own vector store, so
-        # documents indexed by the upload pipeline were invisible to chat —
-        # every RAG answer came back with zero sources.
-        self.retrieval = retrieval_service or RetrievalService()
+        # Injected, not constructed here, so uploads, search and chat share one
+        # embedding model and the vectors held in memory.
+        self.retrieval = retrieval_service
         self.memory = memory_service or MemoryService()
         self.prompts = prompt_service or PromptService()
         self.llm = llm_service or LocalLLMService()
@@ -85,9 +83,6 @@ class ChatService:
         """Initialize all component services."""
         if self.is_initialized:
             return
-        # The store only — see DocumentProcessorService.initialize. Retrieval
-        # awaits the embedding model at the point it embeds a query.
-        await self.retrieval.ensure_store_ready()
         await self.llm.initialize()
         self.is_initialized = True
         logger.info("ChatService initialized successfully")

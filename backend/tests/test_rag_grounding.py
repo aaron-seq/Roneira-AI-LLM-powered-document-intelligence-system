@@ -21,7 +21,7 @@ from backend.services.retrieval_service import (
     _rank_hybrid,
     _tokenise,
 )
-from backend.services.vector_store_service import SearchResult
+from backend.services.vector_index import SearchResult
 
 
 class TestContextAssembly:
@@ -41,23 +41,23 @@ class TestContextAssembly:
         )
 
     def test_each_chunk_is_labelled_with_its_source(self):
-        service = RetrievalService()
+        service = RetrievalService(None)
         context = service._combine_context([self._result("Revenue rose.", page=2)], 4000)
         assert "[Source 1: report.pdf, page 2]" in context
         assert "Revenue rose." in context
 
     def test_context_respects_the_length_budget(self):
         """An overlong context silently truncates the prompt at the model."""
-        service = RetrievalService()
+        service = RetrievalService(None)
         results = [self._result("x" * 500) for _ in range(20)]
         context = service._combine_context(results, max_length=1000)
         assert len(context) <= 1200  # budget plus per-chunk headers
 
     def test_no_results_produce_empty_context(self):
-        assert RetrievalService()._combine_context([], 4000) == ""
+        assert RetrievalService(None)._combine_context([], 4000) == ""
 
     def test_sources_are_numbered_so_an_answer_can_reference_them(self):
-        service = RetrievalService()
+        service = RetrievalService(None)
         context = service._combine_context(
             [self._result("First."), self._result("Second.")], 4000
         )

@@ -1,7 +1,7 @@
 """Measure retrieval accuracy against the bundled sample corpus.
 
 Retrieval changes are easy to argue about and hard to settle without numbers.
-This indexes `docs/samples/` into a throwaway store, asks a fixed set of
+This indexes `docs/samples/` into a throwaway database, asks a fixed set of
 questions whose correct source document is known, and reports how often the
 right document comes back and how high it ranks.
 
@@ -32,7 +32,10 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import List, NamedTuple
+from typing import TYPE_CHECKING, List, NamedTuple
+
+if TYPE_CHECKING:
+    from backend.core.database import DatabaseManager
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLES_DIR = ROOT / "docs" / "samples"
@@ -79,26 +82,30 @@ TOP_K = 5
 
 
 async def evaluate(hybrid: bool, rerank: bool) -> dict:
-    """Index the corpus in a temporary store and score the golden questions."""
-    # ChromaDB can still hold its file open here, which Windows will not delete.
-    with tempfile.TemporaryDirectory(
-        prefix="roneira-eval-", ignore_cleanup_errors=True
-    ) as workspace:
-        return await _score(workspace, hybrid, rerank)
-
-
-async def _score(workspace: str, hybrid: bool, rerank: bool) -> dict:
-    os.environ["VECTOR_STORE_PATH"] = os.path.join(workspace, "vectors")
+    """Index the corpus in a temporary database and score the golden questions."""
     os.environ["HYBRID_RETRIEVAL"] = "true" if hybrid else "false"
     os.environ["RERANK_RESULTS"] = "true" if rerank else "false"
 
-    from backend.common.helpers import extract_text_from_file
     from backend.core.config import reload_settings
-    from backend.services.retrieval_service import RetrievalService
+    from backend.core.database import DatabaseManager
 
     reload_settings()
-    retrieval = RetrievalService()
-    await retrieval.initialize()
+    with tempfile.TemporaryDirectory(prefix="roneira-eval-") as workspace:
+        database = DatabaseManager(f"sqlite+aiosqlite:///{workspace}/eval.db")
+        await database.initialize()
+        try:
+            return await _score(database)
+        finally:
+            await database.close()
+
+
+async def _score(database: "DatabaseManager") -> dict:
+    from backend.common.helpers import extract_text_from_file
+    from backend.repositories.document_repository import DocumentRepository
+    from backend.services.retrieval_service import RetrievalService
+
+    repository = DocumentRepository(database)
+    retrieval = RetrievalService(repository)
 
     # Index the *whole* corpus, not just the documents the questions point at.
     # With only the five answer documents present, "is the right one in the top
@@ -114,11 +121,20 @@ async def _score(workspace: str, hybrid: bool, rerank: bool) -> dict:
         except Exception as exc:  # a sample we cannot read is not a test failure
             print(f"  skipped {filename}: {exc}")
             continue
-        await retrieval.index_document(
+        index = await retrieval.prepare_index(filename, text)
+        await repository.create(
             document_id=filename,
-            content=text,
-            metadata={"filename": filename},
             owner_id="eval",
+            filename=filename,
+            size_bytes=len(text),
+            checksum="",
+        )
+        await repository.save_index(
+            filename,
+            "eval",
+            index.chunks,
+            model=index.model,
+            embeddings=index.embeddings,
         )
         indexed += 1
 

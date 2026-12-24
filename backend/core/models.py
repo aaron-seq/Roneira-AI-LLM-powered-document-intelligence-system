@@ -19,6 +19,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
 )
@@ -143,10 +144,8 @@ class Document(Base):
 class DocumentChunk(Base):
     """A retrievable slice of a document.
 
-    The embedding vector lives in the vector store; this table keeps the
-    citation metadata (page, character offsets, ordinal) so an answer can
-    point back at an exact location in the source document even if the
-    vector store is rebuilt.
+    Page, character offsets and ordinal let an answer point back at an exact
+    place in the source document.
     """
 
     __tablename__ = "document_chunks"
@@ -169,6 +168,27 @@ class DocumentChunk(Base):
     document: Mapped[Document] = relationship(back_populates="chunks")
 
     __table_args__ = (Index("ix_chunks_doc_index", "document_id", "chunk_index"),)
+
+
+class DocumentVectors(Base):
+    """The search vectors of one document, for all of its chunks."""
+
+    __tablename__ = "document_vectors"
+
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    #: New whenever the chunks or the vectors change, so a search can tell that
+    #: what it holds in memory is out of date.
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: The embedding model that made the vectors. NULL, like the vectors, for a
+    #: document that was indexed while no model was loaded.
+    model: Mapped[Optional[str]] = mapped_column(String(512))
+    #: What the client sent to be returned with each search result.
+    client_metadata: Mapped[Dict[str, Any]] = mapped_column("metadata", JSON)
+    #: Little-endian float32, length 1, one row per chunk in ``chunk_index`` order.
+    embeddings: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
 
 
 class ChatFeedback(Base):
@@ -197,4 +217,5 @@ __all__ = [
     "Document",
     "DocumentChunk",
     "DocumentStatus",
+    "DocumentVectors",
 ]

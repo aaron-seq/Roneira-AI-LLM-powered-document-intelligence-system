@@ -91,7 +91,7 @@ class TestRetrievalIntegration:
         the "% match" shown next to a citation, so reranking may reorder
         results but must leave their scores alone.
         """
-        from backend.services.vector_store_service import SearchResult
+        from backend.services.vector_index import SearchResult
 
         before = [
             SearchResult(

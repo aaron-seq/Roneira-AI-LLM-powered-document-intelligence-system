@@ -6,7 +6,6 @@ vector search, and result ranking for RAG applications.
 """
 
 import asyncio
-import json
 import logging
 import math
 import re
@@ -15,19 +14,14 @@ from typing import Any, Dict, List, Optional
 
 from backend.common.helpers import iter_pages, strip_page_markers
 from backend.core.config import get_settings
+from backend.repositories.document_repository import DocumentRepository
 from backend.services.embedding_service import (
     EmbeddingModelUnavailable,
     EmbeddingService,
 )
 from backend.services.reranking import Reranker
 from backend.services.text_splitter_service import TextSplitterService
-from backend.services.vector_store_service import (
-    RetrievalScope,
-    SearchResult,
-    VectorDocument,
-    VectorStoreService,
-)
-from backend.utils.exceptions import AppError
+from backend.services.vector_index import SearchResult, VectorIndex
 
 logger = logging.getLogger(__name__)
 
@@ -56,27 +50,15 @@ class RetrievalContext:
 
 
 @dataclass
-class IndexingResult:
-    """Result of document indexing operation."""
+class PreparedIndex:
+    """What makes a document searchable, ready to be stored."""
 
-    document_id: str
-    chunks_indexed: int
-    success: bool
-    error: Optional[str] = None
-    embeddings_are_real: bool = False
-    #: Citation records for the indexed chunks, in document order. Persisted
-    #: alongside the document so an answer can cite an exact page and offset
-    #: even after the vector store is rebuilt.
-    chunk_records: List[Dict[str, Any]] = field(default_factory=list)
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "document_id": self.document_id,
-            "chunks_indexed": self.chunks_indexed,
-            "success": self.success,
-            "error": self.error,
-            "embeddings_are_real": self.embeddings_are_real,
-        }
+    #: Values for ``DocumentChunk`` rows, in document order.
+    chunks: List[Dict[str, Any]]
+    #: A vector for each chunk and the model that made them, or None for both
+    #: when no embedding model is loaded.
+    model: Optional[str] = None
+    embeddings: Optional[bytes] = None
 
 
 class RetrievalService:
@@ -89,16 +71,15 @@ class RetrievalService:
 
     def __init__(
         self,
+        repository: DocumentRepository,
         embedding_model: Optional[str] = None,
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
-        collection_name: Optional[str] = None,
-        persist_directory: Optional[str] = None,
         require_real_embeddings: Optional[bool] = None,
     ):
         # Defaults come from configuration rather than hard-coded literals, so
-        # EMBEDDING_MODEL / CHUNK_SIZE / VECTOR_STORE_PATH — all documented in
-        # .env.example — actually take effect.
+        # EMBEDDING_MODEL and CHUNK_SIZE — documented in .env.example —
+        # actually take effect.
         settings = get_settings()
 
         self.chunk_size = chunk_size if chunk_size is not None else settings.chunk_size
@@ -125,35 +106,14 @@ class RetrievalService:
                 else require_real_embeddings
             ),
         )
+        self.vector_index = VectorIndex(repository, self.embedding_service)
 
-        # A persist directory is the default. Without one ChromaDB is ephemeral,
-        # so every restart silently dropped the entire index.
-        self.persist_directory = (
-            persist_directory
-            if persist_directory is not None
-            else settings.vector_store_path
-        )
-
-        self.vector_store = VectorStoreService(
-            collection_name=collection_name or settings.vector_collection_name,
-            persist_directory=self.persist_directory,
-            embedding_dimension=self.embedding_service.dimension,
-            embedding_model=self.embedding_service.model_name,
-            embedding_backend=self.embedding_service.backend,
-        )
-
-        self.is_initialized = False
         self._models_loaded = False
-        self._models_deferred = False
         self._model_load_task: Optional["asyncio.Task[None]"] = None
+        self._embed_missing_task: Optional["asyncio.Task[None]"] = None
 
-    async def initialize(self) -> None:
-        """Bring up the vector store and load the models."""
-        await self._initialize_store()
-        await self._load_models()
-
-    async def initialize_deferred(self) -> None:
-        """Bring the store up now and leave the models for later.
+    def start_model_load(self) -> "Optional[asyncio.Task[None]]":
+        """Start loading the models in the background.
 
         The two model loads — the embedding model and the reranking
         cross-encoder — are the whole of this service's startup cost: ~4s to
@@ -162,20 +122,6 @@ class RetrievalService:
         lifespan meant uvicorn did not accept a single connection until it
         finished, during which even ``/api/health/live`` was unanswerable and
         an orchestrator was entitled to conclude the container was dead.
-
-        The vector store still comes up synchronously. It is local and fast,
-        and it needs only the embedding *dimension*, which is known from the
-        model name without loading the model.
-
-        This does **not** start the load. Call ``start_model_load`` for that,
-        as the last thing before the application begins serving — see the note
-        there for why the ordering matters.
-        """
-        await self._initialize_store()
-        self._models_deferred = True
-
-    def start_model_load(self) -> "Optional[asyncio.Task[None]]":
-        """Start the deferred load in the background.
 
         Call this *after* everything else the startup path awaits. A task is
         only ever run when the loop gets control, so one created earlier in
@@ -187,17 +133,29 @@ class RetrievalService:
         5.48s; created after them it takes ~0.6s.
 
         Returns:
-            The task, or None when the models were loaded inline. Keep the
+            The task, or None when the models are already loaded. Keep the
             reference: a bare ``create_task`` handle can be garbage collected
             mid-flight, and the caller needs somewhere to observe a failure.
         """
-        if not self._models_deferred or self._models_loaded:
+        if self._models_loaded:
             return None
         if self._model_load_task is None:
             self._model_load_task = asyncio.create_task(
                 self._load_models(), name="embedding-model-load"
             )
         return self._model_load_task
+
+    def start_embedding_missing(self) -> None:
+        """Make missing vectors in the background, once the model is loaded."""
+
+        async def run() -> None:
+            try:
+                await self.ensure_ready()
+                await self.vector_index.embed_missing()
+            except Exception:
+                logger.exception("Could not make the missing search vectors")
+
+        self._embed_missing_task = asyncio.create_task(run(), name="embed-missing")
 
     async def ensure_ready(self) -> None:
         """Block until this service can embed text.
@@ -210,26 +168,7 @@ class RetrievalService:
         other would not degrade retrieval, it would corrupt it — and silently,
         since every score still comes back a plausible-looking number.
         """
-        await self._initialize_store()
         await self._load_models()
-
-    async def ensure_store_ready(self) -> None:
-        """Open the vector store, without touching the models.
-
-        For dependents that need this service *present* rather than able to
-        embed — ``DocumentProcessorService`` and ``ChatService`` at startup.
-        Both used to call ``initialize()`` here, which loaded the models and
-        so undid the deferral on the line after it was chosen. They reach the
-        models through ``ensure_ready`` when they actually embed.
-        """
-        await self._initialize_store()
-
-    async def _initialize_store(self) -> None:
-        """Open the vector store. Cheap, local, and needed before anything."""
-        if self.is_initialized:
-            return
-        await self.vector_store.initialize()
-        self.is_initialized = True
 
     async def _load_models(self) -> None:
         """Load the embedding model and the reranker.
@@ -264,10 +203,6 @@ class RetrievalService:
             return
 
         self._models_loaded = True
-        self.vector_store.embedding_dimension = self.embedding_service.dimension
-        self.vector_store.embedding_model = self.embedding_service.model_name
-        self.vector_store.embedding_backend = self.embedding_service.backend
-        await self.vector_store.warn_on_backend_mismatch()
 
         if not self.embedding_service.is_real:
             logger.warning(
@@ -276,9 +211,8 @@ class RetrievalService:
             )
         else:
             logger.info(
-                "RetrievalService initialized (model=%s, store=%s)",
+                "RetrievalService initialized (model=%s)",
                 self.embedding_service.model_name,
-                self.persist_directory or "ephemeral",
             )
 
     @property
@@ -288,195 +222,84 @@ class RetrievalService:
 
     @property
     def models_loading(self) -> bool:
-        """True while the models are deferred and not yet loaded.
+        """True until the models are loaded, or are known not to load.
 
-        True from the moment deferral is chosen, not from when the task
-        starts: readiness must not pass in the gap between the two, or an
+        Also before the load starts: readiness must not pass in that gap, or an
         orchestrator would route traffic to an instance that is about to make
         every search wait.
         """
-        return self._models_deferred and not self._models_loaded
+        return not self._models_loaded
 
     @property
     def model_load_task(self) -> "Optional[asyncio.Task[None]]":
         """The background load, or None when models were loaded inline."""
         return self._model_load_task
 
-    async def index_document(
+    async def prepare_index(
         self,
         document_id: str,
         content: str,
-        metadata: Optional[Dict[str, Any]] = None,
-        splitting_strategy: str = "recursive",
-        owner_id: Optional[str] = None,
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
-    ) -> IndexingResult:
-        """
-        Index a document for retrieval.
+    ) -> PreparedIndex:
+        """Split a document page by page into chunks and embed them.
 
-        Splits the document page by page into chunks, generates embeddings
-        before mutating the vector store, and replaces previous entries.
-
-        Args:
-            document_id: Unique document identifier
-            content: Document text content
-            metadata: Optional document metadata
-            splitting_strategy: Text splitting strategy
-            owner_id: Owner stamped on each chunk so retrieval can be scoped
-                to the requesting user.
-            chunk_size: Optional chunk size override
-            chunk_overlap: Optional chunk overlap override
-
-        Returns:
-            IndexingResult with indexing status and citation records.
+        Stores nothing, so a failure leaves the document's index as it was.
         """
         await self.ensure_ready()
+        chunks = await asyncio.to_thread(
+            self._split, document_id, content, chunk_size, chunk_overlap
+        )
+        model = self.vector_index.model
+        if not chunks or model is None:
+            return PreparedIndex(chunks)
+        rows = await self.vector_index.embed([chunk["content"] for chunk in chunks])
+        return PreparedIndex(chunks, model, rows.tobytes())
 
-        try:
-            base_metadata = _flatten_metadata(metadata)
-            # Every other system key is always overwritten below. These two are
-            # set only when known, so a caller's value would otherwise survive.
-            for key in ("page_number", "owner_id"):
-                base_metadata.pop(key, None)
-            pages = iter_pages(content)
-            pending_chunks: List[Dict[str, Any]] = []
-            search_cursor = 0
+    def _split(
+        self,
+        document_id: str,
+        content: str,
+        chunk_size: Optional[int],
+        chunk_overlap: Optional[int],
+    ) -> List[Dict[str, Any]]:
+        chunks: List[Dict[str, Any]] = []
+        search_cursor = 0
+        for page_number, page_text in iter_pages(content):
+            page_offset = content.find(page_text, search_cursor)
+            if page_offset == -1:
+                page_offset = search_cursor
+            else:
+                search_cursor = page_offset + len(page_text)
 
-            for page_number, page_text in pages:
-                page_offset = content.find(page_text, search_cursor)
-                if page_offset == -1:
-                    page_offset = search_cursor
-                else:
-                    search_cursor = page_offset + len(page_text)
-
-                page_chunks = self.text_splitter.split_document(
-                    text=page_text,
-                    strategy=splitting_strategy,
-                    chunk_size=chunk_size,
-                    chunk_overlap=chunk_overlap,
-                    metadata=base_metadata,
-                )
-                for chunk in page_chunks:
-                    cleaned = strip_page_markers(chunk.content).strip()
-                    if not cleaned:
-                        continue
-                    pending_chunks.append(
-                        {
-                            "content": cleaned,
-                            "page_number": page_number,
-                            "start_char": page_offset + chunk.start_char,
-                            "end_char": page_offset + chunk.end_char,
-                            "metadata": _flatten_metadata(chunk.metadata),
-                        }
-                    )
-
-            if not pending_chunks:
-                await self.vector_store.delete_document(document_id)
-                return IndexingResult(
-                    document_id=document_id,
-                    chunks_indexed=0,
-                    success=True,
-                    embeddings_are_real=self.embeddings_are_real,
-                )
-
-            # Generate embeddings BEFORE mutating the vector store so a
-            # failure here never leaves the document absent from search.
-            chunk_texts = [item["content"] for item in pending_chunks]
-            embeddings = await self.embedding_service.embed_texts(chunk_texts)
-
-            vector_docs: List[VectorDocument] = []
-            chunk_records: List[Dict[str, Any]] = []
-
-            for i, (item, embedding_result) in enumerate(
-                zip(pending_chunks, embeddings, strict=True)
+            for chunk in self.text_splitter.split_document(
+                text=page_text, chunk_size=chunk_size, chunk_overlap=chunk_overlap
             ):
-                chunk_id = f"{document_id}_chunk_{i}"
-                page_number = item["page_number"]
-
-                chunk_metadata: Dict[str, Any] = {
-                    **item["metadata"],
-                    "chunk_index": i,
-                    "start_char": item["start_char"],
-                    "end_char": item["end_char"],
-                    "embedding_model": embedding_result.model_name,
-                    "embedding_backend": self.embedding_service.backend,
-                    "embedding_dimension": len(embedding_result.embedding),
-                }
-                if page_number is not None:
-                    chunk_metadata["page_number"] = page_number
-                if owner_id:
-                    chunk_metadata["owner_id"] = owner_id
-
-                vector_docs.append(
-                    VectorDocument(
-                        chunk_id=chunk_id,
-                        document_id=document_id,
-                        content=item["content"],
-                        embedding=embedding_result.embedding,
-                        metadata=chunk_metadata,
-                    )
-                )
-                chunk_records.append(
+                cleaned = strip_page_markers(chunk.content).strip()
+                if not cleaned:
+                    continue
+                chunks.append(
                     {
-                        "chunk_id": chunk_id,
-                        "chunk_index": i,
-                        "content": item["content"],
+                        "id": f"{document_id}_chunk_{len(chunks)}",
+                        "chunk_index": len(chunks),
+                        "content": cleaned,
                         "page_number": page_number,
-                        "start_char": item["start_char"],
-                        "end_char": item["end_char"],
+                        "start_char": page_offset + chunk.start_char,
+                        "end_char": page_offset + chunk.end_char,
                         # Rough but stable estimate; ~4 characters per token.
-                        "token_estimate": max(1, len(item["content"]) // 4),
+                        "token_estimate": max(1, len(cleaned) // 4),
                     }
                 )
-
-            # Refused before the delete, or the document would lose the vectors
-            # that work again once the earlier model is back.
-            await self.vector_store.check_dimension(vector_docs[0].embedding)
-
-            # Replace any previous index entries for this document so a
-            # re-upload or re-index does not leave stale chunks behind.
-            await self.vector_store.delete_document(document_id)
-            await self.vector_store.add_documents(vector_docs)
-            await self._recheck_store()
-
-            logger.info(
-                "Indexed document %s: %s chunks (embeddings_real=%s)",
-                document_id,
-                len(vector_docs),
-                self.embeddings_are_real,
-            )
-
-            return IndexingResult(
-                document_id=document_id,
-                chunks_indexed=len(vector_docs),
-                success=True,
-                embeddings_are_real=self.embeddings_are_real,
-                chunk_records=chunk_records,
-            )
-
-        except Exception as exc:
-            logger.exception("Failed to index document %s", document_id)
-            return IndexingResult(
-                document_id=document_id,
-                chunks_indexed=0,
-                success=False,
-                # Returned to API callers, so only a message written for them;
-                # the exception itself is logged above.
-                error=exc.message
-                if isinstance(exc, AppError)
-                else "The document could not be indexed.",
-                embeddings_are_real=self.embeddings_are_real,
-            )
+        return chunks
 
     async def retrieve(
         self,
         query: str,
+        *,
+        owner_id: Optional[str],
         top_k: int = 5,
         min_score: Optional[float] = None,
-        filter_dict: Optional[Dict[str, Any]] = None,
         max_context_length: int = 4000,
-        owner_id: Optional[str] = None,
         document_ids: Optional[List[str]] = None,
     ) -> RetrievalContext:
         """
@@ -484,28 +307,17 @@ class RetrievalService:
 
         Args:
             query: Search query
+            owner_id: The user whose documents are searched. None finds nothing.
             top_k: Number of chunks to retrieve
             min_score: Minimum similarity score. Defaults to
                 ``RETRIEVAL_MIN_SCORE``; pass 0.0 to disable thresholding.
-            filter_dict: Optional metadata filter
             max_context_length: Maximum combined context length
-            owner_id: Restrict results to chunks owned by this user
             document_ids: Restrict results to this set of documents
 
         Returns:
             RetrievalContext with search results
         """
         await self.ensure_ready()
-
-        if document_ids is not None and len(document_ids) == 0:
-            self._record_retrieval_metrics([])
-            return RetrievalContext(
-                query=query,
-                results=[],
-                combined_context="",
-                total_chunks=0,
-                avg_score=0.0,
-            )
 
         threshold = self.min_score if min_score is None else min_score
         # The default threshold is for semantic scores. Fallback vectors rank
@@ -514,45 +326,23 @@ class RetrievalService:
         by_keyword = min_score is None and not self.embeddings_are_real
         keywords = _keywords(query)
 
-        query_embedding = await self.embedding_service.embed_text(query)
-
         # Always over-fetch. Post-filtering by score and hybrid ranking need a
         # pool of candidates to reorder rather than only the final list.
         fetch_k = max(top_k * CANDIDATE_MULTIPLIER, top_k)
 
-        scope = (
-            RetrievalScope(owner_id=owner_id, document_ids=document_ids)
-            if (owner_id is not None or document_ids is not None)
-            else None
+        results = await self.vector_index.search(
+            query, owner_id=owner_id, document_ids=document_ids, top_k=fetch_k
         )
 
-        results = await self.vector_store.search(
-            query_embedding=query_embedding.embedding,
-            top_k=fetch_k,
-            filter_dict=filter_dict,
-            scope=scope,
-        )
-
-        allowed = set(document_ids) if document_ids is not None else None
-        candidates: List[SearchResult] = []
-        for result in results:
-            if by_keyword:
-                if keywords.isdisjoint(_tokenise(result.content)):
-                    continue
-            elif result.score < threshold:
-                continue
-            if allowed is not None and result.document_id not in allowed:
-                continue
-            if owner_id is not None:
-                chunk_owner = result.metadata.get("owner_id")
-                # Chunks indexed before ownership existed carry no owner; the
-                # document_ids allow-list is the authoritative check for those.
-                if chunk_owner is None:
-                    if allowed is None:
-                        continue
-                elif chunk_owner != owner_id:
-                    continue
-            candidates.append(result)
+        candidates = [
+            result
+            for result in results
+            if (
+                not keywords.isdisjoint(_tokenise(result.content))
+                if by_keyword
+                else result.score >= threshold
+            )
+        ]
 
         if self.hybrid_enabled:
             candidates = _rank_hybrid(query, candidates)
@@ -635,40 +425,12 @@ class RetrievalService:
 
         return context_parts
 
-    async def delete_document(self, document_id: str) -> bool:
-        """
-        Remove a document from the index.
-
-        Args:
-            document_id: Document to remove
-
-        Returns:
-            True if successful
-        """
-        if not self.is_initialized:
-            return False
-
-        try:
-            deleted = await self.vector_store.delete_document(document_id)
-            logger.info(f"Deleted document {document_id}: {deleted} chunks removed")
-        except Exception as e:
-            logger.error(f"Failed to delete document {document_id}: {e}")
-            return False
-        await self._recheck_store()
-        return True
-
-    async def _recheck_store(self) -> None:
-        """Clear the health warning once the last unsuitable vectors are gone."""
-        if self.vector_store.degraded_reason:
-            await self.vector_store.warn_on_backend_mismatch()
-
     async def get_stats(self) -> Dict[str, Any]:
         """Get retrieval service statistics."""
-        vector_stats = await self.vector_store.get_stats()
+        vector_stats = await self.vector_index.get_stats()
         cache_stats = self.embedding_service.get_cache_stats()
 
         return {
-            "initialized": self.is_initialized,
             "models_loading": self.models_loading,
             "chunk_size": self.chunk_size,
             "chunk_overlap": self.chunk_overlap,
@@ -681,22 +443,22 @@ class RetrievalService:
 
     async def cleanup(self) -> None:
         """Clean up all resources."""
-        # A shutdown during startup leaves the load task running against
-        # services that are about to be torn down.
-        if self._model_load_task is not None and not self._model_load_task.done():
-            self._model_load_task.cancel()
-            try:
-                await self._model_load_task
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                logger.debug("Model load failed while shutting down: %s", exc)
-        self._model_load_task = None
+        # A shutdown during startup leaves these running against services that
+        # are about to be torn down.
+        for task in (self._embed_missing_task, self._model_load_task):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception as exc:
+                    logger.debug("%s failed while shutting down: %s", task, exc)
+        self._embed_missing_task = self._model_load_task = None
         self._models_loaded = False
 
         await self.embedding_service.cleanup()
-        await self.vector_store.cleanup()
-        self.is_initialized = False
+        self.vector_index.clear()
         logger.info("RetrievalService cleaned up")
 
 
@@ -829,32 +591,3 @@ def _rank_hybrid(query: str, candidates: List[SearchResult]) -> List[SearchResul
     # sorted() is stable, so equal combined scores keep vector order.
     order = sorted(range(len(candidates)), key=lambda i: combined[i], reverse=True)
     return [candidates[i] for i in order]
-
-
-def _flatten_metadata(
-    metadata: Optional[Dict[str, Any]], prefix: str = ""
-) -> Dict[str, Any]:
-    """Flatten nested dicts and non-scalar values into ChromaDB-safe scalars."""
-    if not metadata:
-        return {}
-
-    flat: Dict[str, Any] = {}
-    for raw_key, value in metadata.items():
-        key = f"{prefix}.{raw_key}" if prefix else str(raw_key)
-        if value is None:
-            continue
-        if isinstance(value, (str, int, float, bool)):
-            flat[key] = value
-        elif isinstance(value, dict):
-            nested = _flatten_metadata(value, prefix=key)
-            if nested:
-                flat.update(nested)
-        elif isinstance(value, (list, tuple, set)):
-            items = list(value)
-            if all(isinstance(item, (str, int, float, bool)) for item in items):
-                flat[key] = ", ".join(str(item) for item in items)
-            else:
-                flat[key] = json.dumps(items, default=str)
-        else:
-            flat[key] = str(value)
-    return flat

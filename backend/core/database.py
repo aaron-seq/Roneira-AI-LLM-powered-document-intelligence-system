@@ -124,8 +124,9 @@ class DatabaseManager:
             self._engine = create_async_engine(url, **engine_kwargs)
             if self._is_sqlite(url):
                 # SQLite disables foreign key enforcement per connection by
-                # default; ON DELETE CASCADE on document_chunks depends on it
-                # across runtime sessions, migrations, and health checks.
+                # default; ON DELETE CASCADE on document_chunks and
+                # document_vectors depends on it across runtime sessions,
+                # migrations, and health checks.
                 @event.listens_for(self._engine.sync_engine, "connect")
                 def _enable_sqlite_foreign_keys(
                     dbapi_connection: Any, _connection_record: Any
@@ -181,15 +182,17 @@ class DatabaseManager:
             # Verify rather than assume: coming up against an outdated schema
             # fails later, in a request, with a worse message.
             missing = await self._missing_tables()
+            # An empty database needs other advice than one that has the first
+            # tables already.
+            if _BASELINE_TABLES.isdisjoint(missing) and not await self._is_at_head():
+                raise RuntimeError(
+                    f"DB_AUTO_MIGRATE is off and {await self._why_not_at_head()}"
+                )
             if missing:
                 raise RuntimeError(
                     "DB_AUTO_MIGRATE is off and the database is missing tables: "
                     f"{', '.join(sorted(missing))}. Run `alembic upgrade head` "
                     "before starting the application."
-                )
-            if not await self._is_at_head():
-                raise RuntimeError(
-                    f"DB_AUTO_MIGRATE is off and {await self._why_not_at_head()}"
                 )
             logger.info("DB_AUTO_MIGRATE is off; the database is up to date")
             return
@@ -435,6 +438,19 @@ class DatabaseManager:
         except Exception as exc:
             logger.warning("Database health check failed: %s", exc)
             return False
+
+    async def vacuum(self) -> None:
+        """Rewrite a SQLite file, so nothing deleted is left in unused parts.
+
+        Does nothing on PostgreSQL, where the same step, VACUUM FULL, belongs to
+        whoever runs the server.
+        """
+        engine = self._require_engine()
+        if engine.dialect.name != "sqlite":
+            return
+        async with engine.connect() as conn:
+            autocommit = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await autocommit.execute(text("VACUUM"))
 
     @property
     def is_initialized(self) -> bool:

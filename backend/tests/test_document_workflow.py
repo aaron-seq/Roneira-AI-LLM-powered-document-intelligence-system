@@ -439,41 +439,39 @@ class TestMidFlightDeletion:
         assert await processor.repository.get_chunks(doc_id, owner_id=ANY_OWNER) == []
         assert not os.path.exists(file_path)
 
-    def test_a_failed_vector_delete_is_reported_and_can_be_retried(
-        self, client, app, monkeypatch
+    def test_a_failed_delete_is_reported_and_can_be_retried(
+        self, app, client, monkeypatch
     ):
-        """Reporting success would leave vectors nobody can ask to remove."""
-        headers = _mint_headers(app, "vector_delete_user")
+        headers = _mint_headers(app, "failed_delete_user")
         doc_id = _upload(client, headers, "keep.txt", b"Zephyr clause.").json()[
             "document_id"
         ]
         _wait_for_terminal(client, headers, doc_id)
 
-        async def fail_delete(_document_id):
-            raise RuntimeError("database disk image is malformed")
+        def denied(path):
+            raise PermissionError(13, "Permission denied", path)
 
-        store = app.state.container.retrieval_service.vector_store
         with monkeypatch.context() as patch:
-            patch.setattr(store, "delete_document", fail_delete)
+            patch.setattr("backend.services.document_processor.os.remove", denied)
             failed = client.delete(f"/api/documents/{doc_id}", headers=headers)
 
         assert failed.status_code == 500
         assert "was not deleted" in failed.text
-        assert "malformed" not in failed.text
+        assert "Permission" not in failed.text
         assert client.get(f"/api/documents/{doc_id}", headers=headers).status_code == 200
         retried = client.delete(f"/api/documents/{doc_id}", headers=headers)
         assert retried.status_code == 200
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("failing_step", ["vectors", "row"])
+    @pytest.mark.parametrize("first_to_end", ["delete", "processing"])
     async def test_a_failed_delete_does_not_strand_the_document(
-        self, client, app, tmp_path, monkeypatch, failing_step
+        self, client, app, tmp_path, monkeypatch, first_to_end
     ):
         """The task stops on seeing the delete, so nothing else would finish the row."""
         import asyncio
 
         processor = app.state.container.document_processor
-        doc_id = f"doc-failed-delete-{failing_step}"
+        doc_id = f"doc-failed-delete-{first_to_end}"
         source = tmp_path / f"{doc_id}.txt"
         source.write_text("Clause that outlives its delete.")
         await processor.repository.create(
@@ -486,25 +484,21 @@ class TestMidFlightDeletion:
         )
 
         extracting, extract = asyncio.Event(), asyncio.Event()
-        deleting, delete = asyncio.Event(), asyncio.Event()
+        deleting, fail = asyncio.Event(), asyncio.Event()
 
         async def slow_extract(_path):
             extracting.set()
             await extract.wait()
             return "Clause that outlives its delete.", {"pages": 1, "word_count": 5}
 
-        async def slow_delete(_document_id):
-            deleting.set()
-            await delete.wait()
-            return failing_step != "vectors"
-
         async def locked(*_args, **_kwargs):
+            deleting.set()
+            await fail.wait()
             raise RuntimeError("database is locked")
 
         monkeypatch.setattr(
             "backend.services.document_processor.extract_text_from_file", slow_extract
         )
-        monkeypatch.setattr(processor.retrieval_service, "delete_document", slow_delete)
         monkeypatch.setattr(processor.repository, "delete", locked)
         processing = asyncio.create_task(
             processor.process_document(
@@ -520,11 +514,14 @@ class TestMidFlightDeletion:
             processor.delete_document(doc_id, "failed_delete_owner")
         )
         await deleting.wait()
+        if first_to_end == "processing":
+            extract.set()
+            await processing
+        fail.set()
+        with pytest.raises(RuntimeError, match="database is locked"):
+            await removal
         extract.set()
         await processing
-        delete.set()
-        with pytest.raises(Exception, match=r"was not deleted|database is locked"):
-            await removal
 
         document = await processor.repository.get(doc_id, owner_id=ANY_OWNER)
         assert document.status.value == "failed"
@@ -535,17 +532,17 @@ class TestMidFlightDeletion:
     async def test_a_half_finished_delete_never_leaves_a_completed_document(
         self, client, app, tmp_path, monkeypatch, when
     ):
-        """Its vectors are gone, so search could not find what the list shows."""
+        """Its original file is gone, and the user was told it was being deleted."""
         processor = app.state.container.document_processor
         repository = processor.repository
         doc_id = f"doc-half-deleted-{when}"
         source = tmp_path / f"{doc_id}.txt"
-        source.write_text("Clause whose row outlives its vectors.")
+        source.write_text("Clause whose row outlives its file.")
         await repository.create(
             document_id=doc_id,
             owner_id="half_delete_owner",
             filename="clause.txt",
-            size_bytes=38,
+            size_bytes=35,
             checksum="abc123",
             storage_path=str(source),
         )
@@ -559,8 +556,8 @@ class TestMidFlightDeletion:
 
         monkeypatch.setattr(repository, "delete", locked)
         target, name = {
-            "indexing": (processor.retrieval_service, "index_document"),
-            "saving": (repository, "sync_chunks"),
+            "indexing": (processor.retrieval_service, "prepare_index"),
+            "saving": (repository, "save_index"),
             "finished": (processor, "process_document"),
         }[when]
         real = getattr(target, name)
@@ -589,11 +586,8 @@ class TestMidFlightDeletion:
     async def test_deleting_during_any_later_step_leaves_nothing(
         self, client, app, tmp_path, monkeypatch, step
     ):
-        """The step finishes after the delete, so what it writes must be undone."""
-        from backend.services.vector_store_service import RetrievalScope
-
+        """The step finishes after the delete, so it must not write anything."""
         processor = app.state.container.document_processor
-        embedder = processor.retrieval_service.embedding_service
         doc_id = f"doc-delete-while-{step}"
         source = tmp_path / "racing.txt"
         source.write_text("Transient document deleted while indexing.")
@@ -608,8 +602,8 @@ class TestMidFlightDeletion:
 
         target, name = {
             "enriching": (processor, "_enrich"),
-            "indexing": (embedder, "embed_texts"),
-            "saving": (processor.repository, "sync_chunks"),
+            "indexing": (processor.retrieval_service, "prepare_index"),
+            "saving": (processor.repository, "save_index"),
         }[step]
         real = getattr(target, name)
         deleted = []
@@ -637,23 +631,18 @@ class TestMidFlightDeletion:
         assert await processor.repository.get_chunks(doc_id, owner_id=ANY_OWNER) == []
         assert not source.exists()
         assert await processor.delete_document(doc_id, "racing_owner") is False
-        query = (await embedder.embed_text("Transient document")).embedding
-        assert (
-            await processor.retrieval_service.vector_store.search(
-                query, scope=RetrievalScope(document_ids=[doc_id])
-            )
-            == []
-        )
+        index = processor.retrieval_service.vector_index
+        assert await index.search("Transient document", owner_id="racing_owner") == []
 
     @pytest.mark.asyncio
     async def test_a_second_failed_delete_does_not_hide_the_first(
         self, client, app, tmp_path, monkeypatch
     ):
-        """The first removed the vectors, so the document must not look complete."""
+        """The first removed the file, so the document must not look complete."""
         import asyncio
 
         processor = app.state.container.document_processor
-        repository, retrieval = processor.repository, processor.retrieval_service
+        repository = processor.repository
         doc_id = "doc-two-failed-deletes"
         source = tmp_path / f"{doc_id}.txt"
         source.write_text("Clause that two deletes fail to remove.")
@@ -666,21 +655,21 @@ class TestMidFlightDeletion:
             storage_path=str(source),
         )
         trying, processed = asyncio.Event(), asyncio.Event()
-        save, second = repository.sync_chunks, []
+        save, second = repository.save_index, []
 
         async def locked(*_args, **_kwargs):
             raise RuntimeError("database is locked")
 
-        async def fail_after_processing(_document_id):
+        async def fail_after_processing(*_args, **_kwargs):
             trying.set()
             await processed.wait()
-            return False
+            raise RuntimeError("database is locked")
 
         async def save_between_deletes(*args, **kwargs):
             result = await save(*args, **kwargs)
             with pytest.raises(RuntimeError, match="database is locked"):
                 await processor.delete_document(doc_id, "two_deletes_owner")
-            monkeypatch.setattr(retrieval, "delete_document", fail_after_processing)
+            monkeypatch.setattr(repository, "delete", fail_after_processing)
             second.append(
                 asyncio.create_task(
                     processor.delete_document(doc_id, "two_deletes_owner")
@@ -690,7 +679,7 @@ class TestMidFlightDeletion:
             return result
 
         monkeypatch.setattr(repository, "delete", locked)
-        monkeypatch.setattr(repository, "sync_chunks", save_between_deletes)
+        monkeypatch.setattr(repository, "save_index", save_between_deletes)
         await processor.process_document(
             document_id=doc_id,
             owner_id="two_deletes_owner",
@@ -699,7 +688,7 @@ class TestMidFlightDeletion:
             filename="clause.txt",
         )
         processed.set()
-        with pytest.raises(Exception, match="was not deleted"):
+        with pytest.raises(RuntimeError, match="database is locked"):
             await second[0]
 
         document = await repository.get(doc_id, owner_id=ANY_OWNER)
@@ -708,7 +697,7 @@ class TestMidFlightDeletion:
         assert doc_id not in processor._failed_deletes
 
     @pytest.mark.asyncio
-    async def test_a_reindex_during_a_delete_leaves_no_vectors(
+    async def test_a_reindex_during_a_delete_leaves_nothing(
         self, client, app, monkeypatch
     ):
         import asyncio
@@ -729,7 +718,6 @@ class TestMidFlightDeletion:
         delete_row, reindexing = repository.delete, []
 
         async def reindex_first(*args, **kwargs):
-            """The vectors are gone and the row is not: the worst moment."""
             task = asyncio.create_task(
                 processor.reindex_document(doc_id, "reindex_owner", content="New clause.")
             )
@@ -741,10 +729,8 @@ class TestMidFlightDeletion:
         assert await processor.delete_document(doc_id, "reindex_owner") is True
         assert await reindexing[0] is None
 
-        stored = processor.retrieval_service.vector_store._collection.get(
-            where={"document_id": doc_id}
-        )
-        assert stored["ids"] == []
+        assert await repository.get_chunk_texts(doc_id) == (None, [])
+        assert await repository.get_chunks(doc_id, owner_id=ANY_OWNER) == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("change", ["mark_failed", "clear_storage_path"])
@@ -777,31 +763,19 @@ class TestMidFlightDeletion:
         )
 
     @pytest.mark.asyncio
-    async def test_sync_chunks_aborts_when_parent_document_is_missing(self, app):
-        repo = app.state.container.document_repository
-        synced = await repo.sync_chunks(
+    async def test_nothing_is_saved_for_a_document_that_is_gone(self, app):
+        repository = app.state.container.document_repository
+        saved = await repository.save_index(
             "missing-doc-m2",
             "owner-m2",
-            [
-                {
-                    "chunk_id": "missing-doc-m2_chunk_0",
-                    "chunk_index": 0,
-                    "content": "orphan chunk",
-                    "page_number": 1,
-                    "start_char": 0,
-                    "end_char": 12,
-                    "token_estimate": 3,
-                }
-            ],
-            chunk_count=1,
-            embeddings_are_real=False,
+            [{"id": "missing-doc-m2_chunk_0", "chunk_index": 0, "content": "Orphan."}],
         )
-        assert synced is None
-        assert await repo.get_chunks("missing-doc-m2", owner_id=ANY_OWNER) == []
+        assert saved is None
+        assert await repository.get_chunks("missing-doc-m2", owner_id=ANY_OWNER) == []
 
 
 class TestReindexing:
-    """#78: POST /api/documents/{id}/index honors options, falls back, and syncs SQL/Chroma."""
+    """#78: POST /api/documents/{id}/index honors options and falls back."""
 
     def test_rejects_overlap_greater_or_equal_chunk_size(self, client, app):
         headers = _mint_headers(app, "reindex_val_user")
@@ -887,7 +861,7 @@ class TestReindexing:
         response = client.post(
             f"/api/documents/{doc_id}/index",
             headers=headers,
-            json={"metadata": {**forged, "": forged, "tag": "kept"}},
+            json={"metadata": {**forged, "": forged, "tag": "kept", "list": [1, "b"]}},
         )
         assert response.status_code == 200, response.text
 
@@ -902,6 +876,7 @@ class TestReindexing:
         assert metadata["owner_id"] == "reindex_meta_user"
         assert metadata["chunk_index"] == 0
         assert metadata["tag"] == "kept"
+        assert metadata["list"] == [1, "b"]
         client.delete(f"/api/documents/{doc_id}", headers=headers)
 
     def test_index_failure_does_not_expose_the_exception(self, client, app, monkeypatch):
@@ -910,48 +885,11 @@ class TestReindexing:
         doc_id = upload.json()["document_id"]
         _wait_for_terminal(client, headers, doc_id)
 
-        async def fail_embed(_texts):
+        async def fail(*_args, **_kwargs):
             raise RuntimeError("no such file: /srv/models/internal.bin")
 
-        monkeypatch.setattr(
-            app.state.container.retrieval_service.embedding_service,
-            "embed_texts",
-            fail_embed,
-        )
+        monkeypatch.setattr(app.state.container.retrieval_service, "prepare_index", fail)
         response = client.post(f"/api/documents/{doc_id}/index", headers=headers, json={})
 
         assert response.status_code == 500
         assert response.json()["detail"] == "The document could not be indexed."
-
-    @pytest.mark.asyncio
-    async def test_embed_failure_does_not_wipe_existing_vectors(self, app, monkeypatch):
-        retrieval = app.state.container.retrieval_service
-        doc_id = "atomic-reindex-doc"
-        first = await retrieval.index_document(
-            document_id=doc_id,
-            content="Original preserved vector content for atomic reindex check.",
-            owner_id="atomic_owner",
-        )
-        assert first.success
-
-        async def fail_embed(_texts):
-            raise RuntimeError("transient embedding failure")
-
-        monkeypatch.setattr(retrieval.embedding_service, "embed_texts", fail_embed)
-        failed = await retrieval.index_document(
-            document_id=doc_id,
-            content="Replacement text that fails embedding.",
-            owner_id="atomic_owner",
-        )
-        assert failed.success is False
-
-        monkeypatch.undo()
-        found = await retrieval.retrieve(
-            query="Original preserved vector content",
-            top_k=5,
-            min_score=0.0,
-            owner_id="atomic_owner",
-            document_ids=[doc_id],
-        )
-        assert len(found.results) >= 1
-        await retrieval.delete_document(doc_id)

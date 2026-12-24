@@ -1,17 +1,23 @@
-"""Persistence for documents and their retrievable chunks."""
+"""Persistence for documents, their retrievable chunks and search vectors."""
 
 from __future__ import annotations
 
 import enum
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Final, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Final, List, Optional, Sequence, Tuple, Union
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Row, delete, func, insert, select, tuple_, update
 from sqlalchemy.orm import defer
 
 from backend.core.database import DatabaseManager
-from backend.core.models import Document, DocumentChunk, DocumentStatus
+from backend.core.models import (
+    Document,
+    DocumentChunk,
+    DocumentStatus,
+    DocumentVectors,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,13 +33,18 @@ ANY_OWNER: Final = AnyOwner.ANY_OWNER
 
 Owner = Union[str, AnyOwner]
 
+#: Rows sent to the database at once, so a large document does not keep the
+#: server from answering other requests while its chunks are prepared.
+_INSERT_BATCH = 500
+
 
 class DocumentRepository:
     """CRUD operations for the document lifecycle.
 
     Every read and delete needs an ``owner_id`` and filters on it, so an
     endpoint that leaves it out fails instead of leaking another user's
-    documents. Background work says ``ANY_OWNER``.
+    documents. Background work says ``ANY_OWNER``. Only the methods that load
+    or make vectors take a document id alone.
     """
 
     def __init__(self, db_manager: DatabaseManager):
@@ -258,60 +269,58 @@ class DocumentRepository:
                 .values(storage_path=None)
             )
 
-    @staticmethod
-    async def _replace_chunks_in_session(
-        session,
-        document_id: str,
-        owner_id: str,
-        chunks: Iterable[Dict[str, Any]],
-    ) -> int:
-        await session.execute(
-            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
-        )
-        count = 0
-        for chunk in chunks:
-            session.add(
-                DocumentChunk(
-                    id=chunk["chunk_id"],
-                    document_id=document_id,
-                    owner_id=owner_id,
-                    chunk_index=chunk["chunk_index"],
-                    content=chunk["content"],
-                    page_number=chunk.get("page_number"),
-                    start_char=chunk.get("start_char", 0),
-                    end_char=chunk.get("end_char", 0),
-                    token_estimate=chunk.get("token_estimate", 0),
-                )
-            )
-            count += 1
-        return count
-
-    async def sync_chunks(
+    async def save_index(
         self,
         document_id: str,
         owner_id: str,
-        chunks: Iterable[Dict[str, Any]],
+        chunks: Sequence[Dict[str, Any]],
         *,
-        chunk_count: int,
-        embeddings_are_real: bool,
+        model: Optional[str] = None,
+        embeddings: Optional[bytes] = None,
+        client_metadata: Optional[Dict[str, Any]] = None,
         extracted_text: Optional[str] = None,
         doc_metadata: Optional[Dict[str, Any]] = None,
         ai_analysis: Optional[Dict[str, Any]] = None,
         mark_completed: bool = False,
     ) -> Optional[Document]:
-        """Atomically replace chunk rows and update document counts/completion.
+        """Replace a document's chunks and vectors, all of it or nothing.
 
-        The text, metadata and analysis are kept as they are when left out.
+        ``embeddings`` holds one vector per chunk, in the same order; it and
+        ``model`` are None when no embedding model is loaded. The text, metadata
+        and analysis are kept as they are when left out. Returns None if the
+        document is gone.
         """
         async with self._db.get_session() as session:
             document = await session.get(Document, document_id)
             if document is None:
                 return None
 
-            await self._replace_chunks_in_session(session, document_id, owner_id, chunks)
+            for table in (DocumentChunk, DocumentVectors):
+                await session.execute(
+                    delete(table).where(table.document_id == document_id)
+                )
+            for start in range(0, len(chunks), _INSERT_BATCH):
+                await session.execute(
+                    insert(DocumentChunk),
+                    [
+                        {**chunk, "document_id": document_id, "owner_id": owner_id}
+                        for chunk in chunks[start : start + _INSERT_BATCH]
+                    ],
+                )
+            if chunks:
+                session.add(
+                    DocumentVectors(
+                        document_id=document_id,
+                        owner_id=owner_id,
+                        version=uuid.uuid4().hex,
+                        model=model,
+                        embeddings=embeddings,
+                        client_metadata=client_metadata or {},
+                    )
+                )
 
-            document.chunk_count = chunk_count
-            document.embeddings_are_real = embeddings_are_real
+            document.chunk_count = len(chunks)
+            document.embeddings_are_real = model is not None
             if mark_completed:
                 document.status = DocumentStatus.COMPLETED
                 document.progress = 100
@@ -331,9 +340,117 @@ class DocumentRepository:
             await session.refresh(document)
             return document
 
+    # --------------------------------------------------------------- vectors
+    async def list_vectors(self, *, owner_id: Optional[str]) -> Sequence[Row]:
+        """``(document_id, version, model)`` of each indexed document of a user."""
+        async with self._db.get_session() as session:
+            stmt = select(
+                DocumentVectors.document_id,
+                DocumentVectors.version,
+                DocumentVectors.model,
+            ).where(DocumentVectors.owner_id == owner_id)
+            return (await session.execute(stmt)).all()
+
+    async def get_embeddings(self, document_id: str) -> Optional[Row]:
+        """``(version, embeddings)`` of a document, or None if it has no vectors."""
+        async with self._db.get_session() as session:
+            stmt = select(DocumentVectors.version, DocumentVectors.embeddings).where(
+                DocumentVectors.document_id == document_id,
+                DocumentVectors.embeddings.is_not(None),
+            )
+            return (await session.execute(stmt)).one_or_none()
+
+    async def get_chunk_texts(self, document_id: str) -> Tuple[Optional[str], List[str]]:
+        """The version of a document's index and the texts of its chunks, in order."""
+        async with self._db.get_session() as session:
+            # One statement, so the version belongs to these texts.
+            stmt = (
+                select(DocumentVectors.version, DocumentChunk.content)
+                .join(
+                    DocumentChunk,
+                    DocumentChunk.document_id == DocumentVectors.document_id,
+                )
+                .where(DocumentVectors.document_id == document_id)
+                .order_by(DocumentChunk.chunk_index)
+            )
+            rows = (await session.execute(stmt)).all()
+            return (rows[0].version if rows else None), [row.content for row in rows]
+
+    async def get_passages(
+        self, places: Sequence[Tuple[str, int]], *, owner_id: Optional[str]
+    ) -> Sequence[Row]:
+        """The chunks at these ``(document_id, chunk_index)`` places."""
+        async with self._db.get_session() as session:
+            stmt = (
+                select(
+                    DocumentChunk,
+                    DocumentVectors.version,
+                    DocumentVectors.client_metadata,
+                    Document.filename,
+                    Document.doc_metadata,
+                )
+                .join(Document, Document.id == DocumentChunk.document_id)
+                .join(DocumentVectors, DocumentVectors.document_id == Document.id)
+                .where(
+                    tuple_(DocumentChunk.document_id, DocumentChunk.chunk_index).in_(
+                        places
+                    ),
+                    DocumentVectors.owner_id == owner_id,
+                )
+            )
+            return (await session.execute(stmt)).all()
+
+    async def list_unembedded(self, model: str) -> List[str]:
+        """Documents without vectors made by ``model``."""
+        async with self._db.get_session() as session:
+            stmt = select(DocumentVectors.document_id).where(
+                DocumentVectors.model.is_distinct_from(model)
+            )
+            return list((await session.execute(stmt)).scalars().all())
+
+    async def save_embeddings(
+        self, document_id: str, *, version: str, model: str, embeddings: bytes
+    ) -> None:
+        """Store new vectors, unless the index is no longer at ``version``."""
+        async with self._db.get_session() as session:
+            saved = await session.execute(
+                update(DocumentVectors)
+                .where(
+                    DocumentVectors.document_id == document_id,
+                    DocumentVectors.version == version,
+                )
+                .values(version=uuid.uuid4().hex, model=model, embeddings=embeddings)
+                .returning(DocumentVectors.document_id)
+            )
+            if saved.scalar_one_or_none():
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == document_id)
+                    .values(embeddings_are_real=True)
+                )
+
+    async def index_totals(self, model: Optional[str]) -> Tuple[int, int]:
+        """The number of chunks, and of documents without vectors from ``model``.
+
+        Without a model nothing is counted as missing.
+        """
+        async with self._db.get_session() as session:
+            # Not a count of the chunks: health checks ask often, and PostgreSQL
+            # reads every row to count them.
+            chunks = select(func.coalesce(func.sum(Document.chunk_count), 0))
+            missing = (
+                select(func.count())
+                .select_from(DocumentVectors)
+                .where(DocumentVectors.model.is_distinct_from(model))
+            )
+            return (
+                int((await session.execute(chunks)).scalar_one()),
+                (await session.execute(missing)).scalar_one() if model else 0,
+            )
+
     # ---------------------------------------------------------------- delete
     async def delete(self, document_id: str, *, owner_id: Owner) -> bool:
-        """Delete a document and its chunks. Returns False if not found."""
+        """Delete a document, its chunks and vectors. Returns False if not found."""
         async with self._db.get_session() as session:
             stmt = select(Document).where(Document.id == document_id)
             if owner_id is not ANY_OWNER:

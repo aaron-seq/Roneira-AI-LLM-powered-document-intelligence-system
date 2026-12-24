@@ -119,8 +119,8 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------- rag
     embedding_model: str = Field(default="all-MiniLM-L6-v2")
+    #: Where older versions kept their search index. Used only to remove it.
     vector_store_path: str = Field(default="./chroma_db")
-    vector_collection_name: str = Field(default="documents")
     chunk_size: int = Field(default=1000, ge=100, le=8000)
     chunk_overlap: int = Field(default=200, ge=0)
     max_conversation_history: int = Field(default=10, ge=1)
@@ -166,7 +166,7 @@ class Settings(BaseSettings):
 
     # ------------------------------------------------------------- server
     #: Number of Gunicorn worker processes. Multiple workers are refused until
-    #: the vector store and conversation memory move out of process.
+    #: conversations, upload progress and rate limits move out of process.
     workers: int = Field(default=1, ge=1)
 
     model_config = SettingsConfigDict(
@@ -244,9 +244,9 @@ class Settings(BaseSettings):
     def _enforce_single_worker(cls, value: int) -> int:
         if value > 1:
             raise ValueError(
-                f"WORKERS={value} is not supported: the on-disk Chroma "
-                "PersistentClient and in-process MemoryService require a single "
-                "worker process (WORKERS=1)."
+                f"WORKERS={value} is not supported: conversations, upload "
+                "progress and rate limits are kept in the memory of one process "
+                "(WORKERS=1)."
             )
         return value
 

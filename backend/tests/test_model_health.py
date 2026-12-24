@@ -17,7 +17,7 @@ from backend.core.config import get_settings
 from backend.services import local_llm_service
 from backend.services.chat_service import ChatService
 from backend.services.local_llm_service import LocalLLMService
-from backend.services.vector_store_service import SearchResult
+from backend.services.vector_index import SearchResult
 from backend.utils.exceptions import LLMUnavailableError
 
 MODEL = get_settings().ollama_model
