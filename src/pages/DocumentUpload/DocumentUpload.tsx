@@ -225,7 +225,6 @@ const DocumentUpload = () => {
         accept: dropzoneAccept,
         maxSize: maxFileSizeBytes,
         multiple: true,
-        disabled: isUploading,
     });
 
     const removeFile = (localId: string) => {
@@ -362,13 +361,12 @@ const DocumentUpload = () => {
                     textAlign: 'center',
                     border: '2px dashed',
                     borderColor: isDragActive ? 'primary.main' : 'divider',
-                    cursor: isUploading ? 'not-allowed' : 'pointer',
+                    cursor: 'pointer',
                     bgcolor: isDragActive ? 'action.hover' : 'background.paper',
                     mb: 3,
-                    opacity: isUploading ? 0.7 : 1,
                 }}
             >
-                <input {...getInputProps()} disabled={isUploading} />
+                <input {...getInputProps()} />
                 <UploadFileIcon
                     sx={{ fontSize: 56, color: isDragActive ? 'primary.main' : 'text.secondary', mb: 1 }}
                 />
