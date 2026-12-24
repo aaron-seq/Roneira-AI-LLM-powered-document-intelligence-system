@@ -179,8 +179,10 @@ class TestOneFile:
                 start_new_session=True,
             ),
         )
+        file = tmp_path / "file.pdf"
+        file.touch()  # a missing one counts as deleted
         with pytest.raises(error, match=message):
-            await extraction.extract_text_from_file(str(tmp_path / "file.pdf"))
+            await extraction.extract_text_from_file(str(file))
 
     @requires_ocr
     def test_the_process_ends_with_the_server_and_leaves_nothing(

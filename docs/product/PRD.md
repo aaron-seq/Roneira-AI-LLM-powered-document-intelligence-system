@@ -94,7 +94,7 @@ test, unless the row says otherwise. [Project status](PROJECT-STATUS.md) records
 
 | Id | Requirement | How it is checked | Status | Issues |
 |---|---|---|---|---|
-| **FR-001** | A clean single-node install starts from the documented settings and reports its health | `test_config.py`, `test_deployment_config.py`, `test_startup_middleware_fk.py`; a manual start on a clean machine | In code. The clean-machine start is not recorded | [#58], [#59], [#60], [#70], [#71], [#72] |
+| **FR-001** | A clean single-node install starts from the documented settings and reports its health | `test_config.py`, `test_deployment_config.py`, `test_startup_middleware_fk.py`; CI starts the images and `docker compose up` on a fresh machine | In code | [#58], [#59], [#60], [#70], [#71], [#72] |
 | **FR-002** | Users can go through their documents, filter them by status or name, open one, and delete it after confirming | `dashboard-indicators.test.mjs`, `client.test.mjs`, `test_document_workflow.py`; manual check of the page | In code. The name filter covers the loaded documents and says so | [#85] |
 | **FR-003** | The upload page accepts what the server accepts, explains each failure, and allows a retry | `upload-helpers.test.mjs`, `test_text_extraction.py`, `test_upload_validation.py` | In code. Oversized images are refused when read, not at upload | [#62], [#76], [#86] |
 | **FR-004** | Every chat control changes the request. Regenerating an answer drops the later turns, after asking. A question that is still being answered can't mix with the next one | `chat-helpers.test.mjs`, `test_rag_grounding.py`; manual check of the prompt | In code | [#61], [#63] |
@@ -131,13 +131,14 @@ issues, except where marked "proposed here". [#92] and [#93] are already closed 
 
 These are the GitHub milestones. There are no dates.
 
-- **Now: [M1](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/1),
-  "New users can boot, configure, and run Roneira reliably".** Built. Left: review and merge, and record one clean-machine start.
-- **Now: [M2](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/2),
-  "Users can upload, inspect, search, chat, and delete documents accurately".** Built. Left: review and merge.
-- **Now: [M3](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/3),
+- **[M1](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/1),
+  "New users can boot, configure, and run Roneira reliably".** Built, in [pull request 100].
+- **[M2](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/2),
+  "Users can upload, inspect, search, chat, and delete documents accurately".** Built, in the same pull request.
+- **[M3](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/3),
   "Operators and maintainers have accurate observability, clean research tools, and CI hygiene".** Built, except a private
   channel for security reports ([#56]), which only the owner can switch on.
+- **Next, proposed:** the owner's answers in section 8, then the five-person test in section 2.
 - **Later, only if a trigger in section 6 is met:** streaming (FEAT-003), table extraction (FEAT-004), saved chat (FEAT-006).
 
 ## 8. Success measures and open questions
@@ -146,11 +147,11 @@ The project collects no usage data, so each measure is something a person can ru
 
 | Measure | How to check it | Today |
 |---|---|---|
-| A new user gets a cited search result by following the README only | Clean machine, one pass each for local Python and Docker. Note every step that fails | Not on a clean machine. An AI agent following only the docs got there on 2026-12-22 with dependencies already installed |
+| A new user gets a cited search result by following the README only | Clean machine, one pass each for local Python and Docker. Note every step that fails | CI does the Docker way on a fresh machine for every pull request. No person has done it yet; an AI agent following only the docs got there on 2026-12-22 |
 | Each cited page contains the cited passage | Ask the sample questions, open every citation, count the misses | Not recorded |
-| The app says when the model is down | Stop Ollama during a session. Health shows degraded and no answer is marked grounded | Covered by tests; no manual run recorded |
+| The app says when the model is down | Stop Ollama during a session. Health shows degraded and no answer is marked grounded | Done on 2026-12-24 with a real model |
 | Retrieval does not get worse | Rerun `scripts/eval_retrieval.py` before and after a ranking change | [Architecture](../ARCHITECTURE.md#measured) has the figures, and CI prints them for every pull request |
-| Every "in code" row in section 5 passes its tests | A green CI run on the merged commit | Not merged |
+| Every "in code" row in section 5 passes its tests | A green CI run on `main` | See the [CI runs](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/actions/workflows/ci.yml?query=branch%3Amain) |
 | People outside the project use it | Count issues from outside accounts that describe real use | None |
 
 **Questions for the owner**
@@ -164,6 +165,7 @@ The project collects no usage data, so each measure is something a person can ru
 6. The WebSocket in [#75] works, but the web app asks for the status repeatedly instead. Keep it for other clients, or remove it?
 7. Will you run the five-person test in section 2 before any "Later" work starts?
 
+[pull request 100]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/100
 [#46]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/46
 [#49]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/49
 [#50]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/50
