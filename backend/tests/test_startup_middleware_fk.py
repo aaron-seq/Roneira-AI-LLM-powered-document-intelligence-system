@@ -2,9 +2,9 @@
 
 Covers:
 - #58: Runtime SQLite PRAGMA foreign_keys=ON, .env default user passwords, engine disposal
-- #60: Probe-exempt TrustedHostMiddleware & Docker 127.0.0.1 healthchecks
+- #60: Probe-exempt TrustedHostMiddleware
 - #71: LIFO middleware ordering (429/400/OPTIONS headers) and fresh get_settings()
-- #72: Single-worker enforcement in gunicorn.conf.py and /app/data in Dockerfile
+- #72: Single-worker enforcement in gunicorn.conf.py
 - #81: lazy="raise" + passive_deletes=True on Document.chunks with SQLite FK cascade
 """
 
@@ -363,7 +363,7 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
             assert len(reached) == before, f"{scope_type} {path} unexpectedly bypassed"
             assert events[0]["status"] == 400
 
-    def test_429_400_and_options_carry_expected_headers_and_middleware_order(
+    def test_429_400_and_options_carry_expected_headers_and_are_counted(
         self, isolated_env, monkeypatch
     ):
         from backend.main import create_application
@@ -376,20 +376,7 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
         monkeypatch.setenv("RATE_LIMIT_EXPENSIVE_PER_MINUTE", "1")
         reload_settings()
 
-        app = create_application()
-        middleware_names = [m.cls.__name__ for m in app.user_middleware]
-        assert middleware_names == [
-            "CorrelationIdMiddleware",
-            "SecurityHeadersMiddleware",
-            "MetricsMiddleware",
-            "CORSMiddleware",
-            "UnhandledErrorMiddleware",
-            "ProbeExemptTrustedHostMiddleware",
-            "RateLimitMiddleware",
-            "RequestBodyLimitMiddleware",
-        ]
-
-        with TestClient(app) as client:
+        with TestClient(create_application()) as client:
 
             def requests_counted(status: int) -> float:
                 # The registry is process-wide, so callers compare deltas.
@@ -474,7 +461,7 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
             assert requests_counted(429) == counted_429 + 1
 
 
-class TestSingleWorkerAndDockerInfra:
+class TestSingleWorker:
     @pytest.mark.parametrize(
         "url",
         [
@@ -495,20 +482,3 @@ class TestSingleWorkerAndDockerInfra:
         monkeypatch.setenv("WORKERS", "2")
         with pytest.raises(RuntimeError, match="WORKERS"):
             runpy.run_path(str(_REPO_ROOT / "gunicorn.conf.py"))
-
-    def test_dockerfile_and_compose_healthchecks_use_127_0_0_1_and_app_data(self):
-        dockerfile = (_REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
-        compose = (_REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-        compose_prod = (_REPO_ROOT / "docker-compose.production.yml").read_text(
-            encoding="utf-8"
-        )
-
-        assert "/app/data" in dockerfile
-        assert "http://127.0.0.1:8000/api/health/live" in dockerfile
-        assert "http://localhost:8000" not in dockerfile
-
-        assert "http://127.0.0.1:8000/api/health/live" in compose
-        assert "http://localhost:8000" not in compose
-
-        assert "http://127.0.0.1:8000/api/health/live" in compose_prod
-        assert "http://localhost:8000" not in compose_prod

@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Set
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -108,6 +109,39 @@ def test_images_are_pinned(compose):
         if "image" in service:
             assert not service["image"].endswith(":latest"), service["image"]
             assert ":" in service["image"], service["image"]
+
+
+def _healthchecks() -> dict:
+    checks = {
+        compose: " ".join(_services(compose)["api"]["healthcheck"]["test"])
+        for compose in (DEVELOPMENT, PRODUCTION)
+    }
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    commands = re.findall(r"^HEALTHCHECK (?:\\\n|.)*", dockerfile, re.M)
+    assert commands
+    return checks | {f"Dockerfile {i}": text for i, text in enumerate(commands)}
+
+
+@pytest.mark.parametrize("where", _healthchecks())
+def test_healthchecks_ask_the_app_over_ipv4(client, where):
+    """In the image `localhost` may mean ::1, where the app does not listen."""
+    (url,) = re.findall(r"http://\S+", _healthchecks()[where].replace('"', ""))
+    address = urlsplit(url)
+    assert (address.hostname, address.port) == ("127.0.0.1", 8000)
+    assert client.get(address.path).status_code == 200
+
+
+def test_the_image_prepares_every_folder_that_is_mounted():
+    """Docker gives a new volume to root unless the image has the folder."""
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    (prepared,) = re.findall(
+        r"^RUN mkdir -p (.*?)&& chown -R app:app /app ", dockerfile, re.M | re.S
+    )
+    for compose in (DEVELOPMENT, PRODUCTION):
+        for volume in _services(compose)["api"]["volumes"]:
+            source, target = volume.split(":")[:2]
+            if not source.startswith((".", "/")):
+                assert target in prepared.split(), volume
 
 
 def test_gunicorn_logs_json_in_production():

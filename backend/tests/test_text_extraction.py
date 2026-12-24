@@ -7,6 +7,7 @@ cited in an answer as though it were content. A failure must fail.
 from __future__ import annotations
 
 import sys
+import threading
 import time
 
 import pytest
@@ -350,36 +351,36 @@ class TestAsyncExtractionAndGuards:
     """#76: async extraction offloading, docx ZIP guards, OCR bounds & dynamic checks."""
 
     @pytest.mark.asyncio
-    async def test_extract_pdf_offloads_to_thread(
-        self, tmp_path, minimal_pdf_bytes, monkeypatch
+    @pytest.mark.parametrize("extension", ["pdf", "docx"])
+    async def test_reading_a_file_leaves_the_event_loop_free(
+        self, tmp_path, minimal_pdf_bytes, monkeypatch, extension
     ):
-        import asyncio
+        """The library that parses the file must not run on the loop's thread."""
+        import docx
+        import pdfplumber
 
-        import backend.common.helpers as helpers
+        path = tmp_path / f"zephyr.{extension}"
+        if extension == "pdf":
+            path.write_bytes(minimal_pdf_bytes)
+            owner = pdfplumber
+        else:
+            document = docx.Document()
+            document.add_paragraph("Zephyr clause.")
+            document.save(path)
+            owner = docx.package.Package
 
-        thread_calls = []
-        real_to_thread = asyncio.to_thread
+        threads = []
+        real_open = owner.open
 
-        async def spy_to_thread(func, *args, **kwargs):
-            thread_calls.append(func.__name__)
-            return await real_to_thread(func, *args, **kwargs)
+        def spy(*args, **kwargs):
+            threads.append(threading.current_thread())
+            return real_open(*args, **kwargs)
 
-        monkeypatch.setattr(helpers.asyncio, "to_thread", spy_to_thread)
+        monkeypatch.setattr(owner, "open", spy)
+        text, _ = await extract_text_from_file(str(path))
 
-        pdf_path = tmp_path / "threaded.pdf"
-        pdf_path.write_bytes(minimal_pdf_bytes)
-        text, _ = await extract_text_from_file(str(pdf_path))
         assert "Zephyr" in text
-        assert "_extract_pdf_sync" in thread_calls
-
-        from docx import Document
-
-        document = Document()
-        document.add_paragraph("Zephyr clause.")
-        document.save(tmp_path / "threaded.docx")
-        text, _ = await extract_text_from_file(str(tmp_path / "threaded.docx"))
-        assert "Zephyr" in text
-        assert "_extract_docx_sync" in thread_calls
+        assert threads and threading.current_thread() not in threads
 
     @pytest.mark.asyncio
     async def test_docx_rejects_bad_zip_with_text_extraction_error(self, tmp_path):
