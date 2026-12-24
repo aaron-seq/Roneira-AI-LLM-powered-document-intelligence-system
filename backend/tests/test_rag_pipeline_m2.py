@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+
+from backend.core.config import get_settings
 
 
 def _mint_headers(app, user_id: str) -> dict:
@@ -187,6 +190,7 @@ class TestKeywordOnlyRetrieval:
             assert await found("database optimization")
             assert await found("What is the capital of France?") == []
             assert await found("Who is it?") == []
+            assert await found("Who is it?", min_score=0.0), "it was compared"
             # A caller's own cutoff is still a cutoff.
             assert await found("What is the total due?", min_score=0.9) == []
             assert await found("What is the capital of France?", min_score=0.0)
@@ -359,144 +363,121 @@ class TestLocalLLMHealthAndFallbackM2:
             llm._runtime_degraded = orig_degraded
             llm._degraded_reason = orig_reason
 
-    @pytest.mark.asyncio
-    async def test_prompt_cleanup_partial_parse_and_processor_extractive_fallback(self):
-        from backend.services.document_processor import DocumentProcessorService
-        from backend.services.local_llm_service import LocalLLMService
+    async def test_an_answer_that_is_not_json_leaves_an_extractive_summary(
+        self, open_library
+    ):
+        prompts = []
 
-        llm = LocalLLMService()
-        prompt = llm._create_document_analysis_prompt("Body text", {"filename": "a.txt"})
+        class RamblingClient:
+            async def post(self, _url, json):
+                prompts.append(json["prompt"])
+                return SimpleNamespace(
+                    status_code=200, json=lambda: {"response": "Sure! Here you go."}
+                )
+
+        async with open_library() as library:
+            llm = library.processor.llm_service
+            llm.is_initialized, llm.client = True, RamblingClient()
+            await library.repository.create(
+                document_id="doc",
+                owner_id="owner",
+                filename="r.txt",
+                size_bytes=29,
+                checksum="0",
+            )
+            source = library.folder / "r.txt"
+            source.write_text("ACME revenue rose 10 percent.")
+            await library.processor.process_document(
+                document_id="doc",
+                owner_id="owner",
+                file_path=str(source),
+                options={"enhance_with_ai": True},
+                filename="r.txt",
+            )
+            document = await library.repository.get("doc", owner_id="owner")
+
+        (prompt,) = prompts
+        assert "ACME revenue rose 10 percent." in prompt
         assert "# Limit text" not in prompt
-
-        partial = await llm._parse_ai_response("not valid json at all", "Hello world.")
-        assert partial["enrichment"] == "partial"
-        assert partial["confidence"] is None
-        assert partial["summary"] == ""
-
-        # DocumentProcessorService._enrich uses extractive summary when enrichment != completed
-        llm.is_initialized = True
-        llm.enhance_document_data = AsyncMock(
-            return_value={"summary": "", "enrichment": "unavailable", "confidence": None}
-        )
-        processor = DocumentProcessorService(
-            repository=SimpleNamespace(),
-            retrieval_service=SimpleNamespace(),
-            llm_service=llm,
-        )
-        enriched = await processor._enrich(
-            "ACME revenue rose 10 percent.",
-            {"filename": "r.txt"},
-            {"enhance_with_ai": True},
-        )
-        assert enriched["summary_source"] in ("extractive", "verbatim")
-        assert "ACME revenue" in enriched["summary"]
+        assert document.ai_analysis["enrichment"] == "partial"
+        assert document.ai_analysis["confidence"] is None
+        assert document.ai_analysis["summary"] == "ACME revenue rose 10 percent."
+        assert document.ai_analysis["summary_source"] == "verbatim"
 
 
 class TestGuardrailNoQueryCorruptionM2:
-    """#82: container GuardrailService disables auto_mask_pii so queries stay intact."""
+    """#82: an address in a question is searched for as it was written."""
 
-    def test_chat_does_not_mask_email_in_user_query(self, client, app):
-        assert app.state.container.guardrail_service.auto_mask_pii is False
-
+    def test_chat_does_not_mask_email_in_user_query(self, client, app, tmp_path):
         headers = _mint_headers(app, "guardrail_query_user")
-        payload = b"Primary engineering contact is alice.engineer@example.org for Zephyr."
-        up = client.post(
-            "/api/documents/upload",
-            headers=headers,
-            files={"file": ("contacts.txt", payload, "text/plain")},
+        source = tmp_path / "contacts.txt"
+        source.write_text("Reach alice.engineer@example.org about Zephyr.")
+        container = app.state.container
+        client.portal.call(
+            partial(
+                container.document_repository.create,
+                document_id="contacts",
+                owner_id="guardrail_query_user",
+                filename="contacts.txt",
+                size_bytes=46,
+                checksum="0",
+            )
         )
-        assert up.status_code == 202
-        doc_id = up.json()["document_id"]
+        client.portal.call(
+            partial(
+                container.document_processor.process_document,
+                document_id="contacts",
+                owner_id="guardrail_query_user",
+                file_path=str(source),
+                options={"enhance_with_ai": False},
+                filename="contacts.txt",
+            )
+        )
 
-        import time
-
-        for _ in range(100):
-            st = client.get(f"/api/documents/{doc_id}/status", headers=headers).json()
-            if st["status"] in ("completed", "failed"):
-                break
-            time.sleep(0.05)
-
-        chat_resp = client.post(
+        answer = client.post(
             "/api/chat",
             headers=headers,
             json={
-                "message": "Who uses alice.engineer@example.org?",
-                "use_rag": True,
+                "message": "Who has alice.engineer@example.org?",
                 "session_id": "guardrail-sess-m2",
             },
         )
-        assert chat_resp.status_code == 200
-        # Ensure unmasked email remained in memory/history
-        hist = client.get("/api/memory/guardrail-sess-m2", headers=headers).json()
-        assert "alice.engineer@example.org" in hist["messages"][0]["content"]
-
-        client.delete(f"/api/documents/{doc_id}", headers=headers)
-        client.delete("/api/memory/guardrail-sess-m2", headers=headers)
+        assert answer.status_code == 200
+        # Only the address is in both the question and the document.
+        assert [s["document_id"] for s in answer.json()["sources"]] == ["contacts"]
+        history = client.get("/api/memory/guardrail-sess-m2", headers=headers).json()
+        assert "alice.engineer@example.org" in history["messages"][0]["content"]
 
 
-class TestDeadCodeCleanupM2:
-    """#87: verified unused symbols removed while active services remain intact."""
-
-    def test_dead_symbols_removed_and_active_symbols_preserved(self, client):
-        from backend.models import chat_models
-        from backend.observability import structured_logging
-        from backend.services import (
-            chat_service,
-            entity_extraction_service,
-            guardrail_service,
-            local_llm_service,
-            pii_detection_service,
-            retrieval_service,
-            summarization_service,
-        )
-
-        # Removed dead symbols
-        assert not hasattr(chat_service.ChatService, "stream_chat")
-        assert not hasattr(chat_service.ChatService, "index_document")
-        assert "stream" not in chat_models.ChatRequest.model_fields
-        assert not hasattr(local_llm_service.LocalLLMService, "summarize_text")
-        assert not hasattr(retrieval_service.RetrievalService, "retrieve_for_document")
-        assert not hasattr(structured_logging, "setup_structured_logging")
-        assert not hasattr(structured_logging, "RequestContextMiddleware")
-        assert not hasattr(guardrail_service.ContentFilter, "check_profanity")
-        assert not hasattr(pii_detection_service, "PIIRedactor")
-        assert not hasattr(pii_detection_service, "PIIDetectionService")
-        assert not hasattr(entity_extraction_service, "EntityExtractionService")
-        assert not hasattr(entity_extraction_service, "NEREntityExtractor")
-        assert not hasattr(entity_extraction_service, "RelationshipExtractor")
-        assert not hasattr(summarization_service, "AbstractiveSummarizer")
-        assert not hasattr(summarization_service, "DocumentSummarizer")
-
-        # Kept active symbols (used by document_insights)
-        assert hasattr(pii_detection_service, "PIIDetector")
-        assert hasattr(entity_extraction_service, "PatternEntityExtractor")
-        assert hasattr(summarization_service, "ExtractiveSummarizer")
-        assert hasattr(summarization_service, "ExtractiveSummary")
-        assert hasattr(guardrail_service, "PIIDetector")
-
-        # OpenAPI /api/documents/upload must not expose dead extract_tables / extract_images
-        schema = client.get("/api/openapi.json").json()
-        upload_op = schema["paths"]["/api/documents/upload"]["post"]
-        body_schema_ref = upload_op["requestBody"]["content"]["multipart/form-data"][
-            "schema"
-        ]["$ref"].split("/")[-1]
-        upload_props = schema["components"]["schemas"][body_schema_ref]["properties"]
-        assert "extract_tables" not in upload_props
-        assert "extract_images" not in upload_props
+def test_the_api_offers_no_option_that_does_nothing(client):
+    """#87: these were accepted and ignored."""
+    api = client.get("/api/openapi.json").json()
+    schemas = api["components"]["schemas"]
+    form = api["paths"]["/api/documents/upload"]["post"]["requestBody"]["content"]
+    upload = form["multipart/form-data"]["schema"]["$ref"].split("/")[-1]
+    assert set(schemas[upload]["properties"]) == {"file", "enhance_with_ai"}
+    assert "stream" not in schemas["ChatRequest"]["properties"]
 
 
 class TestReviewRemediationsM2:
     """Failure-recovery and scoping behaviour found in code review."""
 
-    def test_supported_formats_exposes_safe_ocr_reason(self, client):
-        """/formats/supported includes safe ocr_reason without leaking host paths."""
-        resp = client.get("/api/documents/formats/supported")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert "ocr_reason" in body
-        if not body["ocr_available"]:
-            assert body["ocr_reason"]
-            assert "C:\\" not in body["ocr_reason"]
+    @pytest.mark.parametrize(
+        ("enabled", "reason"),
+        [(False, "ENABLE_OCR=false"), (True, "unavailable on the server")],
+    )
+    def test_missing_ocr_is_explained_without_a_path(
+        self, client, monkeypatch, enabled, reason
+    ):
+        monkeypatch.setattr(get_settings(), "enable_ocr", enabled)
+        monkeypatch.setattr(
+            "backend.common.ocr.ocr_availability",
+            lambda: (False, "No tesseract at /srv/tools/tesseract"),
+        )
+        body = client.get("/api/documents/formats/supported").json()
+        assert body["ocr_available"] is False
+        assert reason in body["ocr_reason"]
+        assert "/srv" not in body["ocr_reason"]
 
     @pytest.mark.asyncio
     async def test_llm_recovers_on_enrichment_after_cooldown(self):
