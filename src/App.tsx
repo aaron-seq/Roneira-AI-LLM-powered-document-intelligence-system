@@ -44,7 +44,7 @@ function App() {
               </Routes>
             </div>
           </Router>
-          <Toaster position="top-right" />
+          <Toaster position="top-right" toastOptions={{ style: { overflowWrap: 'anywhere' } }} />
         </AuthProvider>
       </ThemeProvider>
     </ErrorBoundary>

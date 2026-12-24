@@ -97,7 +97,11 @@ Deleting a document removes its record, text, passages, vectors, original file a
 If a step fails, the document stays and the error says so. If the original is no longer where it was stored, the document
 is deleted and the log names the missing file.
 
-- **SQLite** overwrites deleted text in the database file.
+- **SQLite** overwrites deleted text in the database file. If you switch the database to WAL mode, deleted text can stay in
+  the `-wal` file until SQLite empties it, at the latest when the server stops.
+- **An old search index:** older versions kept a ChromaDB folder (`VECTOR_STORE_PATH`), which can also hold text of
+  deleted documents. It is removed at the first start of this version. If it is kept, the log says why at every start:
+  delete the folder yourself once you do not need it.
 - **PostgreSQL** keeps deleted rows in its files until `VACUUM FULL` runs, and in its write-ahead log until that is
   recycled.
 - Backups and logs are not touched. A chat in another page can still quote the document until it is cleared or the

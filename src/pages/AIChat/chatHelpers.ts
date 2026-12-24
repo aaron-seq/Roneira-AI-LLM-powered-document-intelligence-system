@@ -18,6 +18,7 @@ export interface ChatMessageLike {
     references?: unknown[];
     grounded?: boolean;
     embeddingsAreReal?: boolean;
+    documentsWaiting?: number;
     /** The model stopped at its length limit. */
     truncated?: boolean;
     error?: string;
@@ -81,6 +82,11 @@ export function searchableLabel(count: number | 'unknown' | null): string {
     return `${count} document${count === 1 ? '' : 's'} available`;
 }
 
+/** Says that an answer may miss something, because not every document was searched. */
+export function waitingLabel(count: number): string {
+    return `${count} document${count === 1 ? '' : 's'} not searched yet`;
+}
+
 /**
  * What a page shows of a `/chat` response. An older server leaves fields out.
  *
@@ -93,6 +99,7 @@ export function answerFields(
         grounded?: boolean;
         embeddings_are_real?: boolean;
         answer_truncated?: boolean;
+        documents_waiting?: number;
     },
     { searched } = { searched: true },
 ) {
@@ -101,6 +108,9 @@ export function answerFields(
         grounded: searched ? reply.grounded : undefined,
         embeddingsAreReal: searched ? reply.embeddings_are_real : undefined,
         truncated: reply.answer_truncated === true,
+        ...(searched && reply.documents_waiting
+            ? { documentsWaiting: reply.documents_waiting }
+            : {}),
     };
 }
 
@@ -183,6 +193,7 @@ export function prepareRegenerate<T extends ChatMessageLike>(
                   references: undefined,
                   grounded: undefined,
                   embeddingsAreReal: undefined,
+                  documentsWaiting: undefined,
                   truncated: undefined,
                   error: undefined,
                   forgotten: undefined,
@@ -197,6 +208,10 @@ export function deriveModelDisplay(
     activeModel: string | null,
     llmHealth?: { status?: string; detail?: string } | null,
 ): { label: string; isDegraded: boolean; detail?: string } {
+    if (llmHealth?.status === 'starting') {
+        return { label: 'Model downloading', isDegraded: true, detail: llmHealth.detail };
+    }
+
     if (llmHealth && llmHealth.status && llmHealth.status !== 'ok') {
         return {
             label: activeModel ? `${activeModel} (degraded)` : 'LLM unavailable',

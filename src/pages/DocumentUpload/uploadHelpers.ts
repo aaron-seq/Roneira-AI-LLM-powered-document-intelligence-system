@@ -52,6 +52,20 @@ export function formatAllowedExtensionsLabel(extensions: string[]): string {
     return extensions.map((ext) => ext.replace(/^\./, '').toUpperCase()).join(', ');
 }
 
+/** Why a file cannot be uploaded. The upload library names MIME types and bytes. */
+export function rejectionReason(
+    error: { code: string; message: string },
+    { extensions, max_file_size_bytes }: SupportedFormatsConfig,
+): string {
+    if (error.code === 'file-invalid-type') {
+        return `this file type is not supported. Use ${formatAllowedExtensionsLabel(extensions)}.`;
+    }
+    if (error.code === 'file-too-large') {
+        return `the file is larger than ${Math.round(max_file_size_bytes / 1024 / 1024)} MB.`;
+    }
+    return error.message;
+}
+
 /** The upload failed, or it arrived and the server could not process it. */
 export function canRetryUpload(item: { uploadStatus: string }, processingStatus?: DocumentStatus): boolean {
     return (

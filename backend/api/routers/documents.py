@@ -40,6 +40,7 @@ from backend.api.dependencies import (
     get_websocket_manager,
 )
 from backend.api.security import CurrentUser, get_current_user
+from backend.api.strict_route import StrictRoute
 from backend.common.ocr import ocr_is_available
 from backend.core.config import get_settings
 from backend.core.models import DocumentStatus
@@ -67,7 +68,7 @@ from backend.services.file_validation import (
 from backend.services.websocket_manager import WebSocketManager
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(route_class=StrictRoute)
 
 #: How long a connection without an ``Authorization`` header has to sign in.
 WEBSOCKET_AUTH_SECONDS = 10.0

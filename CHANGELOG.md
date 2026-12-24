@@ -91,6 +91,10 @@ Changes that people who use or run Roneira will notice. The format follows
   errors show the server's reason ([#83], [#87]).
 - The web app works over plain HTTP on a local network ([#90]).
 - Document lists load without reading every document's text ([#81]).
+- With SQLite, a write waits up to 30 seconds for others. With many users at once, a delete could fail after 5.
+- Values that are not valid JSON, such as `NaN`, are refused with 422, and NUL characters are taken out of texts. With
+  PostgreSQL both ended in a server error ([#78]).
+- The upload page says in plain words why a file is refused.
 - The chat message box stays inside the window, and text contrast meets WCAG AA ([#84]).
 - Every dashboard panel shows recorded data ([#88]).
 - The research tools: nDCG stays at or below 1 (thanks to [feiiiiii5](https://github.com/feiiiiii5)), and generated data sets
@@ -102,7 +106,7 @@ Changes that people who use or run Roneira will notice. The format follows
 - Sign-in attempts are always counted per address, and an upload without a valid token is refused before it is read.
 - The web app is served with a Content-Security-Policy.
 - Production refuses the default `SECRET_KEY` of `docker-compose.yml` as well.
-- Deleted text is overwritten in the SQLite database ([#97]).
+- Deleted text is overwritten in the SQLite database. The first start also removes what older versions left in it ([#97]).
 - axios, Vite and semver are updated for published advisories, and CI fails on a new one ([#90]).
 
 [Unreleased]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/commits/main

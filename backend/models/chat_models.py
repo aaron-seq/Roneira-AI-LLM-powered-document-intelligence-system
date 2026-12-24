@@ -199,9 +199,6 @@ class IndexDocumentRequest(BaseModel):
     @field_validator("content")
     @classmethod
     def _clean_content(cls, value: Optional[str]) -> Optional[str]:
-        if value is not None:
-            # PostgreSQL cannot store this character.
-            value = value.replace("\x00", "")
         if value is not None and not value.strip():
             raise ValueError("content must not be empty when provided")
         return value

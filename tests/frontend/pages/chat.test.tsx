@@ -257,6 +257,29 @@ test('a search by words alone claims no similarity of meaning', async () => {
     expect(screen.getByRole('log').textContent).not.toMatch(/%|similar|percentages/);
 });
 
+test('an answer says how many documents it could not use yet', async () => {
+    const waiting = [2, 0, 1];
+    chatServer({
+        'POST /chat': () => ({
+            message: 'Four March.',
+            grounded: true,
+            embeddings_are_real: true,
+            sources: [SOURCE],
+            documents_waiting: waiting.shift(),
+        }),
+    });
+    openApp('/chat');
+    await ask('When does the lease end?');
+    await screen.findByText('2 documents not searched yet');
+
+    await ask('And now?');
+    await waitFor(() => expect(screen.getAllByText('Four March.')).toHaveLength(2));
+    expect(screen.getAllByText(/not searched yet/)).toHaveLength(1);
+
+    await ask('And with one?');
+    await screen.findByText('1 document not searched yet');
+});
+
 test('your own words are easy to read in their bubble', async () => {
     chatServer();
     openApp('/chat');

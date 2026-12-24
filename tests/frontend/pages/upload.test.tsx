@@ -124,3 +124,27 @@ test('a document can be opened once it is ready, and the page stops asking', asy
     expect(screen.getByText('View')).toBeTruthy();
     expect(server.polls()).toBe(1);
 });
+
+test('a file that cannot be uploaded says why in plain words', async () => {
+    const server = uploadServer({
+        'GET /documents/formats/supported': {
+            extensions: ['.pdf', '.txt'],
+            max_file_size_bytes: 2 * 1024 * 1024,
+        },
+    });
+    openApp('/upload');
+    await screen.findByText(/PDF, TXT/);
+
+    const large = file('large.txt');
+    Object.defineProperty(large, 'size', { value: 3 * 1024 * 1024 });
+    await drop(file('setup.exe', 'application/x-msdownload'), large);
+
+    const notice = await screen.findByRole('alert');
+    expect(notice.textContent).toContain(
+        'setup.exe: this file type is not supported. Use PDF, TXT.',
+    );
+    expect(notice.textContent).toContain('large.txt: the file is larger than 2 MB.');
+    expect(document.body.textContent).not.toMatch(/application\/|bytes/);
+    await screen.findByText('2 files cannot be uploaded.');
+    expect(server.uploaded()).toEqual([]);
+});

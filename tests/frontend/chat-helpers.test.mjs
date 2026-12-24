@@ -79,6 +79,9 @@ test('#61 deriveModelDisplay avoids hardcoded model and reflects live health & r
     assert.equal(degraded.isDegraded, true);
     assert.match(degraded.label, /unavailable|degraded/i);
 
+    const downloading = deriveModelDisplay(null, { status: 'starting', detail: 'Downloading' });
+    assert.equal(downloading.label, 'Model downloading');
+
     const live = deriveModelDisplay('qwen2.5:7b', { status: 'ok' });
     assert.equal(live.label, 'qwen2.5:7b');
     assert.equal(live.isDegraded, false);

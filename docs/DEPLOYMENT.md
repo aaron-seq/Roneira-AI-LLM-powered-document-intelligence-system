@@ -219,8 +219,10 @@ Search vectors are stored in the database, next to the text they belong to. The 
 
 The same happens after you change `EMBEDDING_MODEL`, or when a model becomes available that was missing before.
 
-Give a changed model a new name: the same name with other weights is not noticed. If you deleted the old folder yourself
-and use SQLite, run `VACUUM` on the database once, because older versions left deleted text in unused parts of the file.
+Older versions left deleted text in unused parts of a SQLite file. The first start rewrites the file once (`VACUUM`),
+which needs as much free disk space as the file is large.
+
+Give a changed model a new name: the same name with other weights is not noticed.
 
 To go back, restore the backup. Without one, run `alembic downgrade 0001_baseline`, start the older version, and index every
 document again with `POST /api/documents/{id}/index` and the body `{}`.

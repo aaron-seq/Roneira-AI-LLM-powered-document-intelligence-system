@@ -14,6 +14,7 @@ from backend.api.dependencies import (
     get_guardrail_service,
 )
 from backend.api.security import CurrentUser, get_current_user
+from backend.api.strict_route import StrictRoute
 from backend.core.models import DocumentStatus
 from backend.models.chat_models import (
     ChatMessageModel,
@@ -37,7 +38,7 @@ from backend.services.guardrail_service import GuardrailService
 from backend.utils.exceptions import AppError
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(route_class=StrictRoute)
 
 
 async def _require_searchable(

@@ -70,6 +70,9 @@ class TestSQLiteForeignKeysPragma:
 
             async with manager._require_engine().connect() as conn:
                 fk_conn = (await conn.execute(text("PRAGMA foreign_keys"))).scalar_one()
+                # Writers wait for each other. The driver's 5 seconds were too short.
+                wait = await conn.execute(text("PRAGMA busy_timeout"))
+                assert wait.scalar_one() == 30_000
                 # Deleted text is overwritten, not just unlinked.
                 assert (
                     await conn.execute(text("PRAGMA secure_delete"))

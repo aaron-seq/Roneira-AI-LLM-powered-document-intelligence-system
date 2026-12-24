@@ -146,6 +146,54 @@ async def test_a_folder_with_something_to_lose_stays(
     assert said in caplog.text and str(folder) in caplog.text
 
 
+@pytest.mark.parametrize("own", [{}, {"doc": ["Zebra lease."]}], ids=["none", "some"])
+async def test_entries_of_another_app_stay(open_library, folder, caplog, own):
+    """Another app may use the same folder and the same collection name."""
+    async with open_library() as library:
+        await library.add("doc", "Zebra lease.")
+        _chroma_folder(folder, {**own, "notes": ["Text of another app."]})
+        with closing(sqlite3.connect(folder / "chroma.sqlite3")) as store, store:
+            store.execute(
+                "UPDATE embedding_metadata SET key = 'source' "
+                "WHERE key = 'document_id' AND string_value = 'notes'"
+            )
+        await _clean_up(library, folder)
+    assert (folder / "chroma.sqlite3").exists()
+    assert "does not look like the index of this application" in caplog.text
+
+
+@pytest.mark.parametrize("kept_folder", [False, True])
+async def test_old_deleted_text_goes_once_whatever_happens_to_the_folder(
+    open_library, folder, tmp_path, kept_folder
+):
+    path = tmp_path / "library.db"
+
+    def leave(text):
+        """Delete ``text`` as an older version did, without overwriting it."""
+        for statement in (
+            f"CREATE TABLE leftover AS SELECT '{text}' AS text",
+            "DROP TABLE leftover",
+        ):
+            with closing(sqlite3.connect(path)) as database, database:
+                database.execute("PRAGMA secure_delete=OFF")
+                database.execute(statement)
+        assert text.encode() in path.read_bytes()
+
+    async with open_library() as library:
+        await library.add("doc", "Zebra lease.")
+        if kept_folder:
+            _chroma_folder(folder, {"doc": ["Text sent to /index."]})
+        leave("SECRET-OLD")
+        await _clean_up(library, folder)
+        assert b"SECRET-OLD" not in path.read_bytes()
+        assert folder.exists() == kept_folder
+
+        # Rewriting a large file takes long, so later starts leave it alone.
+        leave("SECRET-NEW")
+        await _clean_up(library, folder)
+        assert b"SECRET-NEW" in path.read_bytes()
+
+
 @pytest.mark.parametrize("problem", ["damaged", "vacuum", "remove"])
 async def test_a_failure_is_logged_and_tried_again(
     open_library, folder, monkeypatch, caplog, problem

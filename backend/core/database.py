@@ -38,6 +38,10 @@ _SCHEMA_CREATE_ATTEMPTS = 5
 #: Base back-off between attempts, multiplied by the attempt number.
 _SCHEMA_RETRY_DELAY = 0.1
 
+#: How long a write waits for its turn in SQLite, which allows one at a time and
+#: does not serve them in order. The driver's 5 seconds were too short for 12 users.
+_SQLITE_LOCK_SECONDS = 30
+
 #: The first revision, which creates the schema as it stood when migrations
 #: were introduced. Databases built by the previous ``create_all`` bootstrap
 #: are stamped here rather than migrated, since their tables already exist.
@@ -116,7 +120,9 @@ class DatabaseManager:
             "hide_parameters": settings.is_production,
             "pool_pre_ping": True,
         }
-        if not self._is_sqlite(url):
+        if self._is_sqlite(url):
+            engine_kwargs["connect_args"] = {"timeout": _SQLITE_LOCK_SECONDS}
+        else:
             # QueuePool options are invalid for SQLite's NullPool/StaticPool.
             engine_kwargs.update(pool_size=5, max_overflow=10, pool_recycle=1800)
 
@@ -433,17 +439,22 @@ class DatabaseManager:
             return False
 
     async def vacuum(self) -> None:
-        """Rewrite a SQLite file, so nothing deleted is left in unused parts.
+        """Rewrite a SQLite file once, so nothing deleted is left in unused parts.
 
-        Does nothing on PostgreSQL, where the same step, VACUUM FULL, belongs to
-        whoever runs the server.
+        Older versions left it there. This one overwrites it, so once is enough,
+        and ``user_version`` in the file says that it was done. Does nothing on
+        PostgreSQL, where the same step, VACUUM FULL, belongs to whoever runs the
+        server.
         """
         engine = self._require_engine()
         if engine.dialect.name != "sqlite":
             return
         async with engine.connect() as conn:
             autocommit = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            if (await autocommit.execute(text("PRAGMA user_version"))).scalar_one():
+                return
             await autocommit.execute(text("VACUUM"))
+            await autocommit.execute(text("PRAGMA user_version = 1"))
 
     @property
     def is_initialized(self) -> bool:

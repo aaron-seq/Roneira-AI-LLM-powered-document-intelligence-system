@@ -26,39 +26,49 @@ JOIN embedding_metadata AS texts
 WHERE ids.key = 'document_id' AND ids.string_value = ?
 """
 
+_WITHOUT_DOCUMENT_ID = """
+SELECT COUNT(*) FROM embeddings
+WHERE NOT EXISTS (
+  SELECT 1 FROM embedding_metadata AS ids
+  WHERE ids.id = embeddings.id AND ids.key = 'document_id'
+)
+"""
+
 
 async def remove_chroma_folder(
     folder: Path, repository: DocumentRepository, db_manager: DatabaseManager
 ) -> None:
     """Remove the old index if it is this application's and holds nothing new.
 
-    Never raises. A folder that could not be removed is tried again at the next
-    start.
+    Also removes what older versions left in the database file. Never raises: what
+    fails is tried again at the next start.
     """
     store = folder / "chroma.sqlite3"
-    if not store.is_file():
-        return
     try:
+        # Also without a folder, or with one that is kept. First, so that a
+        # failure here is tried again too.
+        await db_manager.vacuum()
+        if not store.is_file():
+            return
         reason = await _reason_to_keep(store, repository)
         if reason:
             logger.warning("Kept the old search index in %s: %s", folder, reason)
             return
-        # Older versions left deleted text in unused parts of the database file.
-        # First, so that a failure here is tried again too.
-        await db_manager.vacuum()
         await asyncio.to_thread(_remove, folder, store)
         logger.info("Removed the old search index in %s", folder)
     except Exception:
         logger.exception(
-            "Could not remove the old search index in %s. It holds text of your "
-            "documents. The next start tries again.",
+            "Could not remove what older versions left in the database file and in "
+            "%s. It holds text of your documents. The next start tries again.",
             folder,
         )
 
 
 async def _reason_to_keep(store: Path, repository: DocumentRepository) -> Optional[str]:
     collections = await asyncio.to_thread(_query, store, "SELECT name FROM collections")
-    if len(collections) != 1:
+    # This application gave every entry the ID of its document.
+    (unlabelled,) = await asyncio.to_thread(_query, store, _WITHOUT_DOCUMENT_ID)
+    if len(collections) != 1 or unlabelled[0]:
         return "it does not look like the index of this application."
     document_ids = await asyncio.to_thread(
         _query,

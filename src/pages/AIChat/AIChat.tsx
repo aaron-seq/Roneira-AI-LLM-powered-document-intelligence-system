@@ -52,6 +52,7 @@ import {
     similarityLabel,
     SOURCE_ORDER_NOTE,
     deriveModelDisplay,
+    waitingLabel,
     findForgottenAnswerIds,
     loadChatSession,
     prepareRegenerate,
@@ -77,6 +78,7 @@ interface ChatMessage {
     isLoading?: boolean;
     grounded?: boolean;
     embeddingsAreReal?: boolean;
+    documentsWaiting?: number;
     truncated?: boolean;
     error?: string;
     forgotten?: boolean;
@@ -637,6 +639,23 @@ const AIChat = () => {
                                                                     />
                                                                 }
                                                                 label="Keyword-only search"
+                                                            />
+                                                        </Tooltip>
+                                                    )}
+                                                    {Boolean(message.documentsWaiting) && (
+                                                        <Tooltip describeChild title="These documents are still being processed or prepared for search. Ask again later to include them.">
+                                                            <Chip
+                                                                size="small"
+                                                                variant="outlined"
+                                                                color="warning"
+                                                                icon={
+                                                                    <WarningAmber
+                                                                        sx={{ fontSize: 14 }}
+                                                                    />
+                                                                }
+                                                                label={waitingLabel(
+                                                                    message.documentsWaiting ?? 0,
+                                                                )}
                                                             />
                                                         </Tooltip>
                                                     )}

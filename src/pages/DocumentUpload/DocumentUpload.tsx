@@ -36,6 +36,7 @@ import {
     formatAllowedExtensionsLabel,
     POLL_INTERVAL_MS,
     pollDelayAfterError,
+    rejectionReason,
     startPolling,
     runBoundedUploadQueue,
     SupportedFormatsConfig,
@@ -202,14 +203,13 @@ const DocumentUpload = () => {
 
     const onDropRejected = useCallback((rejections: FileRejection[]) => {
         const messages = rejections.map((rejection) => {
-            const reasons = rejection.errors.map((e) => e.message).join('; ');
-            return `${rejection.file.name}: ${reasons}`;
+            const reasons = rejection.errors.map((e) => rejectionReason(e, supportedFormats));
+            return `${rejection.file.name}: ${reasons.join(' ')}`;
         });
         setDropRejectionErrors(messages);
-        if (messages.length > 0) {
-            toast.error(`Rejected ${messages.length} file(s): ${messages[0]}`);
-        }
-    }, []);
+        if (messages.length === 1) toast.error(messages[0]);
+        else if (messages.length > 1) toast.error(`${messages.length} files cannot be uploaded.`);
+    }, [supportedFormats]);
 
     const dropzoneAccept = useMemo(
         () => buildDropzoneAccept(supportedFormats.extensions),
@@ -347,7 +347,11 @@ const DocumentUpload = () => {
                         Some files could not be queued:
                     </Typography>
                     {dropRejectionErrors.map((msg, idx) => (
-                        <Typography key={idx} variant="caption" sx={{ display: 'block' }}>
+                        <Typography
+                            key={idx}
+                            variant="caption"
+                            sx={{ display: 'block', overflowWrap: 'anywhere' }}
+                        >
                             {msg}
                         </Typography>
                     ))}

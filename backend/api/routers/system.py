@@ -18,6 +18,7 @@ from backend.api.dependencies import (
     get_websocket_manager,
 )
 from backend.api.security import CurrentUser, get_current_user
+from backend.api.strict_route import StrictRoute
 from backend.common.ocr import ocr_availability
 from backend.core.config import get_settings
 from backend.core.database import DatabaseManager
@@ -28,7 +29,7 @@ from backend.services.retrieval_service import RetrievalService
 from backend.services.websocket_manager import WebSocketManager
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(route_class=StrictRoute)
 
 
 class FeedbackRequest(BaseModel):
