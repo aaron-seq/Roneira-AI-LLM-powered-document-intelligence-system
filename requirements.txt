@@ -72,7 +72,7 @@ alembic==1.20.1
 
 # --- Retrieval ---------------------------------------------------------
 # Compares the question with the stored vectors.
-numpy>=2.0
+numpy>=2.5.5
 # Supplies both the bi-encoder used for embeddings and the cross-encoder used
 # for reranking. Optional at runtime: without it search degrades to keyword
 # matching and says so.
