@@ -8,7 +8,18 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Final, List, Optional, Sequence, Tuple, Union
 
-from sqlalchemy import Row, and_, delete, func, insert, select, tuple_, update
+from sqlalchemy import (
+    ColumnElement,
+    Row,
+    and_,
+    delete,
+    func,
+    insert,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.orm import defer
 
 from backend.core.database import DatabaseManager
@@ -413,17 +424,21 @@ class DocumentRepository:
 
         Without a model no vectors are needed.
         """
-        waiting = Document.status.in_([DocumentStatus.QUEUED, DocumentStatus.PROCESSING])
+        waiting: List[ColumnElement[bool]] = [
+            Document.status.in_([DocumentStatus.QUEUED, DocumentStatus.PROCESSING])
+        ]
         if model:
-            waiting |= and_(
-                DocumentVectors.document_id.is_not(None),
-                DocumentVectors.model.is_distinct_from(model),
+            waiting.append(
+                and_(
+                    DocumentVectors.document_id.is_not(None),
+                    DocumentVectors.model.is_distinct_from(model),
+                )
             )
         async with self._db.get_session() as session:
             stmt = (
                 select(Document.id)
                 .outerjoin(DocumentVectors, DocumentVectors.document_id == Document.id)
-                .where(Document.owner_id == owner_id, waiting)
+                .where(Document.owner_id == owner_id, or_(*waiting))
             )
             return list((await session.execute(stmt)).scalars().all())
 

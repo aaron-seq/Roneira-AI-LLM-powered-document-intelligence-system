@@ -43,18 +43,14 @@ router = APIRouter()
 async def _require_searchable(
     document_id: str, user: CurrentUser, repository: DocumentRepository
 ) -> None:
-    """Refuse a question about a document that cannot answer it.
+    """Refuse a question about the user's own document if it cannot answer yet.
 
-    "Nothing found" would be wrong, because nothing was searched. A document of
-    someone else is answered like one that does not exist.
+    "Nothing found" would be wrong, because nothing was searched. A document that
+    does not exist and one of someone else are both let through: the search finds
+    nothing in them, and the answer is the same for both.
     """
     document = await repository.get(document_id, owner_id=user.user_id, with_text=False)
-    if document is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Document not found: {document_id}",
-        )
-    if document.status != DocumentStatus.COMPLETED:
+    if document is not None and document.status != DocumentStatus.COMPLETED:
         failed = document.status == DocumentStatus.FAILED
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

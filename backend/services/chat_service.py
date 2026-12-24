@@ -261,7 +261,9 @@ class ChatService:
         if use_rag and not retrieved_anything:
             # Say so rather than letting the model answer from parametric
             # memory while the UI shows an empty citation list.
-            if waiting and document_filter:
+            if _narrowed(allowed_document_ids, document_filter) == [] and document_filter:
+                preamble = "You have no document with this ID, so nothing was searched. "
+            elif waiting and document_filter:
                 preamble = "This document cannot be searched yet. "
             elif waiting:
                 preamble = (

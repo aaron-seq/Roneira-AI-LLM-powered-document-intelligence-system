@@ -220,10 +220,15 @@ class TestDocumentsThatCannotBeSearched:
             str(uuid4()),
         ):
             response = self._post(client, headers, path, document_id=document_id)
-            answers.append(
-                (response.status_code, response.json()["detail"].replace(document_id, ""))
-            )
-        assert set(answers) == {(404, "Document not found: ")}
+            assert response.status_code == 200
+            body = response.json()
+            if path == "chat":
+                assert body["message"].startswith("You have no document with this ID")
+                answers.append((body["message"], body["sources"]))
+            else:
+                answers.append((body["results"], body["total_results"]))
+        assert answers[0] == answers[1] == answers[2]
+        assert [] in answers[0]
 
     @pytest.mark.parametrize("path", ["chat", "search"])
     def test_an_answer_says_how_many_were_left_out(self, client, app, add, path):

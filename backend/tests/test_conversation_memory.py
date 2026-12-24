@@ -168,6 +168,7 @@ class TestEachUserHasTheirOwnConversation:
             retrieval_service=SimpleNamespace(embeddings_are_real=True),
             llm_service=SimpleNamespace(
                 settings=SimpleNamespace(ollama_model="m"),
+                prompt_tokens=4000,
                 generate_chat_response=generate,
             ),
         )
