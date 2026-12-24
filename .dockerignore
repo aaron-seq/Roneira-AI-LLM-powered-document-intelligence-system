@@ -16,7 +16,6 @@ __pycache__
 # Local runtime state. Copying a host SQLite file or vector index into an
 # image ships someone's documents inside the artefact.
 uploads/
-processed/
 chroma_db/
 logs/
 *.db

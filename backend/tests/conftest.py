@@ -41,10 +41,8 @@ def workspace() -> Iterator[Path]:
     ) as directory:
         root = Path(directory)
         (root / "uploads").mkdir()
-        (root / "processed").mkdir()
 
         os.environ["UPLOAD_DIRECTORY"] = str(root / "uploads")
-        os.environ["PROCESSED_FILES_DIRECTORY"] = str(root / "processed")
         os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{root / 'test.db'}"
         os.environ["VECTOR_STORE_PATH"] = str(root / "old-index")
 

@@ -72,7 +72,7 @@ WORKDIR /app
 
 # Writable paths for uploads, the SQLite database and, so that it can be removed,
 # the search index of older versions.
-RUN mkdir -p /app/data /app/uploads /app/processed /app/chroma_db /app/logs \
+RUN mkdir -p /app/data /app/uploads /app/chroma_db /app/logs \
     && chown -R app:app /app /opt/venv
 
 # ------------------------------------------------------------- production

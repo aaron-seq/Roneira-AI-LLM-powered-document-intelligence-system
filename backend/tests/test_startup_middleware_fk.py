@@ -36,7 +36,6 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-middleware-checks-0123456789")
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
     monkeypatch.setenv("UPLOAD_DIRECTORY", str(tmp_path / "uploads"))
-    monkeypatch.setenv("PROCESSED_FILES_DIRECTORY", str(tmp_path / "processed"))
     monkeypatch.setenv("VECTOR_STORE_PATH", str(tmp_path / "vectors"))
     monkeypatch.setenv("REQUIRE_REAL_EMBEDDINGS", "false")
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "10000")

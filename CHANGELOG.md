@@ -53,12 +53,14 @@ Changes that people who use or run Roneira will notice. The format follows
 - The upload fields `extract_tables` and `extract_images` and the chat field `stream`. None of them did anything, and a
   request that still sends them works ([#87]).
 - `pii_detection_enabled` and `auto_mask_pii` in the answer of `GET /api/rag/stats`. Questions were never masked.
+- `PROCESSED_FILES_DIRECTORY`. Nothing was ever written to that folder.
 - Three demo scripts in `scripts/` that did not use the research tools, and the unused agent orchestrator ([#89]).
 
 ### Fixed
 
 - Start-up: comma-separated settings, `postgres://` addresses, the container health check, and the owner of the data folder
   ([#58], [#59], [#60], [#72]).
+- `docker compose up` works on Linux when your user ID is not 1000 ([#72]).
 - The web container calls the API through its own address instead of `localhost:8000` ([#70]).
 - Refused requests and server errors carry the same headers as other responses ([#71]).
 - Search: other users' documents no longer push yours out of the results, a search in chosen documents finds them, and

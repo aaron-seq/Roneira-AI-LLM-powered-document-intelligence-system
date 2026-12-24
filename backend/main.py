@@ -91,7 +91,6 @@ async def application_lifespan(app: FastAPI):
     )
 
     os.makedirs(current_settings.upload_directory, exist_ok=True)
-    os.makedirs(current_settings.processed_files_directory, exist_ok=True)
 
     try:
         container = await initialize_services(app)

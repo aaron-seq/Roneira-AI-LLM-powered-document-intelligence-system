@@ -50,7 +50,6 @@ documents.db
 
 # Upload directories and temporary files
 uploads/
-processed/
 logs/
 temp/
 tmp/

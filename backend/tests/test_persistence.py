@@ -38,7 +38,6 @@ def restartable_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "restart-test-secret-key-abcdefghijklmnop")
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'restart.db'}")
     monkeypatch.setenv("UPLOAD_DIRECTORY", str(tmp_path / "uploads"))
-    monkeypatch.setenv("PROCESSED_FILES_DIRECTORY", str(tmp_path / "processed"))
     monkeypatch.setenv("VECTOR_STORE_PATH", str(tmp_path / "old-index"))
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "10000")
     monkeypatch.setenv("RATE_LIMIT_EXPENSIVE_PER_MINUTE", "10000")
@@ -59,6 +58,19 @@ def _boot():
 
     reload_settings()
     return create_application()
+
+
+class TestTheWorkingFolder:
+    def test_nothing_is_written_into_it(self, restartable_env, monkeypatch):
+        """In the development container it is the clone, which belongs to someone else."""
+        folder = restartable_env / "clone"
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+
+        with TestClient(_boot()) as client:
+            assert client.get("/api/health/live").status_code == 200
+
+        assert list(folder.iterdir()) == []
 
 
 class TestConcurrentStartup:

@@ -36,18 +36,18 @@ worker_class = "uvicorn.workers.UvicornWorker"
 # Seconds the event loop may stand still before Gunicorn replaces the worker.
 # This does not limit a request: one that waits for the model leaves the loop
 # free, and OLLAMA_TIMEOUT limits that wait.
-timeout = int(os.getenv('WORKER_TIMEOUT') or '180')
+timeout = int(os.getenv("WORKER_TIMEOUT") or "180")
 # Seconds a stopping worker may take to finish its requests.
-graceful_timeout = int(os.getenv('GRACEFUL_TIMEOUT') or '30')
+graceful_timeout = int(os.getenv("GRACEFUL_TIMEOUT") or "30")
 # Seconds an idle connection stays open. Behind a load balancer that reuses
 # connections, set this above the balancer's own idle timeout, or it can send a
 # request on a connection that the worker is closing.
-keepalive = int(os.getenv('KEEPALIVE') or '5')
+keepalive = int(os.getenv("KEEPALIVE") or "5")
 
 # --- Logging ---
 # No access log: the application writes that line, with the correlation ID.
 errorlog = "-"
-loglevel = (os.getenv('LOG_LEVEL') or 'info').lower()
+loglevel = (os.getenv("LOG_LEVEL") or "info").lower()
 
 # The application logs JSON in production. The worker hands Gunicorn's handlers
 # to Uvicorn, so this makes the lines of both servers JSON as well.
@@ -77,13 +77,16 @@ if os.getenv("ENVIRONMENT") == "production":
 # These functions are called at different points in the server's lifecycle.
 # They are useful for logging and other setup/teardown tasks.
 
+
 def on_starting(server):
     """Called just before the master process is initialized."""
     server.log.info("Gunicorn master process is starting.")
 
+
 def when_ready(server):
     """Called just after the server is started."""
     server.log.info(f"Server is ready. Spawning {server.cfg.workers} workers.")
+
 
 def on_exit(server):
     """Called just before Gunicorn exits."""

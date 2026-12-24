@@ -126,7 +126,6 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------- document intake
     upload_directory: str = Field(default="./uploads")
-    processed_files_directory: str = Field(default="./processed")
     max_file_size: int = Field(default=50 * 1024 * 1024, ge=1024)
 
     #: Keep the uploaded source file after processing. Required for the
