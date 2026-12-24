@@ -29,6 +29,14 @@ function library(count: number, answers: Parameters<typeof serve>[0] = {}) {
     });
 }
 
+/** As the back button of the browser does. */
+function goTo(path: string) {
+    act(() => {
+        window.history.pushState(null, '', path);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+}
+
 const rows = () => screen.queryAllByLabelText(/^Delete file-/).length;
 
 test('Load more adds rows, and a refresh keeps them', async () => {
@@ -231,10 +239,7 @@ test('another document starts without the answers and questions of the last one'
     await user.type(box, 'When does it end?{Enter}');
     await user.type(box, 'A draft');
 
-    act(() => {
-        window.history.pushState(null, '', '/documents/d2');
-        window.dispatchEvent(new PopStateEvent('popstate'));
-    });
+    goTo('/documents/d2');
     await screen.findByText('d2.pdf');
     const next = await screen.findByLabelText('Ask a question about the document');
     expect(next).toHaveProperty('value', '');
@@ -295,4 +300,37 @@ test('a comparison that the server gives up on says why', async () => {
     await screen.findByText(reason);
     // The button works again.
     await screen.findByText('Compare');
+});
+
+test('a comparison leaves the screen with its document', async () => {
+    serve({
+        'GET /documents': {
+            documents: [{ document_id: 'd2', filename: 'old-lease.pdf', status: 'completed' }],
+            total: 1,
+        },
+        'GET /documents/*': ({ path }: ApiRequest) => {
+            const document_id = path.split('/').pop();
+            return { document_id, filename: `${document_id}.pdf`, status: 'completed' };
+        },
+        'GET /memory/*': { messages: [] },
+        'GET /documents/compare': {
+            left_document_id: 'd1',
+            right_document_id: 'd2',
+            changes: [{ kind: 'added', left: [], right: ['Pets are allowed.'] }],
+            added: 1,
+            removed: 0,
+            changed: 0,
+            truncated: false,
+        },
+    });
+    openApp('/documents/d1');
+    await screen.findByText('Compare with another document');
+    fireEvent.mouseDown(await screen.findByRole('combobox'));
+    await user.click(await screen.findByText('old-lease.pdf'));
+    await user.click(screen.getByText('Compare'));
+    await screen.findByText(/Pets are allowed/);
+
+    goTo('/documents/d3');
+    await screen.findByText('d3.pdf');
+    expect(screen.queryByText(/Pets are allowed/)).toBeNull();
 });
