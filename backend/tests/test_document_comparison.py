@@ -295,13 +295,23 @@ class TestComparisonEndpoint:
         """Equal text is not an equal document when a page of it is missing."""
         import backend.common.helpers as helpers
 
+        # Read in this process, where the patch below applies.
+        monkeypatch.setattr(
+            "backend.services.document_processor.extract_text_from_file",
+            extract_text_from_file,
+        )
         clause = "Payment terms are net 30 days from invoice date."
         ids = []
         for failed_pages in ([2], []):
             monkeypatch.setattr(
                 helpers,
                 "_extract_pdf_sync",
-                lambda _path, failed=failed_pages: ({1: clause}, 1 + len(failed), failed),
+                lambda _path, failed=failed_pages: (
+                    {1: clause},
+                    1 + len(failed),
+                    failed,
+                    set(),
+                ),
             )
             ids.append(
                 _upload(

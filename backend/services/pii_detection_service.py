@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import List
 
+from backend.services.entity_extraction_service import EMAIL_PATTERN
+
 logger = logging.getLogger(__name__)
 
 
@@ -65,7 +67,7 @@ class PIIDetector:
                 (r"\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b", 0.85),
             ],
             PIIType.EMAIL: [
-                (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b", 0.98),
+                (EMAIL_PATTERN, 0.98),
             ],
             PIIType.PHONE: [
                 (r"\b(?:\+1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b", 0.90),
