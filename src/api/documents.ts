@@ -1,6 +1,9 @@
 import { isNotFound } from '../utils/errors.ts';
 import { apiClient } from './client.ts';
 
+/** Every document has a name; this is for a reply that lacks it. Never show an id. */
+export const UNNAMED_DOCUMENT = 'Unnamed document';
+
 /**
  * Send one file and return the new document's id.
  *

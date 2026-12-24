@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { afterEach, beforeEach, test, vi } from 'vitest';
 import { ApiError } from '../../src/utils/errors.ts';
 import {
     buildDropzoneAccept,
@@ -12,6 +12,9 @@ import {
     runBoundedUploadQueue,
     startPolling,
 } from '../../src/pages/DocumentUpload/uploadHelpers.ts';
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
 
 test('the fallback formats cover the documented types and the 50MB cap', () => {
     for (const ext of ['.pdf', '.docx', '.txt', '.md', '.csv', '.png', '.jpg', '.jpeg', '.tiff', '.tif']) {
@@ -64,7 +67,7 @@ test('runBoundedUploadQueue caps concurrency at maxConcurrent=2 for 25 files', a
     let active = 0;
     let peak = 0;
 
-    const results = await runBoundedUploadQueue(
+    const queue = runBoundedUploadQueue(
         items,
         async (item) => {
             active += 1;
@@ -75,6 +78,8 @@ test('runBoundedUploadQueue caps concurrency at maxConcurrent=2 for 25 files', a
         },
         { maxConcurrent: 2 },
     );
+    await vi.runAllTimersAsync();
+    const results = await queue;
 
     assert.equal(peak, 2);
     assert.equal(results.length, 25);
@@ -109,9 +114,7 @@ test('runBoundedUploadQueue backs off on 429 using Retry-After and retries clean
     assert.ok(results.every((r) => r.status === 'fulfilled'));
 });
 
-test('#86 polling ends when it is stopped, even with a request in flight', async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const settle = () => new Promise((resolve) => setImmediate(resolve));
+test('#86 polling ends when it is stopped, even with a request in flight', async () => {
     let calls = 0;
     let answer;
     let sawStop;
@@ -124,19 +127,17 @@ test('#86 polling ends when it is stopped, even with a request in flight', async
         return delay;
     });
 
-    t.mock.timers.tick(POLL_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
     assert.equal(calls, 1);
     answer(5000);
-    await settle();
-    t.mock.timers.tick(4999);
+    await vi.advanceTimersByTimeAsync(4999);
     assert.equal(calls, 1, 'waits for the delay it was given');
-    t.mock.timers.tick(1);
+    await vi.advanceTimersByTimeAsync(1);
     assert.equal(calls, 2);
 
     stop();
     answer(5000);
-    await settle();
-    t.mock.timers.tick(60000);
+    await vi.advanceTimersByTimeAsync(60000);
     assert.equal(calls, 2);
     assert.equal(sawStop, true);
 
@@ -145,9 +146,8 @@ test('#86 polling ends when it is stopped, even with a request in flight', async
         calls += 1;
         return null;
     });
-    t.mock.timers.tick(POLL_INTERVAL_MS);
-    await settle();
-    t.mock.timers.tick(60000);
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(60000);
     assert.equal(calls, 3);
 });
 
@@ -160,7 +160,7 @@ test('#86 a failed poll waits as long as the server asked before trying again', 
 
 test('#62 a failed upload is reported when it fails, not when the batch ends', async () => {
     const events = [];
-    await runBoundedUploadQueue(
+    const queue = runBoundedUploadQueue(
         ['bad', 'slow'],
         async (name) => {
             if (name === 'bad') throw new ApiError('Too large', 413);
@@ -169,6 +169,8 @@ test('#62 a failed upload is reported when it fails, not when the batch ends', a
         },
         { onItemSettled: ({ item, status }) => events.push(`${item} ${status}`) },
     );
+    await vi.runAllTimersAsync();
+    await queue;
     assert.deepEqual(events, ['bad rejected', 'slow finished', 'slow fulfilled']);
 });
 
@@ -197,7 +199,7 @@ test('runBoundedUploadQueue stops launching remaining items when shouldContinue 
 
 test('#86 runBoundedUploadQueue stops after a 401 and leaves the rest retryable', async () => {
     const started = [];
-    const results = await runBoundedUploadQueue(
+    const queue = runBoundedUploadQueue(
         ['doc-1', 'doc-2', 'doc-3', 'doc-4'],
         async (id) => {
             started.push(id);
@@ -208,6 +210,8 @@ test('#86 runBoundedUploadQueue stops after a 401 and leaves the rest retryable'
         },
         { maxConcurrent: 2, sleep: () => new Promise((resolve) => setTimeout(resolve, 5)) },
     );
+    await vi.runAllTimersAsync();
+    const results = await queue;
 
     assert.deepEqual(started, ['doc-1', 'doc-2']);
     // doc-1 was waiting to retry: it must report as failed, not stay "uploading".

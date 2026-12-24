@@ -16,13 +16,11 @@ import {
     Stack,
     Typography,
 } from '@mui/material';
-import {
-    CheckCircle,
-    Delete as DeleteIcon,
-    Error as ErrorIcon,
-    Refresh as RefreshIcon,
-    UploadFile as UploadFileIcon,
-} from '@mui/icons-material';
+import CheckCircle from '@mui/icons-material/CheckCircle';
+import DeleteIcon from '@mui/icons-material/Delete';
+import ErrorIcon from '@mui/icons-material/Error';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import UploadFileIcon from '@mui/icons-material/UploadFile';
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
 import { uploadDocument } from '../../api/documents';
@@ -227,7 +225,6 @@ const DocumentUpload = () => {
         accept: dropzoneAccept,
         maxSize: maxFileSizeBytes,
         multiple: true,
-        disabled: isUploading,
     });
 
     const removeFile = (localId: string) => {
@@ -364,13 +361,12 @@ const DocumentUpload = () => {
                     textAlign: 'center',
                     border: '2px dashed',
                     borderColor: isDragActive ? 'primary.main' : 'divider',
-                    cursor: isUploading ? 'not-allowed' : 'pointer',
+                    cursor: 'pointer',
                     bgcolor: isDragActive ? 'action.hover' : 'background.paper',
                     mb: 3,
-                    opacity: isUploading ? 0.7 : 1,
                 }}
             >
-                <input {...getInputProps()} disabled={isUploading} />
+                <input {...getInputProps()} />
                 <UploadFileIcon
                     sx={{ fontSize: 56, color: isDragActive ? 'primary.main' : 'text.secondary', mb: 1 }}
                 />

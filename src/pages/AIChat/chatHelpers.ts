@@ -63,6 +63,24 @@ export const LEFT_EARLY = 'You left before this answer arrived.';
 
 export const CUT_OFF_NOTE = 'This answer was cut off at the length limit.';
 
+export const SOURCE_ORDER_NOTE =
+    'Matching words count too, so the order can differ from the percentages.';
+
+/**
+ * What a source's score says to a reader. Without an embedding model it only
+ * reflects shared words and separates nothing, so then there is no number.
+ */
+export function similarityLabel(score: number, embeddingsAreReal?: boolean): string | null {
+    return embeddingsAreReal ? `${Math.round(score * 100)}% similar in meaning` : null;
+}
+
+/** How many documents an answer can use; `null` until the server has said it. */
+export function searchableLabel(count: number | 'unknown' | null): string {
+    if (count === null) return 'Counting your documents…';
+    if (count === 'unknown') return 'Could not count your documents';
+    return `${count} document${count === 1 ? '' : 's'} available`;
+}
+
 /**
  * What a page shows of a `/chat` response. An older server leaves fields out.
  *

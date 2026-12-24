@@ -17,30 +17,30 @@ import {
     Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import {
-    ArrowBack,
-    AttachFile,
-    AutoAwesome,
-    ContentCopy,
-    DeleteSweep,
-    Description,
-    Download,
-    ExpandLess,
-    ExpandMore,
-    Refresh,
-    Send,
-    Settings,
-    ThumbDown,
-    ThumbUp,
-    VerifiedUser,
-    WarningAmber,
-} from '@mui/icons-material';
+import ArrowBack from '@mui/icons-material/ArrowBack';
+import AttachFile from '@mui/icons-material/AttachFile';
+import AutoAwesome from '@mui/icons-material/AutoAwesome';
+import ContentCopy from '@mui/icons-material/ContentCopy';
+import DeleteSweep from '@mui/icons-material/DeleteSweep';
+import Description from '@mui/icons-material/Description';
+import Download from '@mui/icons-material/Download';
+import ExpandLess from '@mui/icons-material/ExpandLess';
+import ExpandMore from '@mui/icons-material/ExpandMore';
+import Refresh from '@mui/icons-material/Refresh';
+import Send from '@mui/icons-material/Send';
+import Settings from '@mui/icons-material/Settings';
+import ThumbDown from '@mui/icons-material/ThumbDown';
+import ThumbUp from '@mui/icons-material/ThumbUp';
+import WarningAmber from '@mui/icons-material/WarningAmber';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import AnswerBasisChip from '../../components/UI/AnswerBasisChip';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
+import { UNNAMED_DOCUMENT } from '../../api/documents';
 import { useAuth } from '../../contexts/AuthContext';
 import { palette } from '../../styles/palette';
 import { extractErrorMessage } from '../../utils/errors';
+import { copyText } from '../../utils/clipboard';
 import { newId } from '../../utils/newId';
 import {
     answerFields,
@@ -48,6 +48,9 @@ import {
     clearChatSession,
     countStoredMessages,
     CUT_OFF_NOTE,
+    searchableLabel,
+    similarityLabel,
+    SOURCE_ORDER_NOTE,
     deriveModelDisplay,
     findForgottenAnswerIds,
     loadChatSession,
@@ -85,7 +88,7 @@ interface HealthComponent {
 }
 
 const WELCOME_CONTENT =
-    'Hello! This is Roneira AI, ready to help you search information across your uploaded documents and provide grounded answers with verifiable citations.';
+    'Hello! This is Roneira AI, ready to search your uploaded documents and answer from them, with the pages to check.';
 
 function createWelcomeMessage(): ChatMessage {
     return {
@@ -117,7 +120,7 @@ const AIChat = () => {
     });
     const [inputValue, setInputValue] = useState('');
     const [isLoading, setIsLoading] = useState(false);
-    const [searchableCount, setSearchableCount] = useState(0);
+    const [searchableCount, setSearchableCount] = useState<number | 'unknown' | null>(null);
     const [detailedMode, setDetailedMode] = useState(false);
     const [expandedRefs, setExpandedRefs] = useState<string[]>([]);
     const [settingsOpen, setSettingsOpen] = useState(false);
@@ -190,7 +193,7 @@ const AIChat = () => {
             });
             setSearchableCount(response.data?.total ?? 0);
         } catch {
-            // Non-blocking: the count is informational.
+            setSearchableCount('unknown');
         }
     }, []);
 
@@ -223,7 +226,7 @@ const AIChat = () => {
             const url = window.URL.createObjectURL(new Blob([response.data]));
             const link = document.createElement('a');
             link.href = url;
-            link.download = filename || `${docId}`;
+            link.download = filename;
             document.body.appendChild(link);
             link.click();
             link.remove();
@@ -330,11 +333,9 @@ const AIChat = () => {
         );
     };
 
-    const copyToClipboard = (text: string) => {
-        navigator.clipboard
-            ?.writeText(text)
-            .then(() => toast.success('Copied to clipboard'))
-            .catch(() => toast.error('Could not copy to clipboard'));
+    const copyToClipboard = async (text: string) => {
+        if (await copyText(text)) toast.success('Copied to clipboard');
+        else toast.error('Could not copy. Select the text and copy it yourself.');
     };
 
     const regenerateResponse = async (messageId: string) => {
@@ -392,13 +393,19 @@ const AIChat = () => {
 
     const handleClearChat = () => {
         // Not awaited: the server first finishes any answer it is still writing, and
-        // the new conversation has its own session. Failing leaves only old memory.
-        apiClient.delete(`/memory/${sessionId}`).catch(() => undefined);
+        // the new conversation has its own session.
+        apiClient.delete(`/memory/${sessionId}`).then(
+            () => toast.success('Conversation cleared'),
+            (error) =>
+                toast.error(
+                    'Cleared on this page, but the server may keep the conversation until it ' +
+                        `restarts. ${extractErrorMessage(error)}`,
+                ),
+        );
         clearChatSession(getSafeSessionStorage(), userId);
         setExpandedRefs([]);
         setSessionId(newId());
         setMessages([createWelcomeMessage()]);
-        toast.success('Conversation cleared');
     };
 
     const handleFeedback = async (messageId: string, isPositive: boolean) => {
@@ -468,14 +475,14 @@ const AIChat = () => {
                                 </Box>
                             </Typography>
                             <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                                {searchableCount} documents available · Chat history lasts only for
+                                {searchableLabel(searchableCount)} · Chat history lasts only for
                                 the current server process and clears on server restart.
                             </Typography>
                         </Box>
                     </Box>
 
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                        <Tooltip title="Detailed context (8 chunks vs 3)">
+                        <Tooltip describeChild title="Detailed context (8 chunks vs 3)">
                             <Chip
                                 label={detailedMode ? 'Detailed (8 chunks)' : 'Concise (3 chunks)'}
                                 onClick={() => setDetailedMode((prev) => !prev)}
@@ -611,33 +618,15 @@ const AIChat = () => {
                                                         flexWrap: 'wrap',
                                                     }}
                                                 >
-                                                    <Chip
-                                                        size="small"
-                                                        variant="outlined"
-                                                        color={
-                                                            message.grounded ? 'success' : 'warning'
-                                                        }
-                                                        icon={
-                                                            message.grounded ? (
-                                                                <VerifiedUser
-                                                                    sx={{ fontSize: 14 }}
-                                                                />
-                                                            ) : (
-                                                                <WarningAmber
-                                                                    sx={{ fontSize: 14 }}
-                                                                />
-                                                            )
-                                                        }
-                                                        label={
-                                                            message.grounded
-                                                                ? 'Grounded in your documents'
-                                                                : message.references?.length
-                                                                  ? 'No answer written'
-                                                                  : 'Not supported by your documents'
-                                                        }
+                                                    <AnswerBasisChip
+                                                        grounded={message.grounded}
+                                                        hasSources={Boolean(
+                                                            message.references?.length,
+                                                        )}
+                                                        documents="your documents"
                                                     />
                                                     {message.embeddingsAreReal === false && (
-                                                        <Tooltip title="No embedding model is loaded, so search is matching keywords rather than meaning. Paraphrased questions may miss the right passage.">
+                                                        <Tooltip describeChild title="No embedding model is loaded, so search is matching keywords rather than meaning. Paraphrased questions may miss the right passage.">
                                                             <Chip
                                                                 size="small"
                                                                 variant="outlined"
@@ -675,6 +664,14 @@ const AIChat = () => {
                                                     <Description sx={{ fontSize: 16 }} />
                                                     Sources ({message.references.length})
                                                 </Typography>
+                                                {message.embeddingsAreReal && (
+                                                    <Typography
+                                                        variant="caption"
+                                                        color="text.secondary"
+                                                    >
+                                                        {SOURCE_ORDER_NOTE}
+                                                    </Typography>
+                                                )}
 
                                                 <Box
                                                     sx={{
@@ -733,8 +730,7 @@ const AIChat = () => {
                                                                             color: 'text.primary',
                                                                         }}
                                                                     >
-                                                                        {ref.filename ??
-                                                                            'Unknown document'}
+                                                                        {ref.filename ?? UNNAMED_DOCUMENT}
                                                                     </Typography>
                                                                     {ref.page_number !== null &&
                                                                         ref.page_number !==
@@ -753,8 +749,10 @@ const AIChat = () => {
                                                                             color: 'text.secondary',
                                                                         }}
                                                                     >
-                                                                        {Math.round(ref.score * 100)}
-                                                                        % match
+                                                                        {similarityLabel(
+                                                                            ref.score,
+                                                                            message.embeddingsAreReal,
+                                                                        )}
                                                                     </Typography>
                                                                 </Box>
                                                                 <Box
@@ -766,13 +764,12 @@ const AIChat = () => {
                                                                     <Tooltip title="Download Document">
                                                                         <IconButton
                                                                             size="small"
-                                                                            aria-label={`Download ${ref.filename ?? ref.document_id}`}
+                                                                            aria-label={`Download ${ref.filename ?? UNNAMED_DOCUMENT}`}
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
                                                                                 handleDownload(
                                                                                     ref.document_id,
-                                                                                    ref.filename ??
-                                                                                        ref.document_id,
+                                                                                    ref.filename ?? UNNAMED_DOCUMENT,
                                                                                 );
                                                                             }}
                                                                             sx={{
@@ -1069,21 +1066,6 @@ const AIChat = () => {
                     color={modelDisplay.isDegraded ? 'warning' : 'primary'}
                     sx={{ alignSelf: 'flex-start', mb: 2.5 }}
                 />
-
-                <Typography variant="body2" sx={{ color: 'text.secondary', mb: 0.5 }}>
-                    Session ID
-                </Typography>
-                <Typography
-                    variant="caption"
-                    sx={{
-                        color: 'primary.main',
-                        fontFamily: 'monospace',
-                        wordBreak: 'break-all',
-                        mb: 2,
-                    }}
-                >
-                    {sessionId}
-                </Typography>
 
                 <Alert severity="info" sx={{ mb: 2 }}>
                     Chat history lasts only for the current server process and clears on server

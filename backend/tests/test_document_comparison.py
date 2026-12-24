@@ -373,7 +373,7 @@ class TestComparisonEndpoint:
         )
 
         assert response.status_code == 404
-        assert "missing-a" in response.json()["detail"]
+        assert "to compare was not found" in response.json()["detail"]
 
     def test_another_users_document_cannot_be_compared(
         self, client, auth_headers, admin_headers

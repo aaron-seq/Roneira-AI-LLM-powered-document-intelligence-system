@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
-import test from 'node:test';
+import { test } from 'vitest';
 import {
     contrastRatio,
     meetsWcagAA,
     palette,
     relativeLuminance,
 } from '../../src/styles/palette.ts';
+import { theme } from '../../theme.ts';
 
 test('relativeLuminance and contrastRatio match WCAG 2.1 reference bounds', () => {
     assert.equal(relativeLuminance('#000000'), 0);
@@ -27,31 +27,29 @@ for (const token of ['vellum', 'graphite', 'ochre', 'oxide', 'amber', 'moss', 's
     }
 }
 
-test('primary contrastText (ink) on ochre achieves >= 4.5:1 while white/vellum fails', () => {
-    const darkOnOchre = contrastRatio(palette.ink, palette.ochre);
-    const vellumOnOchre = contrastRatio(palette.vellum, palette.ochre);
-    assert.ok(darkOnOchre >= 4.5, `Expected ink on ochre >= 4.5:1, got ${darkOnOchre.toFixed(2)}:1`);
-    assert.ok(vellumOnOchre < 4.5, `Expected vellum on ochre < 4.5:1, got ${vellumOnOchre.toFixed(2)}:1`);
-});
+for (const color of ['primary', 'secondary', 'success', 'warning', 'error', 'info']) {
+    test(`the theme's text on ${color} meets WCAG AA`, () => {
+        const { main, contrastText } = theme.palette[color];
+        const ratio = contrastRatio(contrastText, main);
+        assert.ok(ratio >= 4.5, `got ${ratio.toFixed(2)}:1 for ${contrastText} on ${main}`);
+    });
+}
 
-test('secondary contrastText (ink) on slate achieves >= 4.5:1', () => {
-    const darkOnSlate = contrastRatio(palette.ink, palette.slate);
-    assert.ok(darkOnSlate >= 4.5, `Expected ink on slate >= 4.5:1, got ${darkOnSlate.toFixed(2)}:1`);
-});
+for (const text of ['primary', 'secondary']) {
+    for (const surface of ['default', 'paper']) {
+        test(`the theme's ${text} text meets WCAG AA on its ${surface} background`, () => {
+            const ratio = contrastRatio(
+                theme.palette.text[text],
+                theme.palette.background[surface],
+            );
+            assert.ok(ratio >= 4.5, `got ${ratio.toFixed(2)}:1`);
+        });
+    }
+}
 
 test('warning (amber) and error (oxide) are distinct palette colors', () => {
     assert.notEqual(palette.amber.toLowerCase(), palette.oxide.toLowerCase());
 });
-
-// theme.ts is written for Vite's resolver; point Node at the same two files.
-const forNode = {
-    './src/styles/palette': './src/styles/palette.ts',
-    '@mui/material/styles': '@mui/material/node/styles/index.js',
-};
-registerHooks({
-    resolve: (specifier, context, next) => next(forNode[specifier] ?? specifier, context),
-});
-const { theme } = await import('../../theme.ts');
 
 // MUI's default hover is the darkened colour, where ink drops below 4.5:1.
 for (const [component, slot, selector] of [

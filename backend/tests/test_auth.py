@@ -175,7 +175,7 @@ class TestTokenIntegrity:
         assert response.status_code == 401, response.text
 
     @pytest.mark.parametrize("token", ["ÿÿÿ.ÿÿÿ.ÿÿÿ", "ä.ö.ü", "\x00.\x00.\x00"])
-    def test_non_ascii_is_rejected_at_the_service(self, app, token):
+    def test_non_ascii_is_rejected_at_the_service(self, client, app, token):
         """Verified below HTTP, where such a token can actually arrive.
 
         An HTTP header cannot carry these bytes, so the API cannot be the test

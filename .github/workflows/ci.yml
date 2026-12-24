@@ -342,6 +342,14 @@ jobs:
           wait_for ready 180
           docker rm -f roneira-ci
 
+      # The frontend job builds with every file present; this image copies some.
+      - name: The frontend image builds and calls /api on its own origin
+        run: |
+          docker buildx build --load -f Dockerfile.frontend -t roneira-frontend:ci .
+          docker run --rm roneira-frontend:ci sh -c '
+            cd /usr/share/nginx/html && test -f index.html &&
+            grep -rqF /documents/upload . && ! grep -rF localhost:8000 .'
+
       - name: Build the image with the models inside
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
