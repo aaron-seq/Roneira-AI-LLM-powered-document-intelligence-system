@@ -45,7 +45,7 @@ changes to the tables need a [migration](migrations/README.md).
 |---|---|
 | `backend/tests/` | The real app with a temporary database and folders. At least 70% of the lines must be covered |
 | `tests/` | The tools in `research/` |
-| `tests/frontend/` | The logic behind the web pages, with Node's own test runner. The pages themselves are not tested |
+| `tests/frontend/` | The web pages and the logic behind them, with Vitest. Only the network is replaced |
 
 Tests that need Tesseract or a search model are skipped where it is missing; CI has Tesseract. Say in the pull request what
 was skipped. Use made-up data, and never weaken a check to make it pass.
@@ -58,7 +58,7 @@ Nobody works on these yet. Open an issue that says which one you take, so that t
 |---|---|---|
 | Read scans in other languages | `backend/common/ocr.py`, `backend/core/config.py` | A setting names the Tesseract languages, a missing language is reported at startup, and English stays the default |
 | Search documents by name on the server | `list_documents` in `backend/api/routers/documents.py`, `src/pages/Dashboard/` | A name filter also finds documents that the page has not loaded |
-| Save a comparison as Markdown | `backend/services/document_comparison.py`, `src/pages/DocumentViewer/` | The file lists each change with its page, and text from the documents cannot break the format |
+| Save a comparison from the document page | `src/pages/DocumentViewer/`, `src/api/documents.ts` | A button next to the result saves the Markdown that `GET /api/documents/compare?fmt=markdown` already returns, and a page test covers it |
 | Dark mode | `src/styles/palette.ts`, `src/styles/globalStyles.ts` | The page follows the system setting, and `theme-contrast.test.mjs` covers both |
 | Measure search on your own documents | `scripts/eval_retrieval.py` | The script reads a folder and a file with questions, and the sample questions stay the default |
 | Find bank account numbers (IBAN) in the personal-data check | `build_insights` in `backend/services/document_insights.py` | Numbers with a valid checksum are counted, others are not |
