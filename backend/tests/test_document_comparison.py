@@ -13,7 +13,11 @@ from docx import Document as DocxDocument
 
 from backend.common.helpers import extract_text_from_file
 from backend.services import document_comparison
-from backend.services.document_comparison import compare_documents, split_paragraphs
+from backend.services.document_comparison import (
+    compare_documents,
+    compare_in_turn,
+    split_paragraphs,
+)
 from backend.tests.conftest import pdf_with_lines
 
 CONTRACT_V1 = (
@@ -233,6 +237,22 @@ class TestLongComparisons:
         assert [change["right"] for change in result["changes"]] == [["status 9,failed"]]
         assert result["unchanged_paragraphs"] == 6_000
 
+    def test_a_long_table_with_few_different_lines_is_compared(self):
+        left = [f"line {number * 7919 % 110}" for number in range(30_000)]
+        right = [
+            "changed" if number % 3_000 == 1 else line for number, line in enumerate(left)
+        ]
+        result = compare_documents("\n".join(left), "\n".join(right))
+        assert (result["changed"], result["added"], result["removed"]) == (10, 0, 0)
+
+    def test_many_short_lines_are_put_together_quickly(self):
+        """Adding each to the text so far took minutes, before any time limit."""
+        text = "One clause.\n\n" + "a\n\n" * 400_000
+        started = time.monotonic()
+        (paragraph,) = split_paragraphs(text)
+        assert time.monotonic() - started < 5
+        assert paragraph.text == "One clause." + " a" * 400_000
+
     def test_a_comparison_that_takes_too_long_says_so(
         self, client, auth_headers, monkeypatch
     ):
@@ -356,7 +376,7 @@ class TestComparisonEndpoint:
             threads.append(threading.current_thread().name)
             return compare_documents(left_text, right_text)
 
-        monkeypatch.setattr("backend.api.routers.documents.compare_documents", spy)
+        monkeypatch.setattr(document_comparison, "compare_documents", spy)
         document_id = _upload(client, auth_headers, "threaded.txt", CONTRACT_V1)
 
         response = client.get(
@@ -367,6 +387,27 @@ class TestComparisonEndpoint:
 
         assert response.status_code == 200, response.text
         assert threads == ["compare_0"]
+
+    @pytest.mark.asyncio
+    async def test_one_user_cannot_keep_the_others_waiting(self, monkeypatch):
+        import asyncio
+        import threading
+
+        may_end = threading.Event()
+
+        def compare(left_text, _right_text):
+            assert left_text == "short" or may_end.wait(10)
+            return {"text": left_text}
+
+        monkeypatch.setattr(document_comparison, "compare_documents", compare)
+        long = [asyncio.create_task(compare_in_turn("ann", "long", "")) for _ in range(5)]
+        await asyncio.sleep(0)
+        try:
+            result = await asyncio.wait_for(compare_in_turn("ben", "short", ""), 5)
+        finally:
+            may_end.set()
+            assert await asyncio.gather(*long) == [{"text": "long"}] * 5
+        assert result == {"text": "short"}
 
     def test_the_literal_path_is_not_read_as_a_document_id(self, client, auth_headers):
         """`/compare` must not be matched by `/{document_id}`.

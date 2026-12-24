@@ -692,20 +692,26 @@ class TestMidFlightDeletion:
             assert failures == {"get": 0, "mark_failed": 0}
             assert not library.processor._in_flight
 
+    @pytest.mark.parametrize("keep_the_file", [True, False])
     async def test_a_finished_document_stays_finished_when_the_database_fails(
-        self, open_library, monkeypatch
+        self, open_library, monkeypatch, keep_the_file
     ):
         monkeypatch.setattr(document_processor, "RETRY_DELAYS", (0,))
         async with open_library() as library:
+            monkeypatch.setattr(
+                library.processor.settings, "retain_source_files", keep_the_file
+            )
             get, save_index = library.repository.get, library.repository.save_index
+            step = "get" if keep_the_file else "clear_storage_path"
+            works = getattr(library.repository, step)
 
             async def fail_once(*_args, **_kwargs):
-                monkeypatch.setattr(library.repository, "get", get)
+                monkeypatch.setattr(library.repository, step, works)
                 raise RuntimeError("database is locked")
 
             async def save_then_lose(*args, **kwargs):
                 saved = await save_index(*args, **kwargs)
-                monkeypatch.setattr(library.repository, "get", fail_once)
+                monkeypatch.setattr(library.repository, step, fail_once)
                 return saved
 
             monkeypatch.setattr(library.repository, "save_index", save_then_lose)
@@ -714,6 +720,7 @@ class TestMidFlightDeletion:
 
             document = await get("doc", owner_id="owner")
             assert document.status.value == "completed"
+            assert bool(document.storage_path) == keep_the_file
             assert updates[-1]["status"] == "completed"
 
     async def test_a_database_that_stays_away_does_not_break_the_caller(

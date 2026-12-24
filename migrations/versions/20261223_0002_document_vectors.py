@@ -62,3 +62,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index(op.f("ix_document_vectors_owner_id"), table_name="document_vectors")
     op.drop_table("document_vectors")
+    # The older version leaves deleted text in the file, so the next start of this
+    # one has to rewrite it again (``DatabaseManager.vacuum``).
+    if op.get_context().dialect.name == "sqlite":
+        op.execute("PRAGMA user_version=0")

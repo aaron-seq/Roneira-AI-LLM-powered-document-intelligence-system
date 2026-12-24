@@ -125,6 +125,18 @@ class TestReplacementText:
         )
         assert response.status_code == 200, response.text
 
+    def test_the_metadata_has_a_limit(self, client, auth_headers):
+        """Every search result repeats it."""
+        answers = [
+            client.post(
+                "/api/documents/some-id/index",
+                headers=auth_headers,
+                json={"metadata": {"note": "é" * length}},
+            ).status_code
+            for length in (9_000, 11_000)
+        ]
+        assert answers == [404, 422]
+
     def test_it_has_the_limit_of_an_uploaded_text(self, client, auth_headers):
         response = client.post(
             "/api/documents/some-id/index",

@@ -48,10 +48,10 @@ Changes that people who use or run Roneira will notice. The format follows
   memory (Linux) and text, two to four files at a time. The others show as queued ([#76]).
 - A question about a document of yours that is not ready, or that failed, gets 409.
 - Request bodies other than uploads are limited to 10 MB. Search queries are limited to 10,000 characters.
-- Comparisons and `POST /api/documents/{id}/index` count towards `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. Comparisons take
-  turns, and one that takes longer than about 10 seconds is refused.
+- Comparisons and `POST /api/documents/{id}/index` count towards `RATE_LIMIT_EXPENSIVE_PER_MINUTE`. A user's
+  comparisons run one after the other, and one that takes longer than about 10 seconds is refused.
 - In `POST /api/documents/{id}/index`, `chunk_overlap` may be at most half of `chunk_size`, and `content` may have at most
-  5,000,000 characters. Lists and objects in a JSON body may be nested about 20 levels deep.
+  5,000,000 characters, `metadata` 10,000. Lists and objects in a JSON body may be nested about 20 levels deep.
 - The document WebSocket closes when the token expires, and one address can have 50 connections.
 - Names of uploaded files may not hold control characters.
 - Regenerating an earlier answer removes the later turns, after asking ([#63]).
@@ -94,8 +94,10 @@ Changes that people who use or run Roneira will notice. The format follows
 - The production Compose file passes on every documented setting. It silently dropped 16 of them.
 - The details of a document show amounts such as "$1.2M" whole (it said "$1"), dates such as "1 February 2027", and phone
   numbers and links as they are written.
-- Without a network, search models that are already on the machine load in seconds. It took minutes ([#49]).
-- Without a search model, every passage that has a word of the question is considered ([#96]).
+- Without a network, search models that are already on the machine load in seconds, and without them the server is ready in
+  about half a minute. Both took minutes ([#49]).
+- Without a search model, every passage that has a word of the question is considered ([#96]). Words with accents and in
+  other alphabets count too.
 - `DATABASE_URL` options that the driver cannot use, such as `application_name`, are named in the startup error.
 - Chat: the settings reach the model, a late answer cannot land in another chat, and an answer is never marked as based on
   your documents when the model failed ([#61], [#63], [#77]).
@@ -104,8 +106,8 @@ Changes that people who use or run Roneira will notice. The format follows
 - Chat stays on screen when you visit another page, and an answer that was written meanwhile is there when you return
   ([#87]).
 - `/api/health` notices when Ollama starts or stops, and says why it cannot be used ([#77]).
-- Uploads have no time limit in the browser and go on when you open another page. A brief outage no longer signs you out, signing out counts for every tab, and
-  errors show the server's reason ([#83], [#87]).
+- Uploads have no time limit in the browser and go on when you open another page. A brief outage no longer signs you out,
+  signing out counts for every tab, and errors show the server's reason ([#83], [#87]).
 - The web app works over plain HTTP on a local network ([#90]).
 - Document lists load without reading every document's text ([#81]).
 - With SQLite, a write waits up to 30 seconds for others. With many users at once, a delete could fail after 5.
@@ -115,7 +117,7 @@ Changes that people who use or run Roneira will notice. The format follows
 - Long file names wrap, and with reduced motion switched on, Escape closes the menu on a phone and nothing goes on moving
   ([#84]).
 - The chat message box stays within reach on small phones, and text contrast meets WCAG AA ([#84]).
-- After someone else signs in, no message on screen names files of the person before.
+- After you sign out, no message on screen names your files.
 - Every dashboard panel shows recorded data ([#88]).
 - The research tools: nDCG stays at or below 1 (thanks to [feiiiiii5](https://github.com/feiiiiii5)), and generated data sets
   and the ontology handle edge cases ([#89]).

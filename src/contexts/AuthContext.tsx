@@ -181,6 +181,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const logout = useCallback(() => {
         signOutOfEveryTab(localStorage);
         clearAllChatSessions(safeSessionStorage());
+        // Messages can name files.
+        toast.dismiss();
         setUser(null);
         setError(null);
         setSessionError(null);

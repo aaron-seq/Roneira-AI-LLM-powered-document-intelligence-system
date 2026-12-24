@@ -238,6 +238,26 @@ class TestHybridRanking:
         # A caller who sets the minimum score also gets passages without the word.
         assert len(found.results) == (1 if min_score is None else 5)
 
+    @pytest.mark.parametrize(
+        ("question", "text"),
+        [
+            ("Welche Größe hat es?", "Die GRÖSSE: 120 m²."),
+            # The same letters, as some PDF files and macOS write them.
+            ("Größe", "Die Gro\u0308ße: 120 m²."),
+            ("Когда срок аренды?", "Срок аренды истекает 31 марта."),
+            ("किराया कितना है?", "मासिक किराया: 500"),
+        ],
+    )
+    async def test_words_of_other_languages_are_whole_words(
+        self, open_library, question, text
+    ):
+        async with open_library(model=None) as library:
+            await library.add("wanted", text)
+            # Shares only the letters "gr" with the question.
+            await library.add("other", "Das grüne Tor.")
+            found = await library.retrieval.retrieve(question, owner_id="owner")
+        assert [result.document_id for result in found.results] == ["wanted"]
+
     async def test_ranking_for_a_long_query_does_not_stop_other_requests(
         self, open_library, monkeypatch
     ):

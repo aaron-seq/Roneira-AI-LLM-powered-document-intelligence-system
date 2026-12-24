@@ -14,14 +14,16 @@ moved; a word diff loses the context needed to see what a change means.
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import re
 import time
+import weakref
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import takewhile
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from backend.common.helpers import PAGE_MARKER, iter_pages
 from backend.utils.exceptions import AppError
@@ -48,8 +50,10 @@ MAX_SECONDS = 10
 #: never misses one.
 MAX_PAIRS = 1_000_000
 
-#: Comparisons take turns, and none of the threads that searches need.
-comparison_thread = ThreadPoolExecutor(1, thread_name_prefix="compare")
+# Not the default pool: search and the database use that one.
+_threads = ThreadPoolExecutor(2, thread_name_prefix="compare")
+#: One for each user who compares. Weak, so a lock goes away with its last use.
+_turns: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 _PARAGRAPH_SPLIT = re.compile(r"\n\s*\n")
 _WHITESPACE = re.compile(r"\s+")
@@ -100,7 +104,8 @@ def split_paragraphs(content: str, by_line: bool = False) -> List[Paragraph]:
     ``content`` is the stored text, still carrying its ``--- Page N ---``
     markers; those drive the page numbers and are not themselves compared.
     """
-    paragraphs: List[Paragraph] = []
+    #: The page and the pieces of each paragraph.
+    paragraphs: List[Tuple[Optional[int], List[str]]] = []
 
     for page_number, page_text in iter_pages(content):
         blocks = page_text.splitlines() if by_line else _PARAGRAPH_SPLIT.split(page_text)
@@ -112,13 +117,13 @@ def split_paragraphs(content: str, by_line: bool = False) -> List[Paragraph]:
             if (
                 len(body) < MIN_PARAGRAPH_CHARS
                 and previous is not None
-                and previous.page == page_number
+                and previous[0] == page_number
             ):
-                previous.text += f" {body}"
+                previous[1].append(body)
             else:
-                paragraphs.append(Paragraph(text=body, page=page_number))
+                paragraphs.append((page_number, [body]))
 
-    return paragraphs
+    return [Paragraph(text=" ".join(parts), page=page) for page, parts in paragraphs]
 
 
 class ComparisonTooLong(AppError):
@@ -133,21 +138,22 @@ class ComparisonTooLong(AppError):
 
 
 class _LimitedMatcher(difflib.SequenceMatcher):
-    """A matcher that gives up after about ``MAX_SECONDS``.
+    """A matcher that gives up at ``deadline``.
 
     One search for the longest match looks at every pair of equal lines, and
     there can be as many searches as lines.
     """
 
-    def __init__(self, a: List[str], b: List[str]) -> None:
-        self._deadline = time.monotonic() + MAX_SECONDS
+    def __init__(self, a: List[str], b: List[str], deadline: float) -> None:
+        self._deadline = deadline
         repeats = Counter(b)
         pairs = sum(repeats[line] for line in a)
         super().__init__(a=a, b=b, autojunk=pairs > MAX_PAIRS)
         if self.autojunk:
             # Without the frequent lines, which difflib has just left out.
             pairs = sum(len(self.b2j.get(line, ())) for line in a)
-        if pairs > 5 * MAX_PAIRS:
+        # More take longer than MAX_SECONDS, and difflib cannot be stopped at first.
+        if pairs > 15 * MAX_PAIRS:
             raise ComparisonTooLong()
 
     def find_longest_match(self, *args: Any, **kwargs: Any) -> difflib.Match:
@@ -172,6 +178,7 @@ def compare_documents(left_content: str, right_content: str) -> Dict[str, Any]:
     Raises:
         ComparisonTooLong: when it would take longer than ``MAX_SECONDS``.
     """
+    deadline = time.monotonic() + MAX_SECONDS
     # Both the same way, or equal text would look different.
     by_line = not (_marks_paragraphs(left_content) and _marks_paragraphs(right_content))
     left = split_paragraphs(left_content, by_line)
@@ -182,7 +189,7 @@ def compare_documents(left_content: str, right_content: str) -> Dict[str, Any]:
     a, b = [p.text for p in left], [p.text for p in right]
     start = _shared_start(a, b)
     end = _shared_start(a[start:][::-1], b[start:][::-1])
-    matcher = _LimitedMatcher(a[start : len(a) - end], b[start : len(b) - end])
+    matcher = _LimitedMatcher(a[start : len(a) - end], b[start : len(b) - end], deadline)
 
     changes: List[Change] = []
     unchanged = start + end
@@ -225,3 +232,16 @@ def compare_documents(left_content: str, right_content: str) -> Dict[str, Any]:
         "similarity": round((2 * unchanged / total) if total else 1.0, 4),
         "truncated": truncated,
     }
+
+
+async def compare_in_turn(
+    owner_id: str, left_content: str, right_content: str
+) -> Dict[str, Any]:
+    """Compare in a thread, one at a time for each user.
+
+    Whoever starts many long comparisons waits for them alone.
+    """
+    async with _turns.setdefault(owner_id, asyncio.Lock()):
+        return await asyncio.get_running_loop().run_in_executor(
+            _threads, compare_documents, left_content, right_content
+        )

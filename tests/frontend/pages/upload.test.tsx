@@ -172,12 +172,12 @@ test('the next person sends none of your files and does not see their names', as
     await waitFor(() => expect(server.uploaded()).toHaveLength(3));
 
     fireEvent.click(screen.getByLabelText('Sign out'));
+    const names = () => document.body.textContent?.match(/\b[a-d]\.txt/g);
+    await waitFor(() => expect(names()).toBeNull());
     await user.type(await screen.findByLabelText(/Username/), 'ben');
     await user.type(screen.getByLabelText(/Password/), 'secret');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
     await screen.findByLabelText('Sign out');
-    const names = () => document.body.textContent?.match(/\b[a-d]\.txt/g);
-    await waitFor(() => expect(names()).toBeNull());
 
     vi.useFakeTimers();
     slow.send({});

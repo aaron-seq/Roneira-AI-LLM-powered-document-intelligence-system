@@ -137,6 +137,7 @@ const AIChat = () => {
     const [components, setComponents] = useState<Record<string, HealthComponent>>({});
 
     const conversationRef = useRef<HTMLDivElement>(null);
+    const pageRef = useRef<HTMLDivElement>(null);
     const questionRef = useRef<HTMLTextAreaElement>(null);
     const hydratedUserRef = useRef<string | undefined>(userId);
 
@@ -300,6 +301,8 @@ const AIChat = () => {
         setMessages((prev) => [...prev, userMessage, assistantMessage]);
         setInputValue('');
         setIsLoading(true);
+        // On a small screen, notices can fill the window. The answer comes at the end.
+        pageRef.current?.scrollIntoView({ block: 'end' });
 
         try {
             const data = await queryLLM(
@@ -447,17 +450,18 @@ const AIChat = () => {
 
     return (
         <Box
+            ref={pageRef}
             sx={{
                 display: 'flex',
                 flexDirection: 'column',
                 height: { xs: 'calc(100dvh - 88px)', md: 'calc(100dvh - 108px)' },
                 // On a small screen the notices, some messages and the question box need
-                // more room than this. Then the page scrolls.
+                // more room than this. Then the page scrolls, and the box stays in view.
                 minHeight: 'min-content',
                 bgcolor: palette.ink,
                 border: `1px solid ${palette.rule}`,
                 borderRadius: 1.5,
-                overflow: 'hidden',
+                overflow: 'clip',
             }}
         >
             {/* Header */}
@@ -477,7 +481,7 @@ const AIChat = () => {
                         flexWrap: 'wrap',
                     }}
                 >
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flex: '1 1 280px' }}>
                         <IconButton
                             aria-label="Back to dashboard"
                             onClick={() => navigate('/dashboard')}
@@ -494,8 +498,8 @@ const AIChat = () => {
                                 </Box>
                             </Typography>
                             <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                                {searchableLabel(searchableCount)} · Chat history lasts only for
-                                the current server process and clears on server restart.
+                                {searchableLabel(searchableCount)} · This conversation lasts
+                                until the server restarts.
                             </Typography>
                         </Box>
                     </Box>
@@ -967,6 +971,9 @@ const AIChat = () => {
             {/* Input Area */}
             <Box
                 sx={{
+                    position: 'sticky',
+                    bottom: 0,
+                    zIndex: 1,
                     p: 2,
                     borderTop: `1px solid ${palette.rule}`,
                     bgcolor: palette.inkSunken,
@@ -1109,8 +1116,7 @@ const AIChat = () => {
                 />
 
                 <Alert severity="info" sx={{ mb: 2 }}>
-                    Chat history lasts only for the current server process and clears on server
-                    restart.
+                    This conversation lasts until the server restarts.
                 </Alert>
 
                 <Box sx={{ mt: 'auto', display: 'flex', flexDirection: 'column', gap: 1 }}>

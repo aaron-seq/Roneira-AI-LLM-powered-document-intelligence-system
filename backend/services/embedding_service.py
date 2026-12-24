@@ -19,7 +19,7 @@ from backend.observability.metrics import get_metrics
 logger = logging.getLogger(__name__)
 
 #: Word-ish tokens for the lexical fallback vectorizer.
-_TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
+_TOKEN_PATTERN = re.compile(r"[^\W_]+")
 
 #: ``True``/``False`` once the import has been attempted, ``None`` before.
 #:
@@ -78,7 +78,7 @@ def _load_sentence_transformers() -> bool:
     return _SENTENCE_TRANSFORMERS_AVAILABLE
 
 
-def _hub_answers() -> bool:
+def _hub_answers(timeout: float = 3) -> bool:
     """Whether huggingface.co, or the mirror set in HF_ENDPOINT, hands out files.
 
     Asks for a file, because the front page can answer while the files do not. A
@@ -92,7 +92,7 @@ def _hub_answers() -> bool:
         "/resolve/main/config.json"
     )
     try:
-        status = get_session().head(url, timeout=3).status_code
+        status = get_session().head(url, timeout=timeout).status_code
     except Exception:
         return False
     # 429: the library would wait for minutes until it may ask again.
@@ -105,12 +105,18 @@ def load_model(model_class: Any, name: str) -> Any:
     The library asks the hub for a newer version even when it has the files, and
     without a network it retries for minutes. It cannot simply use its files
     first: when some are missing, it can build a different model from the rest.
+
+    Raises:
+        Exception: when the model is not here and the hub does not answer.
     """
     if not _hub_answers():
         try:
             return model_class(name, local_files_only=True)
         except Exception as exc:
             logger.info("Could not load '%s' from this machine: %s", name, exc)
+            # It may only be slow.
+            if not _hub_answers(timeout=10):
+                raise
     return model_class(name)
 
 

@@ -132,6 +132,24 @@ class TestOneFile:
         assert most < 10 * len(data)
 
     @pytest.mark.asyncio
+    async def test_a_large_text_file_is_read_in_the_process(self, tmp_path, monkeypatch):
+        """Decoding it can take seconds, in which the server would not answer."""
+        from backend.common import extraction
+
+        started = []
+        start = extraction._start
+        monkeypatch.setattr(
+            extraction, "_start", lambda *args: started.append(1) or start(*args)
+        )
+        for size, processes in ((1_000, 0), (extraction.MAX_TEXT_FILE_BYTES + 1, 1)):
+            path = tmp_path / f"{size}.txt"
+            path.write_bytes(b"\x81" * size)
+            text, metadata = await extraction.extract_text_from_file(str(path))
+            assert text == "\ufffd" * size
+            assert metadata["unreadable_characters"] == size
+            assert len(started) == processes
+
+    @pytest.mark.asyncio
     async def test_too_much_text_is_refused_and_not_cut(self, tmp_path):
         from backend.common.helpers import MAX_TEXT_CHARS
 
@@ -239,14 +257,16 @@ class TestOneFile:
         """An error in a parser can quote the whole file."""
         from backend.common import extraction
 
-        # Not a document, so python-docx names what it found instead.
         monkeypatch.setattr(extraction, "MAX_LOG_BYTES", 100)
         path = tmp_path / "notes.docx"
         path.write_bytes(b"not a zip file")
         with pytest.raises(TextExtractionError):
             await extraction.extract_text_from_file(str(path))
         (message,) = [r.getMessage() for r in caplog.records if "While" in r.msg]
-        assert 0 < len(message.partition("\n")[2]) <= 100
+        shown = message.partition("\n")[2]
+        assert 0 < len(shown) <= 100
+        # The end of it, which has the reason.
+        assert "BadZipFile" in shown
 
     @requires_ocr
     def test_the_process_ends_with_the_server_and_leaves_nothing(

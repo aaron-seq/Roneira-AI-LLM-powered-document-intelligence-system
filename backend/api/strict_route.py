@@ -13,7 +13,11 @@ MAX_DEPTH = 20
 
 class _StrictRequest(Request):
     async def json(self) -> Any:
-        value = _without_nul(await super().json())
+        try:
+            value = _without_nul(await super().json())
+        except RecursionError:
+            # The parser gives up first. How deep it goes depends on the Python version.
+            raise _too_deep() from None
         try:
             json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
         except ValueError:
@@ -44,9 +48,13 @@ class StrictRoute(APIRoute):
         return checked
 
 
+def _too_deep() -> json.JSONDecodeError:
+    return json.JSONDecodeError("Values are nested too deeply", "", 0)
+
+
 def _without_nul(value: Any, depth: int = 0) -> Any:
     if depth > MAX_DEPTH:
-        raise json.JSONDecodeError("Values are nested too deeply", "", 0)
+        raise _too_deep()
     if isinstance(value, str):
         return value.replace("\x00", "")
     if isinstance(value, list):

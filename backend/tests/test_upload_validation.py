@@ -6,6 +6,7 @@ store or hold more than the size limit.
 
 from __future__ import annotations
 
+import asyncio
 import io
 from types import SimpleNamespace
 
@@ -284,14 +285,23 @@ class TestUploadEndpointRejections:
         )
         assert response.status_code == 413
 
-    def test_supported_formats_are_discoverable(self, client):
+    def test_supported_formats_are_discoverable(self, client, monkeypatch):
         """Clients should not have to guess what the server accepts."""
+        from backend.api.routers import documents
+
+        def ocr_is_available():
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            return True
+
+        # It starts tesseract, which can take seconds.
+        monkeypatch.setattr(documents, "ocr_is_available", ocr_is_available)
         response = client.get("/api/documents/formats/supported")
         assert response.status_code == 200
         body = response.json()
         assert ".pdf" in body["extensions"]
         assert body["max_file_size_mb"] > 0
-        assert isinstance(body["ocr_available"], bool)
+        assert body["ocr_available"] is True
 
     def test_accepts_latin1_and_cp1252_text_while_rejecting_control_bytes(
         self, client, app

@@ -77,7 +77,7 @@ Then you should see:
 42 searchable chunks in the index.
 ```
 
-If the search models could not be downloaded, this takes a minute or two longer and a note says that search is
+If the search models could not be downloaded, this takes about half a minute longer and a note says that search is
 keyword-only.
 
 <details>
@@ -125,7 +125,7 @@ Add `--profile observability` for Prometheus (port 9090) and Grafana (port 3001)
 
 <img src="docs/assets/demo.gif" width="860" alt="Two leases are uploaded, a question is typed, and the answer appears with its sources">
 
-<sub>Recorded in the real app. The waiting is cut: 119 seconds of processing and 21 seconds of answering, on a busy machine with four processor cores and no graphics card.</sub>
+<sub>Recorded in the real app. The waiting is cut: 182 seconds of processing and 23 seconds of answering, on a busy machine with four processor cores and no graphics card.</sub>
 
 ### Compare two documents
 

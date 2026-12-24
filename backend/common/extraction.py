@@ -49,6 +49,10 @@ MAX_SECONDS_BEFORE_LAST_PAGE = MAX_SECONDS - 60
 #: Memory of the process, and of each tesseract process that it starts.
 MAX_MEMORY_BYTES = 1536 * 1024 * 1024
 
+#: A larger text file is read in the process too, because decoding it can keep the
+#: server from answering for seconds.
+MAX_TEXT_FILE_BYTES = 1024 * 1024
+
 #: What goes from the process to the server's log. A message can quote the file, so
 #: its length has a limit as well.
 MAX_LOG_LINES = 50
@@ -83,13 +87,20 @@ class ReadingQueue:
             yield
 
 
+def _is_small_text(file_path: str) -> bool:
+    extension = os.path.splitext(file_path)[1].lower()
+    return (
+        extension in TEXT_EXTENSIONS and os.path.getsize(file_path) <= MAX_TEXT_FILE_BYTES
+    )
+
+
 async def extract_text_from_file(file_path: str) -> Tuple[str, Dict[str, Any]]:
     """Do ``helpers.extract_text_from_file`` in a process with limits.
 
-    Stops when the file is deleted. A plain text file needs no parser and is read
+    Stops when the file is deleted. A small text file needs no parser and is read
     here.
     """
-    if os.path.splitext(file_path)[1].lower() in TEXT_EXTENSIONS:
+    if _is_small_text(file_path):
         return await helpers.extract_text_from_file(file_path)
 
     given_up = threading.Event()
@@ -122,6 +133,8 @@ def _read_in_process(file_path: str, given_up: threading.Event) -> Dict[str, Any
                 _stop(process)
         notes = b""
         with suppress(FileNotFoundError), open(_log_file(folder), "rb") as log:
+            # The last ones, which say why it failed.
+            log.seek(max(0, os.path.getsize(log.name) - MAX_LOG_BYTES))
             notes = log.read(MAX_LOG_BYTES)
 
     if notes:

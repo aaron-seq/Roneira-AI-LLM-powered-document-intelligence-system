@@ -30,7 +30,7 @@ def test_a_value_that_is_not_json_is_refused(client, auth_headers, path, value):
     assert "not allowed" in response.json()["detail"][0]["ctx"]["error"]
 
 
-@pytest.mark.parametrize(("levels", "status"), [(15, 404), (30, 422), (5000, 422)])
+@pytest.mark.parametrize(("levels", "status"), [(15, 404), (30, 422), (200_000, 422)])
 def test_deeply_nested_values_are_refused(client, auth_headers, levels, status):
     """They could be stored, but a search that returns them would fail."""
     value = '{"a":' * levels + "1" + "}" * levels

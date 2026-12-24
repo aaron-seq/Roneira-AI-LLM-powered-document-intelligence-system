@@ -55,7 +55,7 @@ from backend.models.responses import (
 )
 from backend.services.auth_service import AuthService
 from backend.services.chat_service import ChatService
-from backend.services.document_comparison import compare_documents, comparison_thread
+from backend.services.document_comparison import compare_in_turn
 from backend.services.document_export import (
     render_comparison_markdown,
     render_markdown,
@@ -242,9 +242,8 @@ async def compare(
             )
         documents[side] = document
 
-    result = await asyncio.get_running_loop().run_in_executor(
-        comparison_thread,
-        compare_documents,
+    result = await compare_in_turn(
+        user.user_id,
         documents["left"].extracted_text,
         documents["right"].extracted_text,
     )

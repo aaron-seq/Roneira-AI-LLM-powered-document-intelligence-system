@@ -635,6 +635,12 @@ class TestModelsAndMigrationsDoNotDrift:
             assert result.returncode == 0, (
                 f"alembic {' '.join(arguments)}: {result.stderr}"
             )
+            with closing(sqlite3.connect(database)) as file:
+                (rewritten,) = file.execute("PRAGMA user_version").fetchone()
+                # An older version leaves deleted text in the file again, so
+                # DatabaseManager.vacuum has to run again after it.
+                assert not (arguments[0] == "downgrade" and rewritten)
+                file.execute("PRAGMA user_version = 1")
 
         assert _revision(database) is not None
 

@@ -29,26 +29,40 @@ def model(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "reachable, cached, expected",
+    "answers, cached, expected",
     [
         # The library then looks for a newer version, as it always did.
-        (True, True, [False]),
-        (True, False, [False]),
+        ([True], True, [False]),
+        ([True], False, [False]),
         # Asking the hub would only add minutes of retries.
-        (False, True, [True]),
-        # The network may be back in a moment, so the retries are worth it.
-        (False, False, [True, False]),
+        ([False], True, [True]),
+        # It was only slow, so the model can still be downloaded.
+        ([False, True], False, [True, False]),
     ],
 )
 def test_cached_files_are_used_when_the_hub_does_not_answer(
-    monkeypatch, model, reachable, cached, expected
+    monkeypatch, model, answers, cached, expected
 ):
-    monkeypatch.setattr(embedding_service, "_hub_answers", lambda: reachable)
+    monkeypatch.setattr(
+        embedding_service, "_hub_answers", lambda timeout=3: answers.pop(0)
+    )
     monkeypatch.setattr(model, "cached", cached)
 
     load_model(model, "some-model")
 
     assert model.calls == expected
+    assert answers == []
+
+
+def test_a_missing_model_does_not_wait_for_a_hub_that_never_answers(monkeypatch, model):
+    """The library would try each file again and again, for a quarter of an hour."""
+    monkeypatch.setattr(embedding_service, "_hub_answers", lambda timeout=3: False)
+    monkeypatch.setattr(model, "cached", False)
+
+    with pytest.raises(OSError, match="not in the cache"):
+        load_model(model, "some-model")
+
+    assert model.calls == [True]
 
 
 def test_a_hub_that_refuses_connections_does_not_answer(monkeypatch):

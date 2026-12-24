@@ -9,6 +9,7 @@ import asyncio
 import logging
 import math
 import re
+import unicodedata
 import weakref
 import zlib
 from collections import OrderedDict
@@ -34,12 +35,23 @@ _EMBED_BATCH = 128
 #: How often to search again when documents changed during the search.
 _ATTEMPTS = 3
 
-_WORD = re.compile(r"[a-z0-9]+(?:[-_./][a-z0-9]+)*")
+#: Letters and digits of any script, "_", and the signs that ``\w`` leaves out:
+#: accents, and the vowels of Hebrew, Arabic and the languages of India.
+_LETTERS = (
+    r"[\w\u0300-\u036f\u0591-\u05c7\u0610-\u061a\u064b-\u0670"
+    r"\u0900-\u0963\u0966-\u0dff]+"
+)
+_WORD = re.compile(rf"{_LETTERS}(?:[-./]{_LETTERS})*")
 
 
 def tokenise(text: str) -> List[str]:
-    """Lower-case words, keeping identifiers like INV-2025-1001 whole."""
-    return _WORD.findall(text.lower())
+    """Words without capitals, keeping identifiers like INV-2025-1001 whole.
+
+    The same word can be stored in different ways, for example with "ö" as one
+    character or as two.
+    """
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return [word for found in _WORD.findall(text) if (word := found.strip("_"))]
 
 
 @dataclass

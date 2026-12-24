@@ -10,7 +10,7 @@ working and why. For a failed request, search the server log for the `X-Correlat
 | Chat lists sources but writes no answer | Ollama is not running or lacks the model. Compare `ollama list` with `OLLAMA_MODEL`, and check `OLLAMA_BASE_URL`. In a container, `localhost` is the container; see [Ollama](DEPLOYMENT.md#ollama) |
 | Answers take too long or stop with a timeout | Use a smaller model in `OLLAMA_MODEL`, or raise `OLLAMA_TIMEOUT` up to 300 seconds |
 | Search finds only exact words, and `embeddings_are_real` is `false` | The search model did not load. The `embeddings` entry in `/api/health` gives the reason. The first start needs access to `huggingface.co` |
-| `/api/health/ready` stays at 503 | The search model is still being downloaded (about 180 MB), or the database cannot be reached. Without a network and without the model it takes about a minute and a half, then the API answers with keyword search |
+| `/api/health/ready` stays at 503 | The search model is still being downloaded (about 180 MB), or the database cannot be reached. Without a network and without the model it takes about half a minute, then the API answers with keyword search until it is restarted |
 | A scan or image is refused | Install Tesseract (`sudo apt-get install tesseract-ocr` or `brew install tesseract`) and restart the API. If it is not on the `PATH`, set `TESSERACT_PATH` |
 | A document is "too large or too complex to read", or stays "queued" | See [Reading files](#reading-files) below |
 | A document says that some pages were not read | See the [OCR limits](#documents) below |
@@ -65,12 +65,13 @@ working and why. For a failed request, search the server log for the `X-Correlat
 - **Word files:** headers, footers and notes are put at the end of the text. Comments, equations, charts, diagrams and
   text that was deleted with tracked changes are left out.
 - **Text files** may be in UTF-8, Windows-1252, or UTF-16 and UTF-32 with a byte order mark. A character that cannot be
-  read becomes `�`, and the document says how many there are.
+  read becomes `�`, and the document says how many there are. A damaged one can also look like a letter, such as `ÿ`.
 - **Stopping the server** gives documents in progress five seconds to finish.
 
 ### Search and answers
 
-- Without the search model, a passage must share a word with the question. Synonyms are not found.
+- Without the search model, a passage must share a word with the question. Synonyms are not found, and languages written
+  without spaces, such as Chinese, mostly find nothing.
 - `grounded: true` means that the answer was written from the listed passages, not that it is right.
 - Answers arrive in one piece and end at 1,000 tokens. A longer one is marked as cut off.
 - [Search vectors](DEPLOYMENT.md#search-vectors-upgrading-and-going-back) gives the tested library size.

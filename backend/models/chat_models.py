@@ -5,6 +5,7 @@ Pydantic models for chat completion, RAG retrieval,
 and document indexing API endpoints.
 """
 
+import json
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -14,6 +15,9 @@ from backend.core.config import get_settings
 
 #: Characters of a search query. Chat refuses a longer message too.
 MAX_QUERY_LENGTH = 10_000
+
+#: Metadata of an indexed document. Every search result repeats it.
+MAX_METADATA_CHARS = 10_000
 
 _WAITING = (
     "How many of your documents were not searched, because they are still being "
@@ -187,7 +191,13 @@ class IndexDocumentRequest(BaseModel):
         ),
         max_length=MAX_TEXT_CHARS,
     )
-    metadata: Optional[Dict[str, Any]] = Field(None, description="Optional metadata")
+    metadata: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "Returned with each search result from this document. At most "
+            f"{MAX_METADATA_CHARS:,} characters as JSON"
+        ),
+    )
     chunk_size: Optional[int] = Field(
         None, description="Chunk size; the server's when left out", ge=100, le=5000
     )
@@ -197,6 +207,15 @@ class IndexDocumentRequest(BaseModel):
         ge=0,
         le=1000,
     )
+
+    @field_validator("metadata")
+    @classmethod
+    def _limit_metadata(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if value and len(json.dumps(value, ensure_ascii=False)) > MAX_METADATA_CHARS:
+            raise ValueError(
+                f"metadata may take at most {MAX_METADATA_CHARS:,} characters"
+            )
+        return value
 
     @field_validator("content")
     @classmethod
