@@ -800,7 +800,7 @@ const DocumentViewer = () => {
                                 setComparison(null);
                             }}
                             disabled={isComparing}
-                            sx={{ minWidth: 260 }}
+                            sx={{ width: { xs: 260, sm: 360 }, minWidth: 0 }}
                         >
                             <MenuItem value="">
                                 <em>Choose a document…</em>
@@ -816,6 +816,7 @@ const DocumentViewer = () => {
                             startIcon={<CompareArrows />}
                             onClick={handleCompare}
                             disabled={!compareWith || isComparing}
+                            sx={{ flexShrink: 0 }}
                         >
                             {isComparing ? <CircularProgress size={20} /> : 'Compare'}
                         </Button>
