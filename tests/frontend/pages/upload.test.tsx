@@ -66,10 +66,34 @@ test('files added during an upload wait for their turn', async () => {
 
     await drop(file('second.txt'));
     await screen.findByText('second.txt');
+    expect(screen.queryByLabelText(/^Remove/)).toBeNull();
     slow.send({ document_id: 'first.txt' });
 
+    await screen.findByLabelText('Remove second.txt');
     await user.click(await screen.findByText('Upload 1 File'));
     await waitFor(() => expect(server.uploaded()).toEqual(['first.txt', 'second.txt']));
+});
+
+test('a file that you remove is not sent', async () => {
+    const server = uploadServer();
+    openApp('/upload');
+    await drop(file('a.txt'), file('b.txt'));
+    await user.click(await screen.findByLabelText('Remove a.txt'));
+    await user.click(await screen.findByText('Upload 1 File'));
+
+    await waitFor(() => expect(server.uploaded()).toEqual(['b.txt']));
+    expect(screen.queryByText('a.txt')).toBeNull();
+});
+
+test('the page says when the server cannot read scans, and why', async () => {
+    uploadServer({
+        'GET /documents/formats/supported': {
+            ocr_available: false,
+            ocr_reason: 'Text recognition is not installed.',
+        },
+    });
+    openApp('/upload');
+    await screen.findByText(/^Text recognition is not installed\. Scanned/);
 });
 
 test('a file that the server cannot read is refused by name', async () => {

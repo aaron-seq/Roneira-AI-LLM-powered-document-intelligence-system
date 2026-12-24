@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
-import { type ApiRequest, fail, openApp, passTime, serve, user } from './app';
+import { type ApiRequest, fail, later, openApp, passTime, serve, user } from './app';
 
 /** Holds `count` documents and lists, filters and deletes them as the API does. */
 function library(count: number, answers: Parameters<typeof serve>[0] = {}) {
@@ -109,6 +109,26 @@ test('a delete that fails says why and keeps the document', async () => {
     expect(rows()).toBe(3);
 });
 
+test('a document opens from the list and can be deleted on its page', async () => {
+    const server = library(3, {
+        'GET /documents/*': { document_id: 'd2', filename: 'file-2.pdf', status: 'completed' },
+        'GET /memory/*': { messages: [] },
+    });
+    openApp('/dashboard');
+    await user.click(await screen.findByText('file-2.pdf'));
+    await screen.findByLabelText('Ask a question about the document');
+    expect(window.location.pathname).toBe('/documents/d2');
+
+    await user.click(screen.getByText('Delete'));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete document' });
+    expect(server.to('DELETE', '/documents/d2')).toHaveLength(0);
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+    await screen.findByText('Showing 2 of 2');
+    expect(server.to('DELETE', '/documents/d2')).toHaveLength(1);
+    expect(window.location.pathname).toBe('/dashboard');
+});
+
 test('the dashboard says what is missing when the server works only in part', async () => {
     serve({
         'GET /health': {
@@ -167,6 +187,64 @@ test('an answer about one document comes from that one and says so', async () =>
     expect(screen.getByRole('log').scrollTop).toBe(700);
     expect(screen.getAllByText('Sources (1)')).toHaveLength(2);
     expect(screen.getAllByText(/similar in meaning/)).toHaveLength(1);
+});
+
+test('a second Enter does not send the question again', async () => {
+    const reply = later<object>();
+    const server = serve({
+        'GET /documents/*': { document_id: 'd1', filename: 'lease.pdf', status: 'completed' },
+        'GET /memory/*': { messages: [] },
+        'POST /chat': () => reply.answer,
+    });
+    openApp('/documents/d1');
+    const box = await screen.findByLabelText('Ask a question about the document');
+    await user.type(box, 'When does it end?{Enter}{Enter}');
+    await user.type(box, 'And the rent?{Enter}');
+    reply.send({ message: 'On 4 March.' });
+
+    await screen.findByText('On 4 March.');
+    expect(server.to('POST', '/chat')).toHaveLength(1);
+});
+
+test('another document starts without the answers and questions of the last one', async () => {
+    const late = later<object>();
+    const server = serve({
+        'GET /documents/*': ({ path }: ApiRequest) => {
+            const document_id = path.split('/').pop();
+            return { document_id, filename: `${document_id}.pdf`, status: 'completed' };
+        },
+        'GET /memory/doc-d1': {
+            messages: [
+                { role: 'user', content: 'Who signed it?' },
+                { role: 'assistant', content: 'Ann.' },
+            ],
+        },
+        'GET /memory/doc-d2': { messages: [] },
+        'POST /chat': ({ body }: ApiRequest) =>
+            (body as { document_id: string }).document_id === 'd1'
+                ? late.answer
+                : { message: 'About d2.' },
+    });
+    openApp('/documents/d1');
+    await screen.findByText('Ann.');
+    const box = await screen.findByLabelText('Ask a question about the document');
+    await user.type(box, 'When does it end?{Enter}');
+    await user.type(box, 'A draft');
+
+    act(() => {
+        window.history.pushState(null, '', '/documents/d2');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await screen.findByText('d2.pdf');
+    const next = await screen.findByLabelText('Ask a question about the document');
+    expect(next).toHaveProperty('value', '');
+    // The answer still being written for the other document does not block this one.
+    await user.type(next, 'What is this?{Enter}');
+    expect(server.to('POST', '/chat')).toHaveLength(2);
+
+    late.send({ message: 'On 4 March.' });
+    await screen.findByText('About d2.');
+    expect(screen.queryByText(/Ann\.|When does it end|On 4 March/)).toBeNull();
 });
 
 test('a document page says what is missing from the text and from earlier answers', async () => {

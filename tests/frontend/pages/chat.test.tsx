@@ -111,6 +111,27 @@ test('writing the first answer again starts the conversation over', async () => 
     await screen.findByText('Answer 1 to: First?');
 });
 
+test('writing an earlier answer again asks before the later ones are removed', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const server = chatServer();
+    openApp('/chat');
+    await ask('First?');
+    await screen.findByText('Answer 1 to: First?');
+    await ask('Second?');
+    await screen.findByText('Answer 2 to: Second?');
+
+    await user.click(screen.getAllByLabelText('Regenerate answer')[0]);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    screen.getByText('Answer 2 to: Second?');
+    expect(server.questions()).toHaveLength(2);
+
+    await user.click(screen.getAllByLabelText('Regenerate answer')[0]);
+    await waitFor(() => expect(server.questions()).toHaveLength(3));
+    expect(server.questions()[2]).toMatchObject({ message: 'First?', truncate_history_to: 0 });
+    await screen.findByText('Answer 1 to: First?');
+    expect(screen.queryByText(/Second\?/)).toBeNull();
+});
+
 test('one answer is written at a time', async () => {
     const second = later<object>();
     const replies = [{ message: 'One.' }, second.answer];
