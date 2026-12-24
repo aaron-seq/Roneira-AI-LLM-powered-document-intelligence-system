@@ -40,6 +40,8 @@ Changes that people who use or run Roneira will notice. The format follows
 - Search compares the question with every passage, and its vectors are stored in the database. ChromaDB is gone
   ([#46], [#97], [#99]).
 - The Docker image uses the CPU build of PyTorch, which leaves out about 5 GB of GPU libraries ([#49]).
+- SQLAlchemy 2.1, asyncpg 0.32, FastAPI 0.168 and newer versions of 14 other packages. Without Docker, run
+  `pip install -r requirements.txt` and `npm ci` again.
 - `docker compose up`, `npm run dev` and `python -m backend.main` open their ports on this machine only.
   `BIND_ADDRESS=0.0.0.0`, `npm run dev -- --host` and `HOST=0.0.0.0` open them to the network ([#87]).
 - `POST /api/documents/{id}/index` applies `chunk_size` and `chunk_overlap` and uses the server's values without them. New
