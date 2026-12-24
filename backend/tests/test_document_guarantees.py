@@ -81,10 +81,10 @@ class Person:
 
         return self.client.portal.call(read)
 
-    def sql(self, statement: str) -> None:
+    def sql(self, statement: str, **values) -> None:
         async def run():
             async with self.database.get_session() as session:
-                await session.execute(text(statement))
+                await session.execute(text(statement), values)
 
         self.client.portal.call(run)
 
@@ -236,7 +236,7 @@ class TestComparing:
     def test_a_refusal_names_the_file_and_not_its_id(self, client, person):
         ann = person()
         left, right = ann.upload("One clause."), ann.upload("Another clause.")
-        ann.sql(f"UPDATE documents SET extracted_text = '' WHERE id = '{right}'")
+        ann.sql("UPDATE documents SET extracted_text = '' WHERE id = :id", id=right)
 
         def detail(other):
             return client.get(
@@ -246,7 +246,7 @@ class TestComparing:
             ).json()["detail"]
 
         assert detail(right).startswith("document.txt has no extracted text")
-        assert detail("missing-id") == "Document not found."
+        assert "missing-id" not in detail("missing-id")
 
 
 class TestPersonalData:
@@ -272,6 +272,17 @@ class TestDeleting:
 
         assert response.status_code == 200
         assert not os.path.exists(document.storage_path)
+
+    def test_nobody_else_can_delete_the_text_or_the_file(self, client, person):
+        ann, ben = person("ann"), person("ben")
+        document_id = ann.upload("Merlin secret clause.")
+        address = f"/api/documents/{document_id}"
+
+        assert client.delete(address, headers=ben.headers).status_code == 404
+
+        original = client.get(f"{address}/source", headers=ann.headers)
+        assert original.content == b"Merlin secret clause."
+        assert len(ann.search("Merlin secret clause")) == 1
 
 
 class TestWhoWroteTheSummary:

@@ -223,7 +223,7 @@ async def compare(
         if document is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Document not found.",
+                detail="One of the documents to compare was not found.",
             )
         if not (document.extracted_text or "").strip():
             status_value = (
