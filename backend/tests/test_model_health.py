@@ -329,6 +329,24 @@ class TestThePromptFitsTheContextWindow:
         answer = await _chat(await _started()).chat("When does the lease end?")
         assert (answer.message, answer.usage["grounded"]) == ("Yes.", True)
 
+    @pytest.mark.parametrize(
+        ("text", "tokens"),
+        [
+            ("The tenant shall pay the monthly rent of nine hundred dollars. ", 12.1),
+            ("| 0001 | 37.01 | 13 |\n", 12.6),
+            ("1,2,3,4,5,6,7,8,9,0,", 20),
+            ("Die Kündigungsgebühr des Mietvertrages beträgt siebzig Euro. ", 17.6),
+            ("किराया अनुबंध की समाप्ति शुल्क सात हजार रुपये है। ", 24.2),
+            ("本合同的终止费用为七千七百七十七元。", 16.2),
+            ("ஒப்பந்தத்தின் முடிவுக் கட்டணம் ஏழாயிரத்து ", 58.2),
+            ("🌍🍕🎉🏠", 11.6),
+        ],
+        ids="english table digits german hindi chinese tamil emoji".split(),
+    )
+    def test_the_estimate_is_not_below_the_real_count(self, text, tokens):
+        """TODO: ``tokens`` are guesses. Replace them with the output of units.py."""
+        assert tokens * 100 <= estimate_tokens(text * 100) <= tokens * 300
+
 
 class TestAvailabilityFollowsOllama:
     @pytest.mark.asyncio
