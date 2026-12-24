@@ -292,7 +292,7 @@ jobs:
             # https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/90
             --ignore-vuln CVE-2026-137940
           )
-          pip-audit --requirement requirements.txt --strict "${accepted[@]}"
+          pip-audit --requirement requirements.txt --strict --timeout 60 "${accepted[@]}"
 
   # ------------------------------------------------------------------ image
   docker:
