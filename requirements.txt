@@ -6,11 +6,11 @@
 # belong here. See docs/ARCHITECTURE.md for the dependency rationale.
 
 # --- Web framework -----------------------------------------------------
-fastapi==0.141.1
-uvicorn[standard]==0.52.4
-pydantic==2.13.5
-pydantic-settings==2.15.0
-python-multipart==0.0.32
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-multipart==0.0.37
 
 # --- Authentication ----------------------------------------------------
 # PyJWT rather than python-jose. The pinned python-jose 3.3.0 carried
@@ -26,7 +26,7 @@ python-multipart==0.0.32
 # encode/decode surface — the migration was three lines in auth_service.py.
 # The [crypto] extra preserves RS*/ES* support for anyone who sets ALGORITHM.
 #
-# 2.15.0, not 2.13.0. `pip-audit` reports thirteen advisories against 2.13.0.
+# At least 2.15.0, not 2.13.0. `pip-audit` reports thirteen advisories against 2.13.0.
 # Eleven are unreachable here — they need PyJWKClient, a JWK/JWKS, an
 # asymmetric key as the HMAC secret, or an allow-list that mixes HMAC with an
 # asymmetric algorithm, and this service does none of those: it calls
@@ -48,25 +48,27 @@ python-multipart==0.0.32
 # (PYSEC-2026-4141, -4183) are only fixed there, and there is no reason to
 # stop one release short. Verified: 289 tests pass, including the 29 in
 # test_auth.py, and test_auth.py::TestTokenIntegrity pins the malleability fix.
-PyJWT[crypto]==2.15.0
+PyJWT[crypto]==2.15.1
 # Only pbkdf2_sha256 is used, which is pure Python inside passlib and needs no
-# compiled bcrypt backend — see backend/services/auth_service.py.
+# compiled bcrypt backend — see backend/services/auth_service.py. Held at 1.7.4:
+# the package has a new owner since November 2026, and nobody has reviewed 1.9 yet.
 passlib==1.7.4
 
 # --- Persistence -------------------------------------------------------
-sqlalchemy==2.0.52
+# The extra installs greenlet, which 2.1 no longer does by itself.
+sqlalchemy[asyncio]==2.1.10
 aiosqlite==0.22.1
 # Async PostgreSQL driver, required whenever DATABASE_URL uses
 # postgresql+asyncpg:// — which docker-compose does by default. 0.29.0 shipped
 # no CPython 3.13 wheels, so `pip install -r requirements.txt` tried to compile
 # it from source and failed on any machine without a C toolchain.
-asyncpg==0.31.0
+asyncpg==0.32.0
 # Schema migrations. Previously pinned here while nothing imported it, and
 # removed for that reason; it is back because `migrations/` now exists and
 # `backend/core/database.py` applies revisions at startup. `create_all` only
 # ever created missing tables, so a new column reached a fresh database and
 # never an existing one.
-alembic==1.20.0
+alembic==1.20.1
 
 # --- Retrieval ---------------------------------------------------------
 # Compares the question with the stored vectors.
@@ -77,7 +79,7 @@ numpy>=2.0
 sentence-transformers>=3.4.1
 
 # --- Document parsing --------------------------------------------------
-pdfplumber==0.11.10
+pdfplumber==0.11.11
 python-docx==1.2.0
 python-magic==0.4.27
 Pillow>=11.3.0
@@ -89,18 +91,18 @@ Pillow>=11.3.0
 pytesseract>=0.3.13
 
 # --- Runtime plumbing --------------------------------------------------
-httpx==0.28.1
+httpx==0.29.0
 aiofiles==25.1.0
-python-dotenv==1.2.3
-prometheus-client==0.26.0
+python-dotenv==1.2.4
+prometheus-client==0.27.0
 gunicorn==26.2.0
 
 # --- Development and CI ------------------------------------------------
-pytest==9.1.1
-pytest-asyncio==1.4.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
 pytest-cov==7.1.0
 # Pinned because pyproject.toml selects rules (e.g. ASYNC240) that do not exist
 # in older releases: an unpinned `pip install ruff` made `ruff check` fail to
 # parse the config locally while passing in CI.
-ruff==0.16.5
-mypy==1.18.2
+ruff==0.17.8
+mypy==1.20.2

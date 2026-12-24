@@ -10,6 +10,8 @@ updates:
     groups:
       python-minor-and-patch: { update-types: [minor, patch] }
     ignore:
+      # It has a new owner, so 1.9 needs a review first. See requirements.txt.
+      - { dependency-name: passlib, update-types: ["version-update:semver-minor"] }
       - { dependency-name: "*", update-types: ["version-update:semver-major"] }
 
   - package-ecosystem: npm
@@ -20,6 +22,8 @@ updates:
     groups:
       npm-minor-and-patch: { update-types: [minor, patch] }
     ignore:
+      # 0.5 needs ESLint 9.
+      - { dependency-name: eslint-plugin-react-refresh, update-types: ["version-update:semver-minor"] }
       - { dependency-name: "*", update-types: ["version-update:semver-major"] }
 
   - package-ecosystem: github-actions
