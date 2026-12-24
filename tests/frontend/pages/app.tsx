@@ -2,6 +2,7 @@
 import { act, cleanup, configure, render } from '@testing-library/react';
 import userEvent, { PointerEventsCheckLevel } from '@testing-library/user-event';
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import toast from 'react-hot-toast';
 import { afterEach, beforeEach, vi } from 'vitest';
 import App from '@/App';
 import { apiClient } from '@/api/client';
@@ -38,12 +39,13 @@ type Answer = object | ((request: ApiRequest) => unknown);
 class Failure {
     constructor(
         readonly status: number,
-        readonly detail: string,
+        readonly detail: string | object,
         readonly headers: Record<string, string> = {},
     ) {}
 }
 
-export const fail = (status: number, detail: string, headers?: Record<string, string>) =>
+/** A refusal, with its reason or the whole body of the reply. */
+export const fail = (status: number, detail: string | object, headers?: Record<string, string>) =>
     new Failure(status, detail, headers);
 
 export const ANN = { user_id: 'ann', username: 'ann', roles: ['user'], is_anonymous: false };
@@ -94,13 +96,17 @@ export function serve(answers: Record<string, Answer>) {
         const failed = answer instanceof Failure;
         const response = {
             status: failed ? answer.status : 200,
-            data: failed ? { detail: answer.detail } : answer,
+            data: !failed
+                ? answer
+                : typeof answer.detail === 'string'
+                  ? { detail: answer.detail }
+                  : answer.detail,
             headers: failed ? answer.headers : {},
             statusText: '',
             config,
         };
         if (failed) {
-            throw new AxiosError(answer.detail, undefined, config, {}, response);
+            throw new AxiosError(`Request failed with status code ${answer.status}`, undefined, config, {}, response);
         }
         return response;
     };
@@ -149,12 +155,15 @@ beforeEach(() => {
     const listen = () => undefined;
     window.matchMedia = (media) =>
         ({ media, matches: false, addListener: listen, removeListener: listen }) as unknown as MediaQueryList;
-    vi.spyOn(console, 'error').mockImplementation(withoutFailedRequests(console.error));
-    vi.spyOn(console, 'warn').mockImplementation(withoutFailedRequests(console.warn));
+    const { error, warn } = console;
+    vi.spyOn(console, 'error').mockImplementation(withoutFailedRequests(error));
+    vi.spyOn(console, 'warn').mockImplementation(withoutFailedRequests(warn));
 });
 
 afterEach(() => {
     cleanup();
+    // Messages outlive the page, and would answer for the next test.
+    toast.remove();
     vi.useRealTimers();
     localStorage.clear();
     sessionStorage.clear();

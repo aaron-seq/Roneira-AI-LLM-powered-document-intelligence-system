@@ -40,6 +40,7 @@ import { UNNAMED_DOCUMENT } from '../../api/documents';
 import { useAuth } from '../../contexts/AuthContext';
 import { palette } from '../../styles/palette';
 import { extractErrorMessage } from '../../utils/errors';
+import { copyText } from '../../utils/clipboard';
 import { newId } from '../../utils/newId';
 import {
     answerFields,
@@ -332,11 +333,9 @@ const AIChat = () => {
         );
     };
 
-    const copyToClipboard = (text: string) => {
-        navigator.clipboard
-            ?.writeText(text)
-            .then(() => toast.success('Copied to clipboard'))
-            .catch(() => toast.error('Could not copy to clipboard'));
+    const copyToClipboard = async (text: string) => {
+        if (await copyText(text)) toast.success('Copied to clipboard');
+        else toast.error('Could not copy. Select the text and copy it yourself.');
     };
 
     const regenerateResponse = async (messageId: string) => {
@@ -394,13 +393,19 @@ const AIChat = () => {
 
     const handleClearChat = () => {
         // Not awaited: the server first finishes any answer it is still writing, and
-        // the new conversation has its own session. Failing leaves only old memory.
-        apiClient.delete(`/memory/${sessionId}`).catch(() => undefined);
+        // the new conversation has its own session.
+        apiClient.delete(`/memory/${sessionId}`).then(
+            () => toast.success('Conversation cleared'),
+            (error) =>
+                toast.error(
+                    'Cleared on this page, but the server may keep the conversation until it ' +
+                        `restarts. ${extractErrorMessage(error)}`,
+                ),
+        );
         clearChatSession(getSafeSessionStorage(), userId);
         setExpandedRefs([]);
         setSessionId(newId());
         setMessages([createWelcomeMessage()]);
-        toast.success('Conversation cleared');
     };
 
     const handleFeedback = async (messageId: string, isPositive: boolean) => {

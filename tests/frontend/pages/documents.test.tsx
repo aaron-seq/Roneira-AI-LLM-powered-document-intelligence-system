@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { type ApiRequest, fail, openApp, passTime, serve, user } from './app';
 
@@ -135,4 +135,31 @@ test('an answer about one document comes from that one and says so', async () =>
     await screen.findByText('Keyword-only search');
     expect(screen.getAllByText('Sources (1)')).toHaveLength(2);
     expect(screen.getAllByText(/similar in meaning/)).toHaveLength(1);
+});
+
+test('a comparison that the server gives up on says why', async () => {
+    const reason = 'These documents take too long to compare.';
+    serve({
+        'GET /documents': {
+            documents: [{ document_id: 'd2', filename: 'old-lease.pdf', status: 'completed' }],
+            total: 1,
+        },
+        'GET /documents/*': {
+            document_id: 'd1',
+            filename: 'lease.pdf',
+            status: 'completed',
+            extracted_text: 'Ends in March.',
+        },
+        'GET /memory/*': { messages: [] },
+        'GET /documents/compare': fail(422, { error: 'ProcessingError', message: reason }),
+    });
+    openApp('/documents/d1');
+    await screen.findByText('Compare with another document');
+    fireEvent.mouseDown(await screen.findByRole('combobox'));
+    await user.click(await screen.findByText('old-lease.pdf'));
+    await user.click(screen.getByText('Compare'));
+
+    await screen.findByText(reason);
+    // The button works again.
+    await screen.findByText('Compare');
 });

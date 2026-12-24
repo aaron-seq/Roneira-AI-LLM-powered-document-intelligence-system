@@ -273,3 +273,52 @@ test('your own words are easy to read in their bubble', async () => {
     const { backgroundColor } = getComputedStyle(words.parentElement!);
     expect(contrastRatio(hex(color), hex(backgroundColor))).toBeGreaterThanOrEqual(4.5);
 });
+
+test('an answer can be copied where the browser has no clipboard of its own', async () => {
+    chatServer();
+    openApp('/chat');
+    await ask('First?');
+    await screen.findByText('Answer 1 to: First?');
+
+    vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(undefined as never);
+    let copied = '';
+    document.execCommand = (command) => {
+        const area = document.activeElement as HTMLTextAreaElement;
+        copied = area.value.slice(area.selectionStart, area.selectionEnd);
+        return command === 'copy';
+    };
+    const button = screen.getByLabelText('Copy answer');
+    button.focus();
+    fireEvent.click(button);
+    await screen.findByText('Copied to clipboard');
+    expect(copied).toBe('Answer 1 to: First?');
+    expect(document.activeElement).toBe(button);
+
+    document.execCommand = () => false;
+    fireEvent.click(button);
+    await screen.findByText('Could not copy. Select the text and copy it yourself.');
+});
+
+test('clearing says so once the server has forgotten the conversation', async () => {
+    const server = chatServer();
+    openApp('/chat');
+    await ask('First?');
+    await screen.findByText('Answer 1 to: First?');
+    await user.click(screen.getByLabelText('Clear chat'));
+
+    await screen.findByText('Conversation cleared');
+    const [{ session_id }] = server.questions();
+    expect(server.to('DELETE', `/memory/${session_id}`)).toHaveLength(1);
+});
+
+test('clearing says what is left when the server refuses', async () => {
+    chatServer({ 'DELETE /memory/*': fail(503, 'The service is starting.') });
+    openApp('/chat');
+    await ask('First?');
+    await screen.findByText('Answer 1 to: First?');
+    await user.click(screen.getByLabelText('Clear chat'));
+
+    await screen.findByText(/^Cleared on this page, but the server may keep .* starting\.$/);
+    expect(screen.queryByText('Conversation cleared')).toBeNull();
+    expect(screen.queryByText('Answer 1 to: First?')).toBeNull();
+});
