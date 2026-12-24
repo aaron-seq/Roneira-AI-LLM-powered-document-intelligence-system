@@ -70,12 +70,15 @@ python scripts/load_samples.py
 ```
 
 The script names each file and what is not working yet. It pauses once, because the API accepts 20 uploads a minute.
-It ends with:
+Then you should see:
 
 ```text
 22 indexed, 0 failed, 0 rejected
 42 searchable chunks in the index.
 ```
+
+If the search models could not be downloaded, this takes a minute or two longer and a note says that search is
+keyword-only.
 
 <details>
 <summary>See it in the terminal</summary>
