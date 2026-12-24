@@ -50,6 +50,21 @@ changes to the tables need a [migration](migrations/README.md).
 Tests that need Tesseract or a search model are skipped where it is missing; CI has Tesseract. Say in the pull request what
 was skipped. Use made-up data, and never weaken a check to make it pass.
 
+## Good first tasks
+
+Nobody works on these yet. Open an issue that says which one you take, so that two people don't do the same.
+
+| Task | Where to start | Done when |
+|---|---|---|
+| Read scans in other languages | `backend/common/ocr.py`, `backend/core/config.py` | A setting names the Tesseract languages, a missing language is reported at startup, and English stays the default |
+| Search documents by name on the server | `list_documents` in `backend/api/routers/documents.py`, `src/pages/Dashboard/` | A name filter also finds documents that the page has not loaded |
+| Save a comparison as Markdown | `backend/services/document_comparison.py`, `src/pages/DocumentViewer/` | The file lists each change with its page, and text from the documents cannot break the format |
+| Dark mode | `src/styles/palette.ts`, `src/styles/globalStyles.ts` | The page follows the system setting, and `theme-contrast.test.mjs` covers both |
+| Measure search on your own documents | `scripts/eval_retrieval.py` | The script reads a folder and a file with questions, and the sample questions stay the default |
+| Find bank account numbers (IBAN) in the personal-data check | `build_insights` in `backend/services/document_insights.py` | Numbers with a valid checksum are counted, others are not |
+| Try the quick start on Windows and macOS | `README.md`, `docs/TROUBLESHOOTING.md` | The steps are corrected, and the pull request says which versions you used |
+| Try the dev container in GitHub Codespaces | `.devcontainer/` | It starts without changes, and the README has a badge for it |
+
 ## Reporting things
 
 Use the issue forms for bugs and ideas. Report security problems [as described here](docs/SECURITY.md#reporting-a-vulnerability),
