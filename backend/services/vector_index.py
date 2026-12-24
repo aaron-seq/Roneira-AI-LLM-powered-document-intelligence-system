@@ -35,32 +35,36 @@ _EMBED_BATCH = 128
 #: How often to search again when documents changed during the search.
 _ATTEMPTS = 3
 
-#: Letters and digits of any script, "_", and the signs that ``\w`` leaves out:
-#: accents, and the vowels of Hebrew, Arabic and the languages of India.
-_LETTERS = (
-    r"[\w\u0300-\u036f\u0591-\u05c7\u0610-\u061a\u064b-\u0670"
-    r"\u0900-\u0963\u0966-\u0dff]+"
+#: Raised, circled and "Nº" signs, and fractions. ``\w`` counts them as letters, but
+#: they are not part of the word beside them. The last two stand for whole sentences.
+_SIGNS = (
+    r"\u00aa\u00b2\u00b3\u00b9\u00ba\u00bc-\u00be\u2070-\u2079\u2150-\u215f\u2189"
+    r"\u2460-\u24ff\u2776-\u2793\u3200-\u33ff\ufdfa\ufdfb"
 )
-_WORD = re.compile(rf"{_LETTERS}(?:[-./]{_LETTERS})*")
+#: Accents, and the vowels of Hebrew, Arabic and the languages of India. ``\w`` does not
+#: count them, but they are part of the word.
+_MARKS = r"\u0300-\u036f\u0591-\u05c7\u0610-\u061a\u064b-\u0670\u0900-\u0963\u0966-\u0dff"
+_LETTERS = rf"[^\W_{_SIGNS}]+(?:[{_MARKS}]+[^\W_{_SIGNS}]*)*"
+_WORD = re.compile(rf"{_LETTERS}(?:(?<=[a-zA-Z0-9])[-_./](?=[a-zA-Z0-9]){_LETTERS})*")
 #: Thai, Lao, Burmese, Khmer, Chinese, Japanese and Korean. A name or number in such a
 #: text often has no space around it.
 _WITHOUT_SPACES = re.compile(
     r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff"
-    r"\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+"
+    r"\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff66-\uff9f]+"
 )
-#: Raised digits and "™", which NFKC would make part of the word before them.
-_RAISED = re.compile(r"[\u00b2\u00b3\u00b9\u2070-\u2079\u2120\u2122]")
 
 
 def tokenise(text: str) -> List[str]:
     """Words without capitals, keeping identifiers like INV-2025-1001 whole.
 
     The same word can be stored in different ways, for example with "ö" as one
-    character or as two.
+    character or as two, or with one character for "fi".
     """
-    text = unicodedata.normalize("NFKC", _RAISED.sub(" ", text)).casefold()
-    text = _WITHOUT_SPACES.sub(r" \g<0> ", text)
-    return [word for found in _WORD.findall(text) if (word := found.strip("_"))]
+    if not text.isascii():
+        text = _WITHOUT_SPACES.sub(r" \g<0> ", unicodedata.normalize("NFC", text))
+    words = "\n".join(_WORD.findall(text))
+    # Only now, because it turns signs into letters.
+    return unicodedata.normalize("NFKC", words).casefold().split()
 
 
 @dataclass

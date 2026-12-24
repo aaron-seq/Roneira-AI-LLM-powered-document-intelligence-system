@@ -249,11 +249,20 @@ class TestHybridRanking:
             # Next to letters of a script without spaces between words.
             ("INV-2025-1001", "請求書INV-2025-1001を4月に送付しました"),
             ("Samsung", "공급업체는 Samsung과 계약합니다"),
+            ("Samsung", "Samsung\u1100\u116a 계약합니다"),
+            ("Samsung", "สัญญาSamsungเช่า"),
             # A sign that is not part of the word.
             ("Acme", "Acme™ keeps the deposit."),
             ("warranty", "The warranty¹ lasts two years."),
-            # One character for "fi", as many PDF files have it.
+            ("INV-2025-1001", "Счёт №INV-2025-1001"),
+            ("contrato 825", "Contrato Nº825"),
+            ("Hitachi", "①Hitachi"),
+            ("notary", "Notary________Witness________"),
+            ("USB", "USB-кабель"),
+            ("USB", "кабель-USB"),
+            # One character for "fi", as many PDF files have it, and wide digits.
             ("notification", "Noti\ufb01cation is due in May."),
+            ("2027", "期限 \uff12\uff10\uff12\uff17"),
         ],
     )
     async def test_words_are_found_as_they_are_written(
