@@ -96,8 +96,8 @@ comes first.
 
 | Ranking | With the models: first, in top 3, MRR | Without: first, in top 3, MRR |
 |---|---|---|
-| Vectors only | 62%, 77%, 0.699 | 31%, 62%, 0.436 |
-| Vectors and keywords | 69%, 92%, 0.827 | 69%, 77%, 0.718 |
+| Vectors only | 62%, 77%, 0.699 | 31%, 54%, 0.410 |
+| Vectors and keywords | 69%, 100%, 0.821 | 69%, 77%, 0.731 |
 | All steps | 77%, 100%, 0.859 | Not available |
 
 The figures with the models are from [PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41),

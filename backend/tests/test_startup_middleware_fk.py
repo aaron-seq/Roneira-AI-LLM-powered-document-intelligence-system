@@ -129,18 +129,16 @@ class TestDocumentChunksLazyRaiseAndCascade:
                 size_bytes=12,
                 checksum="abc",
             )
-            await repo.sync_chunks(
+            await repo.save_index(
                 "doc-1",
                 "user-1",
                 [
                     {
-                        "chunk_id": "doc-1:0",
+                        "id": "doc-1:0",
                         "chunk_index": 0,
                         "content": "hello world",
                     }
                 ],
-                chunk_count=1,
-                embeddings_are_real=False,
             )
 
             doc = await repo.get("doc-1", owner_id="user-1")
@@ -165,23 +163,21 @@ class TestDocumentChunksLazyRaiseAndCascade:
                 size_bytes=20,
                 checksum="def",
             )
-            await repo.sync_chunks(
+            await repo.save_index(
                 "doc-del",
                 "user-1",
                 [
                     {
-                        "chunk_id": "doc-del:0",
+                        "id": "doc-del:0",
                         "chunk_index": 0,
                         "content": "chunk zero",
                     },
                     {
-                        "chunk_id": "doc-del:1",
+                        "id": "doc-del:1",
                         "chunk_index": 1,
                         "content": "chunk one",
                     },
                 ],
-                chunk_count=2,
-                embeddings_are_real=False,
             )
 
             assert await repo.delete("doc-del", owner_id="user-1") is True

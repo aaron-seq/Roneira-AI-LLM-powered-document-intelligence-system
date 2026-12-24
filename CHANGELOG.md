@@ -15,7 +15,8 @@ Changes that people who use or run Roneira will notice. The format follows
 5. With `DB_AUTO_MIGRATE=false`, run `alembic upgrade head` first. The server no longer starts on a database that has a
    migration to apply ([#91]). A database from before migrations existed needs `alembic stamp 0001_baseline` before that.
 6. Expect a while of incomplete search after the first start. The search vectors move into the database, and
-   [Deployment](docs/DEPLOYMENT.md#search-vectors-upgrading-and-going-back) explains the move and the way back.
+   [Deployment](docs/DEPLOYMENT.md#search-vectors-upgrading-and-going-back) explains the move and the way back. If you run
+   the [retention command](docs/DEPLOYMENT.md#retention) on a schedule, copy the new version of it.
 7. Change any client of the document WebSocket: it has to [sign in](docs/SECURITY.md#sign-in-and-ownership) ([#75]).
 
 ### Added
@@ -35,8 +36,8 @@ Changes that people who use or run Roneira will notice. The format follows
 - Search compares the question with every passage, and its vectors are stored in the database. ChromaDB is gone
   ([#46], [#97], [#99]).
 - The Docker image uses the CPU build of PyTorch, which leaves out about 5 GB of GPU libraries ([#49]).
-- `docker compose up` and `npm run dev` open their ports on this machine only. `BIND_ADDRESS=0.0.0.0` and
-  `npm run dev -- --host` open them to the network ([#87]).
+- `docker compose up`, `npm run dev` and `python -m backend.main` open their ports on this machine only.
+  `BIND_ADDRESS=0.0.0.0`, `npm run dev -- --host` and `HOST=0.0.0.0` open them to the network ([#87]).
 - `POST /api/documents/{id}/index` applies `chunk_size` and `chunk_overlap` and uses the server's values without them. New
   `content` also replaces the stored text and summary. While the document is being processed the answer is 409 ([#78]).
 - Request bodies other than uploads are limited to 10 MB.
@@ -68,6 +69,8 @@ Changes that people who use or run Roneira will notice. The format follows
   to get its paragraphs.
 - Summaries by the language model no longer fail when a small model leaves its JSON incomplete ([#77]).
 - Exports work for every filename.
+- Keyword search ignores filler words such as "what" and "the", so a question about an invoice number finds that invoice.
+- The production Compose file passes on every documented setting. It silently dropped 16 of them.
 - Chat: the settings reach the model, a late answer cannot land in another chat, and an answer is never marked as based on
   your documents when the model failed ([#61], [#63], [#77]).
 - Chat stays on screen when you visit another page ([#87]).

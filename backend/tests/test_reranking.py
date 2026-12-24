@@ -1,8 +1,8 @@
 """Cross-encoder reranking.
 
-Measured over `docs/samples/` with scripts/eval_retrieval.py, reranking moves
-recall@1 from 69% to 77% and recall@3 from 92% to 100%. These tests cover the
-behaviour that has to hold regardless of the model: it must never lose results,
+docs/ARCHITECTURE.md shows what it gains, and CI measures it with the real model
+(scripts/eval_retrieval.py). These tests cover the behaviour that has to hold
+regardless of the model: it must never lose results,
 never rewrite the scores a citation reports, and never turn its own failure
 into a failed search.
 """
@@ -91,7 +91,7 @@ class TestRetrievalIntegration:
         the "% match" shown next to a citation, so reranking may reorder
         results but must leave their scores alone.
         """
-        from backend.services.vector_store_service import SearchResult
+        from backend.services.vector_index import SearchResult
 
         before = [
             SearchResult(

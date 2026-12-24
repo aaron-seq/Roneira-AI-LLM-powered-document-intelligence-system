@@ -1,9 +1,9 @@
 # Render blueprint: a starting point, not tested on Render.
 #
-# It attaches no disk, so every deploy and restart loses the uploaded files and
-# the search index, while the database keeps listing the documents. For real
+# It attaches no disk, so every deploy and restart loses the uploaded original
+# files. Their text and the search vectors are in the database and stay. For real
 # use, attach a persistent disk, which needs a paid plan, and point
-# UPLOAD_DIRECTORY and VECTOR_STORE_PATH at it.
+# UPLOAD_DIRECTORY at it.
 #
 # Set the variables marked `sync: false` before the first deploy. Production
 # refuses to start without them; docs/DEPLOYMENT.md lists the rules.
@@ -19,8 +19,8 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    # One worker and one instance: the search index and uploads are on the
-    # instance's own disk, so a second one would answer from an empty index.
+    # One worker and one instance: conversations, upload progress and rate limits
+    # are in the memory of one process.
     startCommand: python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1
     # Readiness, not liveness: Render uses this to decide when a deploy goes
     # live, and an instance still loading the embedding model would hold every

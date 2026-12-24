@@ -11,6 +11,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import text
 
 from backend.core.config import get_settings
 from backend.services.document_comparison import MAX_CHANGES
@@ -22,6 +23,7 @@ class Person:
     def __init__(self, client, app, name: str):
         self.client = client
         self.repository = app.state.container.document_repository
+        self.database = app.state.container.db_manager
         self.user_id = f"{name}-{uuid.uuid4().hex[:8]}"
         token = app.state.container.auth_service.create_access_token(
             {"sub": self.user_id, "username": self.user_id, "roles": ["user"]}
@@ -78,6 +80,13 @@ class Person:
             )
 
         return self.client.portal.call(read)
+
+    def sql(self, statement: str) -> None:
+        async def run():
+            async with self.database.get_session() as session:
+                await session.execute(text(statement))
+
+        self.client.portal.call(run)
 
 
 @pytest.fixture
@@ -178,19 +187,21 @@ class TestIndexingAgain:
             "New Plover text."
         ]
 
-    def test_after_a_failure_the_old_text_is_found_with_its_page(
-        self, person, monkeypatch
-    ):
+    def test_after_a_failure_the_old_text_is_found_with_its_page(self, person):
         ann = person()
         document_id = ann.upload("Draft.")
         ann.index(document_id, content="--- Page 5 ---\nHeron warranty clause.")
 
-        async def broken(*args, **kwargs):
-            raise RuntimeError("The database went away.")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(ann.repository, "sync_chunks", broken)
+        # The database refuses the new passages when the old ones are gone.
+        ann.sql(
+            "CREATE TRIGGER disk_full BEFORE INSERT ON document_chunks "
+            "WHEN NEW.content LIKE 'Omega%' "
+            "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        )
+        try:
             assert ann.index(document_id, content="Omega.").status_code == 500
+        finally:
+            ann.sql("DROP TRIGGER disk_full")
 
         hits = ann.search("Heron warranty clause")
         assert [(h["content"], h["metadata"]["page_number"]) for h in hits] == [

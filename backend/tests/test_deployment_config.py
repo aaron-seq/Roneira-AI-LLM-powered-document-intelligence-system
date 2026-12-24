@@ -68,28 +68,45 @@ def test_render_blueprint_names_every_required_variable_and_no_unknown_one():
     assert names <= _variables_read_by_the_service() | {"PYTHONPATH"}
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "DB_AUTO_MIGRATE",
-        "GRACEFUL_TIMEOUT",
-        "KEEPALIVE",
-        "LOG_LEVEL",
-        "MAX_FILE_SIZE",
-        "OLLAMA_TIMEOUT",
-        "RATE_LIMIT_EXPENSIVE_PER_MINUTE",
-        "RATE_LIMIT_PER_MINUTE",
-        "REQUIRE_REAL_EMBEDDINGS",
-        "RETAIN_SOURCE_FILES",
-        "SOURCE_RETENTION_DAYS",
-        "WORKER_TIMEOUT",
-        "WORKERS",
-    ],
-)
-def test_production_compose_passes_a_setting_on_without_a_second_default(name):
+#: What production Compose decides itself: values that differ inside a container,
+#: and authentication, which production does not let anybody turn off.
+FIXED_IN_PRODUCTION = {
+    "ENVIRONMENT",
+    "DEBUG",
+    "REQUIRE_AUTHENTICATION",
+    "PORT",
+    "UPLOAD_DIRECTORY",
+    "PROCESSED_FILES_DIRECTORY",
+    "VECTOR_STORE_PATH",
+    "TESSERACT_PATH",
+}
+WITH_A_DEFAULT_FOR_CONTAINERS = {
+    "DATABASE_URL",
+    "OLLAMA_BASE_URL",
+    "FORWARDED_ALLOW_IPS",
+}
+
+
+def test_production_compose_passes_every_other_setting_on():
+    """Without a default of its own, which would hide a change of the real one."""
     environment = _services(PRODUCTION)["api"]["environment"]
-    assert name in environment
-    assert environment[name] is None
+    passed_on = {name for name, value in environment.items() if value is None}
+    assert passed_on == (
+        _variables_read_by_the_service()
+        - {"VERSION", "ALGORITHM"}  # read, but .env.example names the longer ones
+        - FIXED_IN_PRODUCTION
+        - WITH_A_DEFAULT_FOR_CONTAINERS
+        - set(REQUIRED_IN_PRODUCTION)
+    )
+    for name in WITH_A_DEFAULT_FOR_CONTAINERS:
+        assert environment[name].startswith(f"${{{name}:-")
+
+
+def test_production_compose_bakes_the_models_that_the_service_will_load():
+    api = _services(PRODUCTION)["api"]
+    models = {"EMBEDDING_MODEL", "RERANK_MODEL"}
+    assert models <= {n for n, v in api["build"]["args"].items() if v is None}
+    assert models <= api["environment"].keys()
 
 
 def test_development_ports_are_published_on_one_configurable_address():
@@ -142,6 +159,32 @@ def test_the_image_prepares_every_folder_that_is_mounted():
             source, target = volume.split(":")[:2]
             if not source.startswith((".", "/")):
                 assert target in prepared.split(), volume
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [({}, "127.0.0.1"), ({"HOST": "0.0.0.0"}, "0.0.0.0")],
+)
+def test_running_the_module_opens_it_to_this_machine_only(setting, expected):
+    """The accounts have public passwords until somebody changes them."""
+    script = """
+import runpy
+import uvicorn
+
+uvicorn.run = lambda app, **options: print("host", options["host"])
+runpy.run_module("backend.main", run_name="__main__")
+"""
+    environment = {k: v for k, v in os.environ.items() if k != "HOST"} | setting
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == f"host {expected}"
 
 
 def test_gunicorn_logs_json_in_production():

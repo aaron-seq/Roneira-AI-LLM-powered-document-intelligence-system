@@ -124,8 +124,9 @@ class DatabaseManager:
             self._engine = create_async_engine(url, **engine_kwargs)
             if self._is_sqlite(url):
                 # SQLite disables foreign key enforcement per connection by
-                # default; ON DELETE CASCADE on document_chunks depends on it
-                # across runtime sessions, migrations, and health checks.
+                # default; ON DELETE CASCADE on document_chunks and
+                # document_vectors depends on it across runtime sessions,
+                # migrations, and health checks.
                 @event.listens_for(self._engine.sync_engine, "connect")
                 def _enable_sqlite_foreign_keys(
                     dbapi_connection: Any, _connection_record: Any
@@ -163,17 +164,10 @@ class DatabaseManager:
         """Bring the schema up to date, tolerating a concurrent migrator.
 
         Gunicorn starts every worker at once and each one runs this, so
-        whatever happens here has to survive losing a race. The previous
-        implementation used ``create_all``, whose ``checkfirst=True`` probes
-        for the table and *then* issues CREATE TABLE — two workers could both
-        see it missing, both try, and the loser's process died during startup
-        with "table documents already exists". That race is timing-dependent,
-        so the same image passed CI on one run and exited on the next.
-
-        Alembic has the same shape of problem (two workers both finding the
-        database below head) and the same resolution: losing is harmless as
-        long as the schema actually arrived, which the recheck establishes. An
-        error for any other reason still raises.
+        whatever happens here has to survive losing a race: two workers can
+        both find the database below head. Losing is harmless as long as the
+        schema actually arrived, which the recheck establishes. An error for
+        any other reason still raises.
         """
         settings = get_settings()
         if not settings.db_auto_migrate:
@@ -181,15 +175,17 @@ class DatabaseManager:
             # Verify rather than assume: coming up against an outdated schema
             # fails later, in a request, with a worse message.
             missing = await self._missing_tables()
+            # An empty database needs other advice than one that has the first
+            # tables already.
+            if _BASELINE_TABLES.isdisjoint(missing) and not await self._is_at_head():
+                raise RuntimeError(
+                    f"DB_AUTO_MIGRATE is off and {await self._why_not_at_head()}"
+                )
             if missing:
                 raise RuntimeError(
                     "DB_AUTO_MIGRATE is off and the database is missing tables: "
                     f"{', '.join(sorted(missing))}. Run `alembic upgrade head` "
                     "before starting the application."
-                )
-            if not await self._is_at_head():
-                raise RuntimeError(
-                    f"DB_AUTO_MIGRATE is off and {await self._why_not_at_head()}"
                 )
             logger.info("DB_AUTO_MIGRATE is off; the database is up to date")
             return
@@ -435,6 +431,19 @@ class DatabaseManager:
         except Exception as exc:
             logger.warning("Database health check failed: %s", exc)
             return False
+
+    async def vacuum(self) -> None:
+        """Rewrite a SQLite file, so nothing deleted is left in unused parts.
+
+        Does nothing on PostgreSQL, where the same step, VACUUM FULL, belongs to
+        whoever runs the server.
+        """
+        engine = self._require_engine()
+        if engine.dialect.name != "sqlite":
+            return
+        async with engine.connect() as conn:
+            autocommit = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await autocommit.execute(text("VACUUM"))
 
     @property
     def is_initialized(self) -> bool:

@@ -8,7 +8,7 @@ from backend.services.memory_service import MemoryService
 from backend.services.prompt_service import PromptService
 from backend.services.retrieval_service import RetrievalService
 from backend.services.text_splitter_service import TextSplitterService
-from backend.services.vector_store_service import VectorStoreService
+from backend.services.vector_index import VectorIndex
 
 __all__ = [
     "ChatService",
@@ -19,5 +19,5 @@ __all__ = [
     "PromptService",
     "RetrievalService",
     "TextSplitterService",
-    "VectorStoreService",
+    "VectorIndex",
 ]
