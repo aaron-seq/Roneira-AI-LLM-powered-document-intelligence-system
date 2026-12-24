@@ -40,7 +40,8 @@ working and why. For a failed request, search the server log for the `X-Correlat
   read this way, and a page that takes longer than two minutes is skipped. The app lists every page it did not read.
 - **Tables** in PDFs become plain text. Tables in Word files keep their cells.
 - **Written summaries** use the first 4,000 characters of a document. The check for personal data covers the first 200,000.
-- **Comparison** goes paragraph by paragraph and lists up to 200 changes.
+- **Comparison** goes paragraph by paragraph and lists up to 200 changes. It is refused when it would take longer than
+  about 10 seconds, which happens with very long texts that repeat many lines.
 
 ### Search and answers
 
