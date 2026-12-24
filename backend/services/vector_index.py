@@ -46,14 +46,16 @@ _SIGNS = (
 _MARKS = r"\u0300-\u036f\u0591-\u05c7\u0610-\u061a\u064b-\u0670\u0900-\u0963\u0966-\u0dff"
 _LETTERS = rf"[^\W_{_SIGNS}]+(?:[{_MARKS}]+[^\W_{_SIGNS}]*)*"
 _WORD = re.compile(rf"{_LETTERS}(?:(?<=[a-zA-Z0-9])[-_./](?=[a-zA-Z0-9]){_LETTERS})*")
-#: Greek, Cyrillic, Arabic, Chinese and so on: every script but the Latin one.
+#: Greek, Cyrillic, Arabic, Chinese and so on, with wide and Roman numerals.
 _OTHER_SCRIPTS = (
-    r"\u00b5\u0370-\u1dff\u1f00-\u1fff\u2c80-\ud7ff\uf900-\ufaff\ufb1d-\ufdff"
-    r"\ufe70-\ufefc\uff66-\uffdc"
+    r"\u00b5\u0370-\u1dff\u1f00-\u1fff\u2100-\u218f\u2c80-\ud7ff\uf900-\ufaff"
+    r"\ufb1d-\ufdff\ufe70-\ufefc\uff10-\uffdc"
 )
-#: Where a number or a Latin name touches one of them, a new word begins, as in "4月".
+_ACCENTED = r"\u00c0-\u024f\u1e00-\u1eff"
+#: Where a new word begins without a space: "4月", "5.000đ".
 _SCRIPT_CHANGE = re.compile(
     rf"[a-zA-Z0-9](?=[{_OTHER_SCRIPTS}])|[{_OTHER_SCRIPTS}](?=[a-zA-Z0-9])"
+    rf"|[0-9](?=[{_ACCENTED}])|[{_ACCENTED}](?=[0-9])"
 )
 
 
