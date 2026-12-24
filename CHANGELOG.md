@@ -49,6 +49,7 @@ Changes that people who use or run Roneira will notice. The format follows
 
 - The upload fields `extract_tables` and `extract_images` and the chat field `stream`. None of them did anything, and a
   request that still sends them works ([#87]).
+- `pii_detection_enabled` and `auto_mask_pii` in the answer of `GET /api/stats`. Questions were never masked.
 - Three demo scripts in `scripts/` that did not use the research tools, and the unused agent orchestrator ([#89]).
 
 ### Fixed
@@ -71,6 +72,8 @@ Changes that people who use or run Roneira will notice. The format follows
 - Exports work for every filename.
 - Keyword search ignores filler words such as "what" and "the", so a question about an invoice number finds that invoice.
 - The production Compose file passes on every documented setting. It silently dropped 16 of them.
+- The details of a document show amounts such as "$1.2M" whole (it said "$1"), dates such as "1 February 2027", and phone
+  numbers and links as they are written.
 - Without a network, search models that are already on the machine load in seconds. It took minutes ([#49]).
 - `DATABASE_URL` options that the driver cannot use, such as `application_name`, are named in the startup error.
 - Chat: the settings reach the model, a late answer cannot land in another chat, and an answer is never marked as based on

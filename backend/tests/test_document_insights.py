@@ -43,6 +43,29 @@ class TestEntityExtraction:
     def test_a_document_with_no_entities_yields_nothing_invented(self):
         assert extract_entities("The quick brown fox jumped over it.") == {}
 
+    @pytest.mark.parametrize(
+        "date",
+        ["1 February 2027", "1st Feb 2027", "21 Dec. 2026", "February 1, 2027"],
+    )
+    def test_dates_with_a_month_name_are_found_in_either_order(self, date):
+        assert extract_entities(f"The lease ends on {date}.")["DATE"] == [date]
+
+    @pytest.mark.parametrize(
+        "amount", ["$1.2M", "$1.5 million", "$8385.00", "€2,400", "1,200.50 USD", "$3"]
+    )
+    def test_an_amount_is_not_cut_short(self, amount):
+        assert extract_entities(f"We paid {amount} in May.")["MONEY"] == [amount]
+
+    def test_values_are_shown_as_the_document_writes_them(self):
+        found = extract_entities(
+            "Call (555) 010-4477 or 555-010-4477. See https://a.example/Lease/7B."
+        )
+
+        # The same number twice, in the first way it is written.
+        assert found["PHONE"] == ["(555) 010-4477"]
+        # A path in lower case can be another page.
+        assert found["URL"] == ["https://a.example/Lease/7B"]
+
 
 class TestPIIDetection:
     SENSITIVE = (

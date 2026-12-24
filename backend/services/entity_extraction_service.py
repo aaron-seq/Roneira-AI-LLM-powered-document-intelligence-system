@@ -23,8 +23,11 @@ class EntityType(str, Enum):
 
 @dataclass
 class Entity:
-    """An extracted entity in its normalized form."""
+    """An extracted entity."""
 
+    #: As the document writes it.
+    text: str
+    #: The same for every way of writing the same thing.
     normalized: str
     entity_type: EntityType
 
@@ -36,10 +39,10 @@ class PatternEntityExtractor:
         """Initialize pattern extractor."""
         self._patterns = {
             EntityType.EMAIL: r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b",
-            EntityType.PHONE: r"\b(?:\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b",
+            EntityType.PHONE: r"(?<!\w)(?:\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b",
             EntityType.URL: r'https?://[^\s<>"{}|\\^`\[\]]+',
-            EntityType.DATE: r"\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4})\b",
-            EntityType.MONEY: r"[\$€£¥]\s*\d+(?:,\d{3})*(?:\.\d{2})?|\d+(?:,\d{3})*(?:\.\d{2})?\s*(?:USD|EUR|GBP|dollars?|euros?)",
+            EntityType.DATE: r"\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4})\b",
+            EntityType.MONEY: r"[\$€£¥]\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s?(?:thousand|million|billion|[KMB]n?)\b)?|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:USD|EUR|GBP|dollars?|euros?)",
             # No trailing \b: '%' is a non-word character, so \b after it only
             # matches when a word character follows. "a 15% increase" therefore
             # never matched — the pattern only fired on things like "15%off".
@@ -59,9 +62,14 @@ class PatternEntityExtractor:
 
         for entity_type, pattern in self._patterns.items():
             for match in re.finditer(pattern, text, re.IGNORECASE):
+                found = match.group()
+                if entity_type == EntityType.URL:
+                    # The end of the sentence, not of the address.
+                    found = found.rstrip(".,;:!?)")
                 entities.append(
                     Entity(
-                        normalized=self._normalize(match.group(), entity_type),
+                        text=found,
+                        normalized=self._normalize(found, entity_type),
                         entity_type=entity_type,
                     )
                 )
@@ -74,6 +82,4 @@ class PatternEntityExtractor:
             return text.lower()
         if entity_type == EntityType.PHONE:
             return re.sub(r"[^\d+]", "", text)
-        if entity_type == EntityType.URL:
-            return text.lower()
         return text

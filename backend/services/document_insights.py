@@ -12,7 +12,7 @@ it carries types, counts and positions, and never the matched value.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from backend.common.helpers import strip_page_markers
 from backend.services.entity_extraction_service import EntityType, PatternEntityExtractor
@@ -44,19 +44,24 @@ _summariser = ExtractiveSummarizer()
 
 
 def extract_entities(text: str) -> Dict[str, List[str]]:
-    """Group normalised entities by type, most frequent first."""
+    """Group entities by type, most frequent first.
+
+    One that is written in several ways is listed once, as first written.
+    """
     entities = _entity_extractor.extract(text[:MAX_ANALYSIS_CHARS])
 
     counts: Dict[EntityType, Dict[str, int]] = {}
+    written: Dict[Tuple[EntityType, str], str] = {}
     for entity in entities:
         by_value = counts.setdefault(entity.entity_type, {})
         by_value[entity.normalized] = by_value.get(entity.normalized, 0) + 1
+        written.setdefault((entity.entity_type, entity.normalized), entity.text)
 
     grouped: Dict[str, List[str]] = {}
     for entity_type, by_value in counts.items():
         ranked = sorted(by_value.items(), key=lambda item: (-item[1], item[0]))
         grouped[entity_type.value] = [
-            value for value, _ in ranked[:MAX_ENTITIES_PER_TYPE]
+            written[entity_type, value] for value, _ in ranked[:MAX_ENTITIES_PER_TYPE]
         ]
     return grouped
 
