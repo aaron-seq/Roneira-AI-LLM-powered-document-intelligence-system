@@ -170,7 +170,7 @@ The answer, with IDs and some metadata left out and the text shortened:
 `embeddings_are_real` is `false` when the search model did not load and only keywords were matched. `POST /api/chat` returns
 an answer with its sources, and `"grounded": false` when no answer was written from your documents.
 
-The full reference is at <http://localhost:8000/api/docs> while the API runs.
+Every route is in the reference at <http://localhost:8000/api/docs> while the API runs. Production turns that page off.
 
 > [!IMPORTANT]
 > Check the page before you rely on an answer. While making the pictures above, we asked for the new rent. The model wrote
@@ -243,7 +243,8 @@ sequenceDiagram
 
 </details>
 
-The [architecture guide](docs/ARCHITECTURE.md) explains storage, ranking and what happens when a part fails.
+The [architecture guide](docs/ARCHITECTURE.md) explains storage, ranking and what happens when a part fails. It also has
+[measured results](docs/ARCHITECTURE.md#measured) for the ranking.
 
 <p align="right"><a href="#top">Back to top</a></p>
 
