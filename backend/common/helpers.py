@@ -32,6 +32,7 @@ except ImportError:  # pragma: no cover - optional dependency
 try:
     from docx import Document as DocxDocument
     from docx.oxml import parse_xml
+    from lxml import etree
 except ImportError:  # pragma: no cover - optional dependency
     DocxDocument = None
 
@@ -573,9 +574,14 @@ def _extract_docx_sync(file_path: str) -> Tuple[str, Dict[str, Any]]:
                 _read_word_xml(parse_xml(relation.target_part.blob), margins, tables)
             elif kind in ("footnotes", "endnotes"):
                 _read_word_xml(parse_xml(relation.target_part.blob), notes, tables)
-    except MemoryError as exc:
-        raise TextExtractionError(TOO_COMPLEX) from exc
     except Exception as exc:
+        # What the parser reports when memory runs out, and when elements are
+        # nested deeper than it allows.
+        if isinstance(exc, MemoryError) or getattr(exc, "code", None) in (
+            etree.ErrorTypes.ERR_NO_MEMORY,
+            etree.ErrorTypes.ERR_RESOURCE_LIMIT,
+        ):
+            raise TextExtractionError(TOO_COMPLEX) from exc
         raise TextExtractionError(
             "This Word document could not be opened. Note that the "
             "legacy .doc format is not supported — save it as .docx."

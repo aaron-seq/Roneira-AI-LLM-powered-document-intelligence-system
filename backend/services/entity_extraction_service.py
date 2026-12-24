@@ -46,7 +46,7 @@ class PatternEntityExtractor:
             EntityType.PHONE: r"(?<!\w)(?:\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b",
             EntityType.URL: r'https?://[^\s<>"{}|\\^`\[\]]+',
             EntityType.DATE: r"\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4})\b",
-            EntityType.MONEY: r"[\$€£¥]\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s?(?:thousand|million|billion|[KMB]n?)\b)?|(?<!\d)\d+(?:,\d{3}){0,6}(?:\.\d+)?\s*(?:USD|EUR|GBP|dollars?|euros?)",
+            EntityType.MONEY: r"[\$€£¥]\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s?(?:thousand|million|billion|[KMB]n?)\b)?|(?<!\d)\d+(?:,\d{3}){0,6}(?:\.\d+)?\s*(?:USD|EUR|GBP|dollars?|euros?)\b",
             # No trailing \b: '%' is a non-word character, so \b after it only
             # matches when a word character follows. "a 15% increase" therefore
             # never matched — the pattern only fired on things like "15%off".

@@ -12,6 +12,7 @@ working and why. For a failed request, search the server log for the `X-Correlat
 | Search finds only exact words, and `embeddings_are_real` is `false` | The search model did not load. The `embeddings` entry in `/api/health` gives the reason. The first start needs access to `huggingface.co` |
 | `/api/health/ready` stays at 503 | The search model is still being downloaded (about 180 MB), or the database cannot be reached. Without a network and without the model it takes about a minute and a half, then the API answers with keyword search |
 | A scan or image is refused | Install Tesseract (`sudo apt-get install tesseract-ocr` or `brew install tesseract`) and restart the API. If it is not on the `PATH`, set `TESSERACT_PATH` |
+| A document is "too large or too complex to read", or stays "queued" | See [Reading files](#reading-files) below |
 | A document says that some pages were not read | See the [OCR limits](#documents) below |
 | A document failed after a restart | Processing does not continue after a restart. Upload the file again |
 | Uploads end with error 413 | Raise `MAX_FILE_SIZE`, and [the proxy's limit](DEPLOYMENT.md#behind-a-proxy) with it |
@@ -54,6 +55,18 @@ working and why. For a failed request, search the server log for the `X-Correlat
 - **Written summaries** use the first 4,000 characters of a document. The check for personal data covers the first 200,000.
 - **Comparison** goes paragraph by paragraph and lists up to 200 changes. It is refused when it would take longer than
   about 10 seconds, which happens with very long texts that repeat many lines.
+
+### Reading files
+
+- **Limits for one file:** 10 minutes, 5,000,000 characters of text (about 1,500 pages) and, on Linux, 1.5 GB of memory.
+  A file that needs more fails with that reason. A long scan keeps the pages that were read in the first 9 minutes, and
+  the document lists the others as not read. Split such files into smaller ones.
+- **Queue:** two to four files are read at a time, and one user cannot take the last place. The others stay "queued".
+- **Word files:** headers, footers and notes are put at the end of the text. Comments, equations, charts, diagrams and
+  text that was deleted with tracked changes are left out.
+- **Text files** may be in UTF-8, Windows-1252, or UTF-16 and UTF-32 with a byte order mark. A character that cannot be
+  read becomes `�`, and the document says how many there are.
+- **Stopping the server** gives documents in progress five seconds to finish.
 
 ### Search and answers
 

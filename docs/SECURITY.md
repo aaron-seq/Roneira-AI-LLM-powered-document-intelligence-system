@@ -42,8 +42,13 @@ Checks run in this order:
 2. The size. Above `MAX_FILE_SIZE` the upload stops with 413. Every other request is limited to 10 MB.
 3. The name, which may not hold control characters, and the extension, against the accepted list.
 4. The content, which must match the extension. Empty files are refused.
-5. While the text is extracted: a `.docx`, which is a zip file, may have at most 10,000 entries and 100 MB unpacked, and
-   an image at most 90 megapixels. Otherwise the document fails with that reason.
+5. What it takes to read. A PDF, Word file or image is read in a process of its own, which gets 10 minutes and 1.5 GB of
+   memory. A `.docx`, which is a zip file, may have at most 10,000 entries and 100 MB unpacked, an image at most 90
+   megapixels, and any document at most 5,000,000 characters of text. Otherwise the document fails with that reason.
+
+Two to four files are read at the same time, depending on the number of processors, and no user can take the last place.
+The memory limit needs Linux, which includes the Docker image. On macOS and Windows there is none, so use those for
+development only.
 
 Files are stored under a generated name, never the uploaded one. Originals are sent back as attachments to their owner
 only, so a browser never opens an uploaded file as a page of this site.

@@ -122,6 +122,13 @@ class DocumentStatusResponse(BaseModel):
             "limit, or the page could not be opened"
         ),
     )
+    unreadable_characters: int = Field(
+        default=0,
+        description=(
+            "Characters of the file that could not be read. The text has U+FFFD "
+            "in their place."
+        ),
+    )
 
     embeddings_are_real: bool = Field(
         default=False,
@@ -218,6 +225,12 @@ class DocumentComparisonResponse(BaseModel):
     right_unread_pages: List[int] = Field(
         default_factory=list,
         description="Pages of the right document that could not be read or compared",
+    )
+    left_unreadable_characters: int = Field(
+        default=0, description="Characters of the left document that could not be read"
+    )
+    right_unreadable_characters: int = Field(
+        default=0, description="Characters of the right document that could not be read"
     )
     truncated: bool = Field(
         default=False, description="True when more changes exist than were returned"

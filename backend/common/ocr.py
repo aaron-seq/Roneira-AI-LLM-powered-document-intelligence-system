@@ -155,7 +155,7 @@ def _ocr_image_sync(file_path: str) -> Tuple[Dict[int, str], int]:
     results: Dict[int, str] = {}
     page_count = 0
     with Image.open(file_path) as image:
-        frames = image.n_frames if image.format == "TIFF" else 1
+        frames = getattr(image, "n_frames", 1) if image.format == "TIFF" else 1
         for frame in range(frames):
             page_number = page_count + 1
             try:

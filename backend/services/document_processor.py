@@ -25,7 +25,7 @@ import os
 import time
 import uuid
 import weakref
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple
 
 from backend.common.extraction import ReadingQueue, extract_text_from_file
 from backend.common.helpers import TextExtractionError
@@ -51,6 +51,9 @@ logger = get_logger(__name__)
 
 #: Seconds between attempts to record how a document ended.
 RETRY_DELAYS = (1, 2, 4, 8, 15, 30, 60, 60, 60)
+
+#: What documents in progress get to finish when the server stops.
+SHUTDOWN_SECONDS = 5
 
 DELETE_UNFINISHED = "Deleting this document did not finish. Please delete it again."
 
@@ -101,6 +104,7 @@ class DocumentProcessorService:
         self.retrieval_service = retrieval_service
         self.llm_service = llm_service or LocalLLMService()
         self._reading_queue = ReadingQueue()
+        self._tasks: set[asyncio.Task[None]] = set()
         self._in_flight: set[str] = set()
         self._deleted_ids: set[str] = set()
         self._failed_deletes: set[str] = set()
@@ -126,6 +130,28 @@ class DocumentProcessorService:
             )
 
         logger.info("Document processor ready", ai_enrichment=self.ai_enabled)
+
+    def start(self, processing: Coroutine[Any, Any, None]) -> None:
+        """Process a document in a task that ends with this service.
+
+        Uvicorn waits for the background tasks of a request, so with those a
+        server could take minutes to stop.
+        """
+        task = asyncio.create_task(processing)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def close(self) -> None:
+        """Let documents finish that are almost done, and stop the others.
+
+        The next start marks those as interrupted.
+        """
+        if not self._tasks:
+            return
+        _, unfinished = await asyncio.wait(self._tasks, timeout=SHUTDOWN_SECONDS)
+        for task in unfinished:
+            task.cancel()
+        await asyncio.gather(*unfinished, return_exceptions=True)
 
     @property
     def ai_enabled(self) -> bool:
@@ -483,7 +509,12 @@ class DocumentProcessorService:
                 name: value
                 for name, value in doc_metadata.items()
                 if not name.startswith("ocr_")
-                and name not in ("failed_pages", "pages_without_text_layer")
+                and name
+                not in (
+                    "failed_pages",
+                    "pages_without_text_layer",
+                    "unreadable_characters",
+                )
             }
             doc_metadata["word_count"] = len(text_to_index.split())
             analysis = await self._enrich(
