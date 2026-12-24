@@ -371,6 +371,8 @@ class TestMiddlewareOrderingAndTrustedHostProbes:
         monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "1")
         monkeypatch.setenv("RATE_LIMIT_EXPENSIVE_PER_MINUTE", "1")
         reload_settings()
+        # The limit counts per minute, and a new one may begin during the test.
+        monkeypatch.setattr("backend.api.middleware.time.time", lambda: 1_000_000_000.0)
 
         with TestClient(create_application()) as client:
 
