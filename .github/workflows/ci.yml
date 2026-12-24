@@ -382,3 +382,25 @@ jobs:
             -v "$PWD/docs/samples:/app/docs/samples:ro" \
             roneira-document-intelligence:baked \
             python scripts/eval_retrieval.py --compare --minimum 9
+
+      # The command from the README, used through the web container.
+      - name: docker compose up serves the web app and the API
+        run: |
+          docker compose up --build --detach --wait --wait-timeout 180
+          site=http://localhost:3000
+          curl -fsS "$site/" | grep -q '<div id="root">'
+          token=$(curl -fsS "$site/api/auth/token" -d "username=demo&password=demo" | jq -er .access_token)
+          document=$(curl -fsS "$site/api/documents/upload" -H "Authorization: Bearer $token" \
+            -F "file=@docs/samples/INV-2025-1001.pdf" | jq -er .document_id)
+          for _ in $(seq 1 90); do
+            status=$(curl -fsS "$site/api/documents/$document/status" -H "Authorization: Bearer $token" | jq -er .status)
+            [ "$status" = completed ] && break
+            sleep 1
+          done
+          curl -fsS "$site/api/search" -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            -d '{"query": "What is the total due on INV-2025-1001?", "top_k": 1}' | tee /dev/stderr \
+            | jq -e '.embeddings_are_real and .results[0].metadata.filename == "INV-2025-1001.pdf"'
+
+      - name: Logs of docker compose
+        if: failure()
+        run: docker compose logs --tail 100
