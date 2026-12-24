@@ -133,7 +133,8 @@ class LocalLLMService:
             installed = [model["name"] for model in response.json()["models"]]
         except Exception as exc:
             logger.debug("Could not list Ollama models", error=repr(exc))
-            return f"No LLM reachable at {self.settings.ollama_base_url}"
+            # The public health page shows this, so it must not hold the address.
+            return "No LLM reachable at the address in OLLAMA_BASE_URL"
 
         # Ollama adds ":latest" to a name given without a tag.
         wanted = self.settings.ollama_model
@@ -181,7 +182,7 @@ class LocalLLMService:
             # WHY: We time this specific call because LLM inference is the most expensive operation
             # and we need to monitor latency trends.
             with logger.timed("llm_inference_enhance_data"):
-                reply = await self._generate_response(prompt)
+                reply = await self._generate_response(prompt, as_json=True)
 
             # Parse and structure the response
             enhanced_data = await self._parse_ai_response(reply.text, extracted_text)
@@ -240,8 +241,12 @@ Respond ONLY with valid JSON, no additional text.
 """
         return prompt
 
-    async def _generate_response(self, prompt: str) -> LLMReply:
-        """Generate response from local LLM with runtime degradation tracking."""
+    async def _generate_response(self, prompt: str, *, as_json: bool = False) -> LLMReply:
+        """Generate response from local LLM with runtime degradation tracking.
+
+        ``as_json`` lets Ollama allow only valid JSON. A small model told so in
+        the prompt alone sometimes leaves out the last brace.
+        """
         reason: Optional[str] = None
         started = time.perf_counter()
         outcome = "error"
@@ -257,6 +262,9 @@ Respond ONLY with valid JSON, no additional text.
                     "num_predict": 1000,  # Limit response length
                 },
             }
+
+            if as_json:
+                payload["format"] = "json"
 
             response = await self.client.post("/api/generate", json=payload)
 
@@ -368,10 +376,8 @@ Respond ONLY with valid JSON, no additional text.
 
         Raises:
             LLMUnavailableError: the model is not reachable, generation failed,
-                or the reply was empty. Signalled rather than returned so the
-                caller can tell a failure from an answer; previously both were
-                plain strings, so an apology was cited as a grounded,
-                document-backed answer.
+                or the reply was empty. Raised, so that a failure is never
+                shown and cited as an answer.
         """
         if not self.is_initialized and not await self.check_recovery():
             raise LLMUnavailableError(

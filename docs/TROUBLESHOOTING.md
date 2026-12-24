@@ -1,0 +1,52 @@
+# Troubleshooting and limits
+
+Open `/api/health` first (<http://localhost:8000/api/health> on your own machine). It names each part that is not
+working and why. For a failed request, search the server log for the `X-Correlation-ID` of its response.
+
+## Common problems
+
+| What you see | What to do |
+|---|---|
+| Chat lists sources but writes no answer | Ollama is not running or lacks the model. Compare `ollama list` with `OLLAMA_MODEL`, and check `OLLAMA_BASE_URL`. In a container, `localhost` is the container; see [Ollama](DEPLOYMENT.md#ollama) |
+| Answers take too long or stop with a timeout | Use a smaller model in `OLLAMA_MODEL`, or raise `OLLAMA_TIMEOUT` up to 300 seconds |
+| Search finds only exact words, and `embeddings_are_real` is `false` | The search model did not load. The `embeddings` entry in `/api/health` gives the reason. The first start needs access to `huggingface.co` |
+| `/api/health/ready` stays at 503 | The search model is still being downloaded (about 180 MB), or the database cannot be reached |
+| A scan or image is refused | Install Tesseract (`sudo apt-get install tesseract-ocr` or `brew install tesseract`) and restart the API. If it is not on the `PATH`, set `TESSERACT_PATH` |
+| A document says that some pages were not read | See the [OCR limits](#documents) below |
+| A document failed after a restart | Processing does not continue after a restart. Upload the file again |
+| Uploads end with error 413 | Raise `MAX_FILE_SIZE`, and [the proxy's limit](DEPLOYMENT.md#behind-a-proxy) with it |
+| "Rate limit exceeded" for everyone at once | The server sees only the proxy's address. Set [`FORWARDED_ALLOW_IPS`](DEPLOYMENT.md#behind-a-proxy) |
+| Startup stops with a list of settings | Production refuses unsafe settings. Fix each one named; the [checklist](DEPLOYMENT.md#pre-flight-checklist) explains them |
+| Startup stops because a migration is missing | Run `alembic upgrade head`; see [Database migrations](DEPLOYMENT.md#database-migrations) |
+| Port 8000 or 3000 shows another app | Stop that app, or start the API with `--port` and tell the web app: `VITE_API_BASE_URL=http://localhost:8001 npm run dev` |
+| Python imports fail after an update | Run `pip install -r requirements.txt` again in the activated environment |
+| Windows: `WinError 206` while installing | Use a shorter folder path. PyTorch has deeply nested files |
+| Windows: `uvicorn.exe` is blocked | Run `python -m uvicorn backend.main:app --reload` |
+| Windows: Python crashes in Git Bash (`TP_NUM_C_BUFS`) | Use PowerShell or cmd |
+
+## Known limits
+
+### The server
+
+- **One process on one machine.** [Scaling](DEPLOYMENT.md#scaling) says why.
+- **Conversations are lost** when the server restarts. Documents are not.
+- **Two accounts**, `demo` and `admin`. No registration, password reset or shared documents.
+- **No job queue.** A restart marks unfinished documents as failed.
+
+### Documents
+
+- **Formats:** PDF, `.docx`, `.txt`, `.md`, `.csv`, PNG, JPEG and TIFF. Not the older `.doc`.
+- **Scans** are read in English only. Handwriting and crooked scans are not supported. At most 50 pages per document are
+  read this way, and a page that takes longer than two minutes is skipped. The app lists every page it did not read.
+- **Tables** in PDFs become plain text. Tables in Word files keep their cells.
+- **Written summaries** use the first 4,000 characters of a document. The check for personal data covers the first 200,000.
+- **Comparison** goes paragraph by paragraph and lists up to 200 changes.
+
+### Search and answers
+
+- Without the search model, a passage must share a word with the question. Synonyms are not found.
+- `grounded: true` means that the answer was written from the listed passages, not that it is right.
+- Answers arrive in one piece and end at 1,000 tokens. A longer one is marked as cut off.
+- [Search vectors](DEPLOYMENT.md#search-vectors-upgrading-and-going-back) gives the tested library size.
+
+[Security](SECURITY.md#what-is-not-defended-against) lists what the app does not protect against.

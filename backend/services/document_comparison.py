@@ -31,6 +31,10 @@ MAX_CHANGES = 200
 #: left out: a short paragraph can be the amount that changed.
 MIN_PARAGRAPH_CHARS = 3
 
+#: Text with more lines per paragraph than this marks no paragraphs, as in a CSV
+#: file, and is compared line by line. Otherwise one edit would change it all.
+MAX_LINES_PER_PARAGRAPH = 12
+
 _PARAGRAPH_SPLIT = re.compile(r"\n\s*\n")
 _WHITESPACE = re.compile(r"\s+")
 
@@ -68,7 +72,13 @@ def _normalise(text: str) -> str:
     return _WHITESPACE.sub(" ", text).strip()
 
 
-def split_paragraphs(content: str) -> List[Paragraph]:
+def _marks_paragraphs(content: str) -> bool:
+    blocks = [block for block in _PARAGRAPH_SPLIT.split(content) if block.strip()]
+    lines = sum(len(block.strip().splitlines()) for block in blocks)
+    return lines <= MAX_LINES_PER_PARAGRAPH * len(blocks)
+
+
+def split_paragraphs(content: str, by_line: bool = False) -> List[Paragraph]:
     """Split extracted text into paragraphs, each tagged with its page.
 
     ``content`` is the stored text, still carrying its ``--- Page N ---``
@@ -77,7 +87,8 @@ def split_paragraphs(content: str) -> List[Paragraph]:
     paragraphs: List[Paragraph] = []
 
     for page_number, page_text in iter_pages(content):
-        for block in _PARAGRAPH_SPLIT.split(page_text):
+        blocks = page_text.splitlines() if by_line else _PARAGRAPH_SPLIT.split(page_text)
+        for block in blocks:
             body = _normalise(PAGE_MARKER.sub("", block))
             if not body:
                 continue
@@ -100,8 +111,10 @@ def compare_documents(left_content: str, right_content: str) -> Dict[str, Any]:
     ``left`` is the older or baseline document; ``right`` is what it is being
     compared against.
     """
-    left = split_paragraphs(left_content)
-    right = split_paragraphs(right_content)
+    # Both the same way, or equal text would look different.
+    by_line = not (_marks_paragraphs(left_content) and _marks_paragraphs(right_content))
+    left = split_paragraphs(left_content, by_line)
+    right = split_paragraphs(right_content, by_line)
 
     matcher = difflib.SequenceMatcher(
         a=[p.text for p in left], b=[p.text for p in right], autojunk=False

@@ -5,9 +5,8 @@ import type { FallbackProps } from 'react-error-boundary';
 /**
  * Top-level error boundary UI.
  *
- * Replaces a bare "Something went wrong." div. A user who hits a crash needs
- * two things the old version did not give them: a way to recover without
- * losing the tab, and something concrete to quote in a bug report.
+ * It offers a way to recover without losing the tab, and something concrete to
+ * quote in a bug report.
  */
 const ErrorFallback = ({ error }: Partial<FallbackProps>) => (
     <Container maxWidth="sm" sx={{ mt: 8 }}>

@@ -156,7 +156,6 @@ class DataSourceCatalog:
         self.sources: Dict[str, DataSource] = {}
         self.relationships: List[Dict[str, Any]] = []
         self.created_at = datetime.now().isoformat()
-        self._profiler = None
         logger.info(f"Initialized DataSourceCatalog: {catalog_name}")
 
     def _generate_source_id(self, location: str) -> str:
@@ -449,45 +448,3 @@ class DataSourceCatalog:
 
         logger.info(f"Exported catalog to: {output_path}")
         return output_path
-
-    def visualize_catalog(self) -> str:
-        """
-        Generate visualization of the catalog structure.
-
-        Returns:
-            Mermaid diagram string for visualization
-        """
-        stats = self.get_statistics()
-
-        mermaid = ["```mermaid", "pie showData"]
-        mermaid.append('    title "Data Sources by Type"')
-
-        for type_name, count in stats.by_type.items():
-            mermaid.append(f'    "{type_name}": {count}')
-
-        mermaid.append("```")
-        return "\n".join(mermaid)
-
-    def generate_lineage_graph(self) -> str:
-        """
-        Generate data lineage graph in DOT format.
-
-        Returns:
-            DOT format string for graph visualization
-        """
-        lines = ["digraph DataLineage {", "    rankdir=LR;"]
-
-        # Add source nodes
-        for source in self.sources.values():
-            label = f"{source.name}\\n({source.format.value})"
-            shape = "box" if source.source_type == SourceType.STRUCTURED else "ellipse"
-            lines.append(f'    "{source.source_id}" [label="{label}" shape={shape}];')
-
-        # Add relationships
-        for rel in self.relationships:
-            lines.append(
-                f'    "{rel["source"]}" -> "{rel["target"]}" [label="{rel["type"]}"];'
-            )
-
-        lines.append("}")
-        return "\n".join(lines)

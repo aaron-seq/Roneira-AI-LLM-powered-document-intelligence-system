@@ -24,14 +24,12 @@ from backend.services.memory_service import (
 )
 from backend.services.prompt_service import (
     PromptService,
-    PromptTemplate,
 )
 
 # Import services
 from backend.services.text_splitter_service import (
     RecursiveCharacterTextSplitter,
     SentenceTextSplitter,
-    TextChunk,
     TextSplitterService,
 )
 
@@ -80,27 +78,6 @@ class TestTextSplitterService:
             "lo world. Hello world. Hello world. Hello world.",
             "lo world. Hello world.",
         ]
-
-    def test_chunk_statistics(self):
-        """Two chunks of 9 and 5 characters."""
-        chunks = [
-            TextChunk(
-                content="one two 3", chunk_index=0, start_char=0, end_char=9, metadata={}
-            ),
-            TextChunk(
-                content="three", chunk_index=1, start_char=10, end_char=15, metadata={}
-            ),
-        ]
-
-        assert TextSplitterService().get_chunk_statistics(chunks) == {
-            "total_chunks": 2,
-            "total_characters": 14,
-            "total_words": 4,
-            "avg_chunk_size": 7.0,
-            "min_chunk_size": 5,
-            "max_chunk_size": 9,
-            "avg_words_per_chunk": 2.0,
-        }
 
 
 class TestEmbeddingCache:
@@ -230,15 +207,6 @@ class TestMemoryService:
 class TestPromptService:
     """Tests for prompt template management."""
 
-    def test_build_rag_prompt(self):
-        """The context comes before the question it answers."""
-        prompt = PromptService().build_rag_prompt(
-            question="What is AI?", context="AI is artificial intelligence."
-        )
-
-        assert "Context:\nAI is artificial intelligence.\n" in prompt
-        assert prompt.endswith("Question: What is AI?\n\nAnswer:")
-
     def test_build_chat_messages(self):
         """System message with the context, then the history, then the question."""
         messages = PromptService().build_chat_messages(
@@ -253,19 +221,6 @@ class TestPromptService:
             {"role": "user", "content": "Previous"},
             {"role": "user", "content": "Hello"},
         ]
-
-    def test_register_template(self):
-        """Test registering custom templates."""
-        service = PromptService()
-
-        template = PromptTemplate(
-            name="custom", template="Custom: {input}", description="A custom template"
-        )
-
-        service.register_template(template)
-        result = service.build_prompt("custom", input="test")
-
-        assert result == "Custom: test"
 
 
 class TestGuardrailService:

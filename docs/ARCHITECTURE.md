@@ -1,450 +1,213 @@
 # Architecture
 
-How the system is put together, what happens to a document, where it can
-fail, and what is deliberately not finished.
+How Roneira is built, what happens to a document and a question, and why the less obvious choices were made.
 
----
+## Overview
 
-## Shape of the system
-
-```
+```text
 backend/
-├── main.py               FastAPI app factory, middleware order, lifespan
+├── main.py            Creates the app: middleware order, startup and shutdown
 ├── api/
-│   ├── dependencies.py   Service container — where everything is wired
-│   ├── security.py       Bearer auth, CurrentUser, role checks
-│   ├── middleware.py     Correlation ID, security headers, rate limit, metrics
-│   └── routers/          HTTP surface: documents, chat, auth, system
-├── services/             Business logic
-├── repositories/         The only code that touches the ORM
-├── core/                 Config, database engine, ORM models
-├── models/               Pydantic request/response schemas
-├── observability/        Structured logging, Prometheus metrics
-└── tests/                Test suite
+│   ├── dependencies.py  Builds every service once
+│   ├── security.py      Sign-in checks
+│   ├── middleware.py    Correlation IDs, headers, limits, metrics
+│   └── routers/         Documents, chat and search, sign-in, health
+├── services/          The work: extraction, search, chat, comparison, export
+├── repositories/      The only code that reads and writes the database
+├── core/              Settings, database engine, tables
+├── models/            Request and response formats
+└── observability/     Logs and metrics
+src/                   React web app
+research/              Separate evaluation and test-data tools; the app does not import them
 ```
 
-Dependencies point inward: routers depend on services, services depend on
-repositories, repositories depend on the ORM. Nothing points back out.
+Dependencies point one way: routers → services → repositories → database.
 
-### The service container
+`api/dependencies.py` builds the services at startup and keeps them on `app.state`, so two apps in one process, as in the
+tests, share nothing. **Uploads and chat must get the same `RetrievalService`.** With one each, an upload would be indexed
+where chat does not look, and every answer would come back without sources.
+`TestRetrievalSeesUploadedDocuments` guards this.
 
-`api/dependencies.py` builds every service once at startup and stores the
-container on `app.state`, not in a module global. Two application instances in
-one process (which is what the test suite does) therefore do not share — or
-tear down — each other's services.
+## Startup
 
-The important wiring is this:
+1. The database is opened and migrated, then the services are built. Nothing here loads a model.
+2. The server accepts connections. `/api/health/live` answers.
+3. The search models load in a background task. Until they are ready, `/api/health/ready` answers 503 and searches wait.
 
-```python
-retrieval_service  = RetrievalService()          # ONE instance
-document_processor = DocumentProcessorService(retrieval_service=retrieval_service)
-chat_service       = ChatService(retrieval_service=retrieval_service)
-```
+The task starts last, because Python code that loads a model blocks everything else that is still starting.
 
-Both also take the *initialised* instance: they call
-`retrieval_service.ensure_store_ready()`, never `initialize()`. Calling the
-full one here would load the embedding model, undoing the deferral the
-container chose on the line before — see "Startup sequence" below.
+Searches wait instead of using keywords meanwhile, because keyword vectors and model vectors cannot be compared. Mixing
+them would give wrong results with normal-looking scores.
 
-`DocumentProcessorService` and `ChatService` previously each constructed their
-own `RetrievalService`, which meant each got its own `EmbeddingService` and its
-own ChromaDB client. Documents indexed at upload went into one vector store;
-chat searched a different, empty one. Every RAG answer returned zero sources
-while every API call reported success. **If you change this wiring, that bug
-comes back** — `test_document_workflow.py::TestRetrievalSeesUploadedDocuments`
-is the guard.
-
----
-
-### Startup sequence
-
-The order matters. Historical timings below were reported in
-[PR #48](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/48)
-and were not rebenchmarked during cleanup:
-
-1. **Import.** `sentence_transformers` is imported lazily, not at module
-   scope. Importing it pulls in torch and transformers and costs ~4s, and that
-   was being paid during `import backend.main` — before uvicorn had even
-   constructed the application, let alone run its lifespan. No amount of
-   deferring the model *load* could reach it.
-2. **Lifespan.** Database (migrations), then the vector store, then the
-   services. All cheap and local: ~0.6s.
-3. **Serving.** The lifespan returns, uvicorn accepts connections, and
-   `/api/health/live` answers — about **1.5s** from process start, against
-   7.4s before.
-4. **Model load.** Started *last*, as a background task, because a task only
-   runs when the loop gets control: one created earlier is executed during the
-   lifespan's own awaits (the LLM availability checks), and since the import
-   that follows is CPU-bound Python holding the GIL, the lifespan then waits
-   for most of it anyway. Created before those checks, `initialize_services`
-   took 5.48s; created after them, ~0.6s.
-
-While the load is in flight, `/api/health/ready` returns 503 and a request
-that needs embeddings **waits** rather than falling back to keyword matching.
-That is not caution: a lexical vector and a model vector are points in
-unrelated spaces, so a cosine similarity between them is meaningless. Indexing
-with one and querying with the other would not degrade retrieval, it would
-corrupt it — silently, since every score still comes back a plausible number.
-
-`REQUIRE_REAL_EMBEDDINGS=true` loads inline instead. That setting exists so a
-missing model is a startup failure; deferred, the failure would land on a task
-nobody awaits and the process would come up reporting itself healthy.
-
----
+`REQUIRE_REAL_EMBEDDINGS=true` loads the models before step 2, so that a missing model stops startup.
 
 ## What happens to a document
 
-```
+```text
 POST /api/documents/upload
-  │
-  ├─ authenticate ───────────────► 401 if no valid token
-  ├─ validate filename/extension ► 400 on an unsupported type
-  ├─ stream to disk, capped ─────► 413 the moment the cap is passed
-  ├─ sniff magic bytes ──────────► 400 if content contradicts the extension
-  ├─ INSERT document (queued)
-  └─ 202 Accepted { document_id }        ← returns here
+  ├─ no valid token ─────────────► 401, body not read
+  ├─ too large ──────────────────► 413, as soon as the limit is passed
+  ├─ type not accepted, or content that does not match it ► 400
+  └─ 202 with a document_id, status "queued"
 
-background task
-  │
-  ├─ 10%  extract text ──────────► FAILED with a readable reason
-  ├─ 40%  analyse ───────────────► entities, PII flags and an extractive
-  │                                summary always; LLM prose when reachable
-  ├─ 75%  chunk → embed → index ─► FAILED if indexing fails
-  └─ 100% COMPLETED
+in the background, status "processing"
+  ├─ 10 %  extract the text, with OCR for scanned pages ► "failed" with a reason
+  ├─ 40 %  names, dates, amounts, personal-data counts, summary
+  ├─ 75 %  split into passages, index them ► "failed" with a reason
+  └─ 100 % "completed"
 ```
 
-Each step writes progress to the database and pushes it over the websocket, so
-progress survives a page refresh and is visible to every worker.
+- Progress is written to the database, so it survives a page refresh. The web app asks for it repeatedly; other
+  clients can use the [WebSocket](SECURITY.md#sign-in-and-ownership).
+- The PDF text carries `--- Page N ---` markers, and it is split at them before anything else. Each passage therefore
+  belongs to exactly one page, which is what makes a citation checkable.
+- The language model only adds to a result. Without it the summary is made of sentences from the text, and
+  `summary_source` says which kind it is.
+- `POST /api/documents/{id}/index` indexes a document again. A body of `{}` uses the stored text; `content` replaces the
+  text, the summary and the personal-data counts too. It answers 409 while the document is being processed.
+- A document deleted during processing stays deleted. One interrupted by a restart is marked failed at the next start.
 
-### Retrieval and citation
-
-Chunks are stored twice, on purpose:
-
-- **Vector store (ChromaDB)** — the embedding, for similarity search.
-- **`document_chunks` table** — the text, page number and character offsets.
-
-The vector store is a derived index that can be rebuilt; the citation metadata
-is the record of provenance. Keeping page numbers in the database means a
-citation still resolves to "page 7 of contract.pdf" after a re-index.
+## Search
 
 ### Ranking
 
-Retrieval over-fetches candidates and re-orders them before truncating to
-`top_k`. Vector similarity supplies one ordering; BM25 over the candidate pool
-supplies the other, and the two are combined as a weighted sum after
-normalising BM25 to `[0, 1]`.
+1. The question becomes a vector and is compared with the user's passages. Four times as many as requested are kept.
+2. Passages below `RETRIEVAL_MIN_SCORE` are dropped.
+3. A keyword score (BM25) is added, because vectors find similar meaning but can rank a passage about invoices above
+   the one that contains `INV-2025-1001`.
+4. A cross-encoder reads the question together with each passage and sets the final order. It is too slow for a whole
+   library, but not for a short list.
 
-The reason is that vector search ranks by meaning, which is what makes
-paraphrased questions work and is exactly why it can rank a passage *about*
-invoices above the one containing `INV-2025-1001`. Keyword scoring has the
-opposite blind spot.
+The reported `score` is always the vector similarity. The cross-encoder's numbers are not similarities, so storing them
+there would break the threshold and the displayed match.
 
-Term rarity is measured *within the retrieved pool*, so no corpus-wide index
-has to be maintained across uploads and deletes. The consequence is that this
-improves precision but not recall: a chunk the vector search never returned
-cannot be recovered by re-ranking. A real BM25/FTS index over
-`document_chunks`, unioned with the vector hits, is the upgrade path.
+Steps 3 and 4 only reorder. A passage that step 1 leaves out does not come back.
 
-Finally, a **cross-encoder** reads the question and each surviving passage
-*together* and scores the pair. A bi-encoder cannot do this: the passage vector
-is computed before any question exists, so it cannot emphasise the part a
-particular question is about. Cross-encoders are far too slow to run over a
-corpus and exactly right for reordering a shortlist.
+**Without the models**, vectors are made from hashed words and step 4 is skipped. Their scores do not separate a match from
+noise, so instead of the threshold in step 2 a passage must share a meaningful word with the question.
 
-`SearchResult.score` keeps the vector similarity through all of this, so
-`RETRIEVAL_MIN_SCORE` keeps its meaning and a citation still reports a
-comparable number. Cross-encoder outputs are unbounded logits, not
-similarities; writing them into `score` would quietly break both.
-
-Without an embedding model that threshold is not used. Fallback scores do not
-separate a match from noise, so a passage has to share a meaningful word with the
-question instead. Plurals and synonyms are not matched in this mode.
-`/api/search` uses the `min_score` in the request, 0 by default, so it returns the
-nearest passages even when nothing matches.
-
-Chroma's index is approximate. In a large library it can miss a chunk that is unlike
-the many around it ([#99](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/99)). When the index returns fewer
-candidates than asked for (4 for each result wanted), the app compares every allowed
-chunk instead. A full page can still hide a miss.
+`/api/search` uses the `min_score` of the request, 0 by default, and so returns the nearest passages even when nothing
+fits.
 
 ### Measured
 
-The following sample evaluation was reported in
-[PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41).
-It was not rerun during cleanup; these figures describe that sample/model
-configuration, not a general accuracy guarantee.
+`scripts/eval_retrieval.py --compare` asks 13 reworded questions about the 22 sample documents and checks which document
+comes first.
 
-`scripts/eval_retrieval.py` asks 13 paraphrased questions whose correct source
-document is known, against the whole 22-document sample corpus. The questions
-avoid the documents' own wording — "how much do we owe Quantum Industrial
-Systems" has to reach "TOTAL DUE" — because matching a shared noun is not
-evidence that retrieval works.
+| Ranking | With the models: first, in top 3, MRR | Without: first, in top 3, MRR |
+|---|---|---|
+| Vectors only | 62%, 77%, 0.699 | 31%, 62%, 0.436 |
+| Vectors and keywords | 69%, 92%, 0.827 | 69%, 77%, 0.718 |
+| All steps | 77%, 100%, 0.859 | Not available |
 
-| Ranking | recall@1 | recall@3 | MRR |
-|---|---|---|---|
-| Semantic only | 62% | 77% | 0.699 |
-| + keyword (hybrid) | 69% | 92% | 0.827 |
-| + cross-encoder | 77% | 100% | 0.859 |
-| Both | 77% | 100% | 0.859 |
+The figures with the models are from [PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41),
+which used older indexing code; those without were measured on 2026-12-23. The set is small and written by the project
+itself, so use it to compare two versions, not to predict results on your documents.
 
-Two things worth reading off that table. The cross-encoder runs last and
-reorders everything, so **hybrid adds nothing on top of it** — the last two
-rows are identical. Hybrid earns its place as the fallback: without
-sentence-transformers there is no cross-encoder, and hybrid is then the
-difference between 69% and 62%.
+Keywords add nothing once the cross-encoder runs, but make the largest difference without it. `HYBRID_RETRIEVAL=false` and
+`RERANK_RESULTS=false` switch the two steps off.
 
-Set `RERANK_RESULTS=false` to skip the cross-encoder, or `HYBRID_RETRIEVAL=false`
-to rank on similarity alone.
+### Where vectors are stored
 
-PDF extraction emits `--- Page N ---` markers, and indexing splits on them
-before chunking, so every chunk belongs to exactly one page. That is the whole
-mechanism behind verifiable citations.
+Each document has one row in `document_vectors` with the vectors of all its passages, the name of the model and a
+version. Passages and vectors are written in one transaction and deleted with the document, so they cannot disagree.
 
-### Answering a question
+A search compares the question with every passage it may use, so it cannot miss one. Vectors stay in memory between
+searches, up to 512 MB. The version is checked on every search, so a replaced or deleted document is never answered from
+memory.
 
-```
+Keyword vectors are not stored but made from the text when needed. When a model becomes available, or a different one is
+configured, a background task creates the missing vectors.
+
+## Answering a question
+
+```text
 POST /api/chat
-  ├─ guardrails validate the input
-  ├─ look up the caller's document IDs        ← the isolation boundary
-  ├─ retrieve top-k, filtered by owner and score threshold
-  ├─ assemble context, each chunk labelled [Source N: file, page P]
-  ├─ ask the LLM
-  └─ respond with grounded, embeddings_are_real and per-source citations
+  ├─ refuse an empty, very long or clearly manipulative message
+  ├─ find the user's documents          ◄ nobody else's text can enter an answer
+  ├─ search, keep the passages that fit in 4,000 characters
+  ├─ ask the model, each passage labelled [Source N: file, page]
+  └─ answer, sources, grounded, embeddings_are_real, answer_truncated
 ```
 
-Retrieval is restricted to documents the caller owns. Without that filter a
-user could ask questions whose answers are drawn from another tenant's files —
-the retrieval layer would happily supply them.
+| Field | Meaning |
+|---|---|
+| `sources` | Only passages that the model was given |
+| `grounded` | The answer was written from those passages. `false` when nothing matched, when the model failed, or when search was switched off |
+| `answer_truncated` | The answer stopped at the length limit |
 
-`grounded` means *the answer text was built from the retrieved passages* — not
-merely that retrieval returned something. If generation fails there is no
-answer to ground, so `grounded` is false even though sources are present. The
-LLM service signals failure by raising `LLMUnavailableError` rather than
-returning an apology string; when both were plain strings the two were
-indistinguishable, and a "model is unavailable" notice was shipped as a
-`grounded: true` answer with a full citation list beside it.
+When nothing matches, the answer also begins with a sentence that says so. When the model fails, the passages are still
+returned. One question per conversation is answered at a time, so a late answer cannot land in the next turn.
 
-If nothing clears the threshold, the response sets `grounded: false` **and**
-prepends a sentence saying the answer is not supported by the documents. An
-ungrounded answer that looks identical to a grounded one is how RAG products
-mislead people.
+## Comparing two documents
 
----
-
-### Comparing two documents
-
-`GET /api/documents/compare` diffs the stored text of two documents the caller
-owns. Paragraphs are the unit: a line diff of reflowed text reports every line
-as changed when one word moved, and a word diff loses the context that makes a
-change legible. Whitespace is normalised first for the same reason.
-
-Each reported change quotes both sides and carries the page it is on, so it can
-be checked against the originals the way a citation can. Nothing here goes
-through the model, so this feature does not degrade when Ollama is absent and
-cannot report a change that is not in the text.
-
----
+`GET /api/documents/compare` compares the stored text paragraph by paragraph and quotes both sides with their pages. Lines
+would show every reflowed line as changed, and single words lose their context. Only text that marks no paragraphs, such as
+a CSV file, is compared line by line. No model is involved, so it cannot report a change that is not in the text. Pages that could not be read are listed, because a change there would go unnoticed.
 
 ## Data model
 
-| Table | Holds | Notes |
+| Table | Holds |
+|---|---|
+| `documents` | Status, owner, text, summary, SHA-256 of the upload, location of the original |
+| `document_chunks` | Passages with page and position; deleted with the document |
+| `document_vectors` | [Search vectors](#where-vectors-are-stored); deleted with the document |
+| `chat_feedback` | One row for each rating of an answer |
+
+**Ownership** is checked in `DocumentRepository`. `owner_id` is a required argument, and code that serves no user passes
+`ANY_OWNER`, so an endpoint cannot leave it out by accident.
+
+**Schema changes** go through Alembic; see [migrations/README.md](../migrations/README.md). Startup handles these cases:
+
+- A database with every table but no `alembic_version` was made before migrations existed. It is marked as being at the
+  baseline, and its data stays.
+- One with only some of the tables is refused. Neither creating the missing ones nor deleting the others is safe without
+  a person looking.
+- After a failed migration the app starts only if the database reached the latest version anyway, because another process
+  migrated it at the same time.
+
+## When something fails
+
+The rule is to keep working where possible, and to say so.
+
+| What fails | What happens | Where it shows |
 |---|---|---|
-| `documents` | Lifecycle, extracted text, AI analysis, checksum, storage path | Indexed on `(owner_id, status)` and `(owner_id, created_at)` |
-| `document_chunks` | Chunk text, page, offsets | `ON DELETE CASCADE`; SQLite needs `PRAGMA foreign_keys=ON`, which the engine sets |
-| `chat_feedback` | Thumbs up/down per message | Rows, not counters, so quality can be sliced by time and user |
-
-Every document carries a SHA-256 of the uploaded bytes: it identifies
-re-uploads and anchors provenance for anything derived from the file.
-
-### Ownership
-
-Enforced in `DocumentRepository`, not in the routers. Every read that can be
-attributed to a user takes an `owner_id` and filters on it, so a new endpoint
-cannot leak another tenant's documents by forgetting a check. A document
-belonging to someone else returns **404, not 403** — a 403 would confirm that
-the ID exists.
-
-### Schema changes
-
-Alembic, in `migrations/`. `DatabaseManager` applies pending revisions during
-startup when `DB_AUTO_MIGRATE` is true, which is the default because a
-single-container deployment has nowhere else to run them. Set it false and run
-`alembic upgrade head` as a deploy step wherever more than one replica exists;
-startup then verifies the tables are present and refuses to start if they are
-not.
-
-This replaced `Base.metadata.create_all`, which creates missing *tables* and
-nothing else — so a new column reached a developer's fresh database, passed CI
-(which starts from an empty SQLite file every run) and did nothing at all on
-any database that already existed. It failed at query time instead, on the
-deployment that mattered most.
-
-Three details that are load-bearing:
-
-- **Adoption.** A database built by the old `create_all` path has every table
-  and no `alembic_version` row. Startup recognises that and stamps it at the
-  baseline rather than replaying the baseline onto tables that exist. It
-  requires **all** the baseline tables, not any of them: a database with only
-  some is an interrupted bootstrap, and stamping it would skip the baseline so
-  the missing tables were never created. That case is refused by name, because
-  neither creating the absent tables nor dropping the present ones is safe to
-  do unattended.
-- **A failed migration is not a won race.** When a migration raises, startup
-  continues only if the database has actually reached head — not merely if the
-  tables are present. Those were the same condition under `create_all`, where
-  a present table *was* success; with migrations they are not, and taking
-  table presence as proof would start the application against a schema a
-  failed revision never updated.
-- **Batch mode.** `render_as_batch=True` in `migrations/env.py`, because SQLite
-  cannot `ALTER` a column in place — it is the only way a column change reaches
-  the default database. A no-op on PostgreSQL.
-- **Concurrency.** Alembic's `EnvironmentContext` communicates through
-  module-level globals, so two migrations in one interpreter tear down each
-  other's state. A per-event-loop lock serialises them; separate Gunicorn
-  worker *processes* are covered by the existing retry-and-recheck.
-
----
-
-## Failure modes, and what each one does
-
-The design principle: **degrade visibly, never silently**.
-
-| What fails | Behaviour | How you find out |
-|---|---|---|
-| No embedding model | Keyword-only lexical matching | `/api/health` → `degraded`; `embeddings_are_real: false` on every response; `roneira_embedding_backend_real` gauge = 0 |
-| tesseract missing | Scans and images are refused, naming the reason; text documents unaffected | The document's failure reason; `ocr_unavailable_reason` in metadata |
-| Two workers migrate the schema at once | The loser waits and rechecks instead of dying | `Schema was migrated concurrently by another worker` at INFO |
-| Embedding model still loading | Liveness 200, readiness 503; a search waits for the model rather than answering from incomparable vectors | `/api/health` → `starting`, `embeddings: starting` |
-| `DB_AUTO_MIGRATE=false` and the schema is absent | Startup refuses, naming the missing tables | The startup error |
-| A partially created schema (interrupted bootstrap) | Startup refuses, naming what is missing and what is present | The startup error |
-| sentence-transformers installed but unimportable | Keyword-only matching, and the load settles so readiness still clears | `/api/health` → `degraded` with the import error; an ERROR-level log with the traceback |
-| Ollama unreachable | Text still extracted and indexed; no summary or chat prose | `/api/health` → `degraded` with the endpoint it tried |
-| Database down | Requests fail | `/api/health/ready` → 503; liveness stays 200 so the container is not killed |
-| Text extraction fails | Document marked `failed` with a readable reason; nothing indexed | Document status; `roneira_documents_processed_total{status="error"}` |
-| Retrieval matches nothing | Answer says so; `grounded: false` | `roneira_retrieval_queries_total{outcome="empty"}` |
-| LLM unreachable *during* a chat | `grounded: false`, the retrieved passages are still returned as sources so they can be read directly | `/api/health` → `degraded`; the answer text says the model is not running |
-| Indexing fails | Document marked `failed`, not `completed` | Document status |
-
-The lexical fallback deserves emphasis. When `sentence-transformers` is not
-installed, `EmbeddingService` builds vectors with the hashing trick — hashed
-bag-of-words with sub-linear term frequency, L2-normalised. That is genuine
-keyword matching, so the system remains usable and CI stays meaningful without
-a multi-gigabyte model download. It is **not** semantic: paraphrases and
-synonyms will not match. Set `REQUIRE_REAL_EMBEDDINGS=true` to make it a
-startup failure instead.
-
-An earlier implementation tiled 32 hash bytes across all 384 dimensions, so
-unrelated texts correlated arbitrarily and search returned noise while
-reporting success.
-
----
+| Search model | Keyword search only | `/api/health`, `embeddings_are_real`, `roneira_embedding_backend_real` |
+| Ollama | Search and sources, but no written answer | `/api/health` with the reason, `grounded: false` |
+| Tesseract | Scans and images are refused, other files work | The document's error and `ocr_unavailable_reason` |
+| A page of a scan | The rest is used | `ocr_skipped_pages`, the web app, the export and the comparison |
+| Extraction or indexing | The document is `failed` with a reason | Its status, `roneira_documents_processed_total{status="error"}` |
+| Database | Requests fail | `/api/health/ready` answers 503, `/api/health/live` still 200 |
 
 ## Middleware order
 
-Starlette runs middleware outermost-first. The order in `create_application`
-is deliberate:
+From the outside in:
 
-1. **CorrelationIdMiddleware** — first, so everything downstream logs with an
-   ID. Honours an inbound `X-Correlation-ID` (truncated to 128 characters so a
-   client cannot write unbounded data into the logs).
-2. **SecurityHeadersMiddleware** — outside the routers, so headers apply to
-   error responses too.
-3. **MetricsMiddleware** — labels by *route template*, not concrete path;
-   document IDs as label values would give Prometheus unbounded cardinality.
-4. **TrustedHost** — only installed when `ALLOWED_HOSTS` is actually
-   restrictive.
-5. **CORS**.
-6. **RateLimitMiddleware** — tighter budget for upload, chat and search, since
-   each costs a document parse or an LLM inference.
-
-Rate-limit counters are per process. With N replicas the effective limit is
-N × the configured value. For a hard global limit, enforce it at the ingress.
-
----
+1. **Correlation ID**, so every later log line has it.
+2. **Security headers**, so error responses get them too.
+3. **Metrics**, labelled by route pattern. Document IDs in labels would create endless series.
+4. **CORS**, outside everything that can refuse a request, so a browser can read the refusal.
+5. **Unhandled errors**, inside the four above, so a 500 has their headers.
+6. **Allowed hosts**, only when `ALLOWED_HOSTS` names some. Health and metrics paths are exempt.
+7. **Rate limit**.
+8. **Body size**, and the token check for uploads.
 
 ## Configuration
 
-`backend/core/config.py` is the single source of truth. If a variable is not a
-field there, it has no effect — no matter what any document says.
+`backend/core/config.py` holds every setting that the application reads, and `.env.example` describes them. Three groups
+live elsewhere: [Gunicorn's settings](DEPLOYMENT.md#pre-flight-checklist), the ports and passwords in the Compose files, and
+the web app's `VITE_API_URL` (address of the API, set at build time) and `VITE_API_BASE_URL` (where `npm run dev` sends API
+requests).
 
-Note for anyone editing it: pydantic-settings v2 **ignores** `Field(env="...")`.
-Environment names that differ from the field name need an explicit
-`validation_alias`. `JWT_ALGORITHM` and `APP_VERSION` silently did nothing for
-exactly this reason.
-
-Setting `ENVIRONMENT=production` runs a validator that refuses unsafe settings at
-startup. [DEPLOYMENT.md](DEPLOYMENT.md#pre-flight-checklist) lists them.
-
----
+pydantic-settings ignores `Field(env="...")`. A variable whose name differs from its field needs `validation_alias`.
 
 ## Unwired modules
 
-`backend/training/` exports offline training-data/configuration utilities;
-it is not a training pipeline or an application request path. The optional
-`backend/observability/tracing.py` shim is also outside the normal coverage
-scope. Keep these explicit exports until their offline consumers are known.
-
-Entity extraction, PII flags, and extractive summaries are active through
-`services/document_insights.py`. Its PII adapter returns types, counts, and
-offsets rather than persisting matched personal values. Feedback uses the
-persisted `FeedbackRepository`, not in-memory service counters.
-
-`research/` contains separate data-catalogue, synthetic-data, ontology and
-evaluation utilities; `pytest tests/ --no-cov` covers them. The web application
-does not import them. `python scripts/demo_task3_ontology.py` shows the ontology.
+`backend/training/` (exports data and settings for training) and `backend/observability/tracing.py` (OpenTelemetry) are not
+used by the running app, and coverage leaves them out. Whoever connects one adds tests and removes it from `.coveragerc`.
 
 ## Dependencies
 
-Keep direct requirements tied to actual runtime, script, test, or tooling
-usage. Install from `requirements.txt` and `package-lock.json`; do not carry
-speculative integrations or upgrade unrelated packages as cleanup.
-
-- Alembic manages schema revisions; asyncpg supplies the PostgreSQL driver.
-- Chroma is embedded through `PersistentClient`, not exposed as a Chroma HTTP
-  server. Known server-advisory tracking remains in
-  [#46](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/46).
-- sentence-transformers supplies embeddings and reranking; model failures
-  must remain visible through health and response fields.
-- Ruff owns Python formatting/lint rules. Mypy follows the executing Python
-  version so version-specific dependency stubs match the CI interpreter.
-- Bundle analysis is optional; see
-  [CONTRIBUTING.md](../CONTRIBUTING.md#before-you-open-a-pull-request).
-
----
-
-## Known limitations
-
-Stated plainly so nobody discovers them the hard way:
-
-- **OCR needs a system binary.** Scanned PDFs and image uploads are read with
-  tesseract, which pip cannot install. Without it OCR reports itself
-  unavailable and scans are refused with that reason — they are never indexed
-  as empty. Accuracy is whatever tesseract gives on the page as scanned; there
-  is no deskewing or denoising pass.
-- **Tables are partially handled.** `.docx` table cells are extracted; PDF
-  tables are flattened into text.
-- **Single-node vector store.** ChromaDB persists to local disk. More than one
-  worker means more than one process writing the same directory; run one
-  worker, or move to a shared vector service.
-- **Conversation memory is in-process.** Chat history is lost on restart and
-  is not shared between workers. Documents are not — those are in the database.
-- **Rate limiting is per process** (see above).
-- **The user store is a dictionary.** Two built-in accounts, no registration,
-  no password reset. See [SECURITY.md](SECURITY.md).
-- **Chat answers are not streamed.** `POST /api/chat` returns the completed
-  answer in one response.
-- **No background job queue.** Processing runs in a FastAPI background task, so
-  a restart interrupts it. The next startup marks those documents `failed` and
-  they have to be uploaded again.
-
----
-
-## Testing
-
-The [backend suite](../backend/tests/) uses a real application instance with
-disposable SQLite, vector storage, and uploads. Coverage exclusions are
-explicit in [.coveragerc](../.coveragerc), with a 70% gate. The
-[test strategy](testing/TESTING_GUIDELINES.md) describes fixtures, failure and
-ownership assertions, optional-dependency skips, and remaining verification
-gaps. Commands and the platform matrix live in
-[CONTRIBUTING.md](../CONTRIBUTING.md#before-you-open-a-pull-request).
+Every direct dependency must be used by the app, a script or a test. PyTorch comes with sentence-transformers and is by far
+the largest; the [Docker image](DEPLOYMENT.md#docker) uses its CPU build. asyncpg is for PostgreSQL, and Alembic for
+migrations. mypy checks against the Python version it runs on, so its result matches CI only on the same version.

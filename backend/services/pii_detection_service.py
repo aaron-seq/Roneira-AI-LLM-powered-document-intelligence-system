@@ -9,7 +9,7 @@ import logging
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Set
+from typing import List
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +28,6 @@ class PIIType(str, Enum):
     DRIVERS_LICENSE = "DL"  # Driver's license
     BANK_ACCOUNT = "BANK_ACCOUNT"  # Bank account numbers
     IP_ADDRESS = "IP_ADDRESS"  # IP addresses
-    MEDICAL_ID = "MEDICAL_ID"  # Medical record numbers
-    NATIONAL_ID = "NATIONAL_ID"  # National ID numbers
-    CUSTOM = "CUSTOM"  # Custom patterns
 
 
 @dataclass
@@ -39,26 +36,15 @@ class PIIMatch:
 
     Attributes:
         pii_type: Type of PII detected.
-        original_text: Original text that was matched.
         start_pos: Start position in text.
         end_pos: End position in text.
         confidence: Detection confidence (0-1).
     """
 
     pii_type: PIIType
-    original_text: str
     start_pos: int
     end_pos: int
     confidence: float = 1.0
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary."""
-        return {
-            "type": self.pii_type.value,
-            "original": self.original_text,
-            "position": {"start": self.start_pos, "end": self.end_pos},
-            "confidence": self.confidence,
-        }
 
 
 class PIIDetector:
@@ -122,18 +108,11 @@ class PIIDetector:
             (r"\b(?:Mr|Mrs|Ms|Dr|Prof)\.\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b", 0.85),
         ]
 
-    def detect(
-        self,
-        text: str,
-        enabled_types: Optional[Set[PIIType]] = None,
-        custom_patterns: Optional[Dict[str, str]] = None,
-    ) -> List[PIIMatch]:
+    def detect(self, text: str) -> List[PIIMatch]:
         """Detect PII in text.
 
         Args:
             text: Text to scan for PII.
-            enabled_types: PII types to detect (None = all).
-            custom_patterns: Additional patterns to check.
 
         Returns:
             List of PII matches found.
@@ -142,9 +121,6 @@ class PIIDetector:
 
         # Check standard patterns
         for pii_type, patterns in self._patterns.items():
-            if enabled_types and pii_type not in enabled_types:
-                continue
-
             for pattern, confidence in patterns:
                 for match in re.finditer(pattern, text, re.IGNORECASE):
                     # Validate match (e.g., Luhn for credit cards)
@@ -152,7 +128,6 @@ class PIIDetector:
                         matches.append(
                             PIIMatch(
                                 pii_type=pii_type,
-                                original_text=match.group(),
                                 start_pos=match.start(),
                                 end_pos=match.end(),
                                 confidence=confidence,
@@ -160,32 +135,16 @@ class PIIDetector:
                         )
 
         # Check name patterns
-        if not enabled_types or PIIType.NAME in enabled_types:
-            for pattern, confidence in self._name_patterns:
-                for match in re.finditer(pattern, text):
-                    matches.append(
-                        PIIMatch(
-                            pii_type=PIIType.NAME,
-                            original_text=match.group(),
-                            start_pos=match.start(),
-                            end_pos=match.end(),
-                            confidence=confidence,
-                        )
+        for pattern, confidence in self._name_patterns:
+            for match in re.finditer(pattern, text):
+                matches.append(
+                    PIIMatch(
+                        pii_type=PIIType.NAME,
+                        start_pos=match.start(),
+                        end_pos=match.end(),
+                        confidence=confidence,
                     )
-
-        # Check custom patterns
-        if custom_patterns:
-            for name, pattern in custom_patterns.items():
-                for match in re.finditer(pattern, text, re.IGNORECASE):
-                    matches.append(
-                        PIIMatch(
-                            pii_type=PIIType.CUSTOM,
-                            original_text=match.group(),
-                            start_pos=match.start(),
-                            end_pos=match.end(),
-                            confidence=0.80,
-                        )
-                    )
+                )
 
         return self._deduplicate_matches(matches)
 
@@ -242,63 +201,3 @@ class PIIDetector:
                 last_end = match.end_pos
 
         return result
-
-
-class PIIDetectionService:
-    """Main PII detection and reporting service."""
-
-    def __init__(
-        self,
-        enabled_types: Optional[Set[PIIType]] = None,
-        custom_patterns: Optional[Dict[str, str]] = None,
-    ):
-        """Initialize PII service."""
-        self.detector = PIIDetector()
-        self.enabled_types = enabled_types
-        self.custom_patterns = custom_patterns or {}
-
-    def detect(
-        self, text: str, enabled_types: Optional[Set[PIIType]] = None
-    ) -> List[PIIMatch]:
-        """Detect PII in text.
-
-        Args:
-            text: Text to scan.
-            enabled_types: PII types to detect.
-
-        Returns:
-            List of PII matches.
-        """
-        return self.detector.detect(
-            text, enabled_types or self.enabled_types, self.custom_patterns
-        )
-
-    def generate_report(self, matches: List[PIIMatch]) -> Dict[str, Any]:
-        """Generate PII detection report.
-
-        Args:
-            matches: Detected PII matches.
-
-        Returns:
-            Report dictionary.
-        """
-        type_counts: Dict[str, int] = {}
-        high_confidence = 0
-        low_confidence = 0
-
-        for match in matches:
-            type_name = match.pii_type.value
-            type_counts[type_name] = type_counts.get(type_name, 0) + 1
-
-            if match.confidence >= 0.9:
-                high_confidence += 1
-            elif match.confidence < 0.8:
-                low_confidence += 1
-
-        return {
-            "total_pii_found": len(matches),
-            "pii_by_type": type_counts,
-            "high_confidence_matches": high_confidence,
-            "low_confidence_matches": low_confidence,
-            "matches": [m.to_dict() for m in matches],
-        }

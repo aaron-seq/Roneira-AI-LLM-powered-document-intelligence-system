@@ -25,10 +25,6 @@ class TextChunk:
     metadata: Dict[str, Any]
 
     @property
-    def char_count(self) -> int:
-        return len(self.content)
-
-    @property
     def word_count(self) -> int:
         return len(self.content.split())
 
@@ -362,21 +358,3 @@ class TextSplitterService:
 
         splitter_class = splitters.get(strategy, RecursiveCharacterTextSplitter)
         return splitter_class(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-
-    def get_chunk_statistics(self, chunks: List[TextChunk]) -> Dict[str, Any]:
-        """Get statistics about the chunks."""
-        if not chunks:
-            return {"total_chunks": 0}
-
-        char_counts = [c.char_count for c in chunks]
-        word_counts = [c.word_count for c in chunks]
-
-        return {
-            "total_chunks": len(chunks),
-            "total_characters": sum(char_counts),
-            "total_words": sum(word_counts),
-            "avg_chunk_size": sum(char_counts) / len(chunks),
-            "min_chunk_size": min(char_counts),
-            "max_chunk_size": max(char_counts),
-            "avg_words_per_chunk": sum(word_counts) / len(chunks),
-        }

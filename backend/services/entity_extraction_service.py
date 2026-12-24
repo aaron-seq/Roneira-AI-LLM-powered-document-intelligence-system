@@ -5,60 +5,28 @@ Provides pattern-based named entity extraction for documents.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List
+from typing import List
 
 
 class EntityType(str, Enum):
     """Types of entities that can be extracted."""
 
-    PERSON = "PERSON"
-    ORGANIZATION = "ORG"
-    LOCATION = "LOCATION"
     DATE = "DATE"
     MONEY = "MONEY"
     PERCENT = "PERCENT"
     EMAIL = "EMAIL"
     PHONE = "PHONE"
     URL = "URL"
-    PRODUCT = "PRODUCT"
-    EVENT = "EVENT"
-    CUSTOM = "CUSTOM"
 
 
 @dataclass
 class Entity:
-    """An extracted entity.
+    """An extracted entity in its normalized form."""
 
-    Attributes:
-        text: Entity text as found in document.
-        normalized: Normalized/canonical form.
-        entity_type: Type of entity.
-        confidence: Extraction confidence (0-1).
-        start_pos: Start position in original text.
-        end_pos: End position in original text.
-        metadata: Additional entity metadata.
-    """
-
-    text: str
     normalized: str
     entity_type: EntityType
-    confidence: float = 1.0
-    start_pos: int = 0
-    end_pos: int = 0
-    metadata: Dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary."""
-        return {
-            "text": self.text,
-            "normalized": self.normalized,
-            "type": self.entity_type.value,
-            "confidence": self.confidence,
-            "position": {"start": self.start_pos, "end": self.end_pos},
-            "metadata": self.metadata,
-        }
 
 
 class PatternEntityExtractor:
@@ -91,15 +59,12 @@ class PatternEntityExtractor:
 
         for entity_type, pattern in self._patterns.items():
             for match in re.finditer(pattern, text, re.IGNORECASE):
-                entity = Entity(
-                    text=match.group(),
-                    normalized=self._normalize(match.group(), entity_type),
-                    entity_type=entity_type,
-                    confidence=0.95,
-                    start_pos=match.start(),
-                    end_pos=match.end(),
+                entities.append(
+                    Entity(
+                        normalized=self._normalize(match.group(), entity_type),
+                        entity_type=entity_type,
+                    )
                 )
-                entities.append(entity)
 
         return entities
 

@@ -160,9 +160,8 @@ class TestExtractiveSummary:
     def test_a_short_paginated_document_is_still_cleaned(self):
         """The short-text path returns the text as-is; it must still be clean.
 
-        This is the case the bug actually showed up in: a one-page invoice has
-        too few sentences to rank, so the summariser hands the text straight
-        back — markers included.
+        A one-page invoice has too few sentences to rank, so the summariser hands
+        the text straight back, markers included.
         """
         assert "--- Page" not in summarise("--- Page 1 ---\nTotal due: $8,385.00.").text
 
@@ -219,14 +218,11 @@ class TestVerbatimIsDistinguishedFromSummarised:
         assert summary.text == ""
 
     def test_the_summarizer_reports_the_same_distinction_directly(self):
-        """``summarize()`` keeps returning a string for its existing callers."""
         from backend.services.summarization_service import ExtractiveSummarizer
 
         summariser = ExtractiveSummarizer()
 
-        assert summariser.summarize(PROSE, num_sentences=2) == (
-            summariser.summarize_detailed(PROSE, num_sentences=2).text
-        )
+        assert not summariser.summarize_detailed(PROSE, num_sentences=2).is_verbatim
         assert summariser.summarize_detailed("Short.", num_sentences=3).is_verbatim
 
 
@@ -289,9 +285,8 @@ class TestInsightsReachTheDocument:
     def test_a_tabular_document_is_labelled_verbatim(self, client, auth_headers):
         """The whole point, end to end: a short document says it was not cut.
 
-        Before this, a receipt's "summary" was the receipt, and nothing in the
-        response, the UI or the Markdown export distinguished that from a
-        document that had actually been summarised.
+        A receipt's "summary" is the receipt, which the response must tell apart
+        from a document that was actually summarised.
         """
         receipt = "RECEIPT\nItem Qty Price\nWidget 2 $4.00\nTOTAL $8.00\n"
         document_id = _upload_and_wait(client, auth_headers, "receipt.txt", receipt)

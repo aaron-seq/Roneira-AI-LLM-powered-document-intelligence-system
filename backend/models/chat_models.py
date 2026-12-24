@@ -239,16 +239,6 @@ class ConversationHistoryResponse(BaseModel):
     message_count: int
 
 
-class SessionSummaryResponse(BaseModel):
-    """Summary of a conversation session."""
-
-    session_id: str
-    exists: bool
-    message_count: int = 0
-    created_at: Optional[str] = None
-    updated_at: Optional[str] = None
-
-
 # ============ Statistics Models ============
 
 

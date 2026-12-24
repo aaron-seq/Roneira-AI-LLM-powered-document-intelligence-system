@@ -19,7 +19,6 @@ import statistics
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 logger = logging.getLogger(__name__)
@@ -28,16 +27,6 @@ logger = logging.getLogger(__name__)
 def _word_set(text: str) -> Set[str]:
     """The distinct lower-case words of a text, without punctuation."""
     return set(re.findall(r"\w+", text.lower()))
-
-
-class MetricType(str, Enum):
-    """Types of evaluation metrics."""
-
-    RETRIEVAL = "retrieval"
-    GENERATION = "generation"
-    END_TO_END = "end_to_end"
-    PERFORMANCE = "performance"
-    COST = "cost"
 
 
 @dataclass
