@@ -15,6 +15,8 @@ services:
         # true puts the search models in the image, so a new container needs no
         # download. The build then needs huggingface.co.
         BAKE_MODELS: ${BAKE_MODELS:-false}
+        EMBEDDING_MODEL:
+        RERANK_MODEL:
     restart: unless-stopped
     ports:
       - "${APP_PORT:-8000}:8000"
@@ -33,16 +35,31 @@ services:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL:
       OLLAMA_TIMEOUT:
-      UPLOAD_DIRECTORY: /app/uploads
-      VECTOR_STORE_PATH: /app/chroma_db
-      DB_AUTO_MIGRATE:
+      APP_NAME:
+      APP_VERSION:
       LOG_LEVEL:
-      MAX_FILE_SIZE:
+      METRICS_ENABLED:
+      DB_AUTO_MIGRATE:
+      DB_ECHO:
+      JWT_ALGORITHM:
+      ACCESS_TOKEN_EXPIRE_MINUTES:
       RATE_LIMIT_PER_MINUTE:
       RATE_LIMIT_EXPENSIVE_PER_MINUTE:
-      REQUIRE_REAL_EMBEDDINGS:
+      UPLOAD_DIRECTORY: /app/uploads
+      VECTOR_STORE_PATH: /app/chroma_db
+      MAX_FILE_SIZE:
       RETAIN_SOURCE_FILES:
       SOURCE_RETENTION_DAYS:
+      ENABLE_OCR:
+      EMBEDDING_MODEL:
+      REQUIRE_REAL_EMBEDDINGS:
+      CHUNK_SIZE:
+      CHUNK_OVERLAP:
+      RETRIEVAL_MIN_SCORE:
+      HYBRID_RETRIEVAL:
+      RERANK_RESULTS:
+      RERANK_MODEL:
+      MAX_CONVERSATION_HISTORY:
       # Address of the reverse proxy in front, if there is one. Only then are
       # its X-Forwarded-* headers used, and callers told apart by address.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
@@ -54,8 +71,8 @@ services:
     volumes:
       - app_data:/app/data
       - upload_data:/app/uploads
-      # Without this the index is lost when the container is replaced, while the
-      # documents stay in the database: uploads present, search empty.
+      # The search index of older versions, removed from here at startup. The
+      # index is in the database now, so a new installation can leave this out.
       - vector_data:/app/chroma_db
     extra_hosts:
       - "host.docker.internal:host-gateway"

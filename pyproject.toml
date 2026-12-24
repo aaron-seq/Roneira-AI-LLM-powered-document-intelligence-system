@@ -58,7 +58,6 @@ ignore = [
 
 # Exemptions to pay down, not licence to write new code this way.
 "backend/observability/tracing.py" = ["B039"]
-"backend/services/vector_store_service.py" = ["ASYNC240"]
 "backend/training/data_preparation.py" = ["S311", "S324"]
 
 "research/data_generation/synthetic_data_generator.py" = [

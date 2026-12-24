@@ -17,16 +17,14 @@ import os
 bind = f"0.0.0.0:{os.getenv('PORT', '8000')}"
 
 # --- Worker Processes ---
-# On-disk ChromaDB (PersistentClient) and in-process MemoryService / rate limits
-# are single-process only; multiple workers writing the same Chroma directory
-# corrupt the index and split conversation memory across processes. Keep
-# workers=1 unconditionally and fail fast if an operator sets WORKERS > 1.
+# Conversations, upload progress and rate limits are kept in the memory of one
+# process. With more, a user would lose their conversation whenever another
+# process answers.
 workers = int(os.getenv("WORKERS", "1"))
 if workers > 1:
     raise RuntimeError(
-        f"WORKERS={workers} is not supported: this deployment uses on-disk "
-        "Chroma PersistentClient and in-process MemoryService, which are "
-        "single-process only. Set WORKERS=1."
+        f"WORKERS={workers} is not supported: conversations, upload progress "
+        "and rate limits are kept in the memory of one process. Set WORKERS=1."
     )
 
 # FastAPI is an ASGI application, so the worker has to be an ASGI one.

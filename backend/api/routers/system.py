@@ -41,9 +41,7 @@ class FeedbackRequest(BaseModel):
 class DashboardMetricsResponse(BaseModel):
     """Aggregate figures for the dashboard.
 
-    Every field is measured. The previous implementation returned a
-    hard-coded 98.5% average confidence whenever no document carried one,
-    which made the dashboard look healthy regardless of reality.
+    Every field is measured. A confidence nothing was measured for is null.
     """
 
     total_documents: int
@@ -117,22 +115,23 @@ async def health_check(
             ),
         )
 
-    vector_stats = await retrieval.vector_store.get_stats()
-    store_problem = retrieval.vector_store.degraded_reason
-    vector_detail = (
-        f"backend={vector_stats.get('backend')}, "
-        f"chunks={vector_stats.get('document_count')}"
-    )
-    if not vector_stats.get("initialized"):
-        vector_status = "unavailable"
-    elif store_problem:
-        vector_status = "degraded"
-        vector_detail = f"{store_problem} ({vector_detail})"
+    if db_ok:
+        index = await retrieval.vector_index.get_stats()
+        waiting = index["documents_waiting"]
+        components["vector_store"] = ComponentHealth(
+            status="degraded" if waiting else "ok",
+            detail=(
+                f"Search cannot find {waiting} document(s) yet, because they are "
+                "still being prepared. If this number stays the same, see the "
+                "server log."
+                if waiting
+                else f"backend={index['backend']}, chunks={index['document_count']}"
+            ),
+        )
     else:
-        vector_status = "ok"
-    components["vector_store"] = ComponentHealth(
-        status=vector_status, detail=vector_detail
-    )
+        components["vector_store"] = ComponentHealth(
+            status="unavailable", detail="Kept in the database, which is unavailable"
+        )
 
     # Asks Ollama now, unless it was asked a few seconds ago.
     if await processor.llm_service.check_recovery():

@@ -40,7 +40,7 @@ class TestDocumentedVariablesTakeEffect:
         "field,value,expected",
         [
             ("embedding_model", "all-mpnet-base-v2", "all-mpnet-base-v2"),
-            ("vector_store_path", "/data/vectors", "/data/vectors"),
+            ("vector_store_path", "/data/chroma_db", "/data/chroma_db"),
             ("chunk_size", 512, 512),
             ("chunk_overlap", 64, 64),
             ("max_conversation_history", 25, 25),
@@ -337,8 +337,7 @@ class TestWorkerConfiguration:
         with pytest.raises(ValidationError) as excinfo:
             build(workers=2)
         message = str(excinfo.value)
-        assert "PersistentClient" in message
-        assert "MemoryService" in message
+        assert "in the memory of one process" in message
 
     def test_zero_workers_are_refused(self):
         with pytest.raises(ValidationError):
