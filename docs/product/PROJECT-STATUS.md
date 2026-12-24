@@ -10,11 +10,11 @@ Last updated 2026-12-24. Work and decisions live in [issues](https://github.com/
 
 ## Last full check
 
-Linux, Python 3.13, at `efb0c38`, on 2026-12-24.
+Linux, Python 3.13, at `cbd07fa`, on 2026-12-24.
 
 | Check | Result |
 |---|---|
-| Backend and research tests | 1,183 passed, 2 skipped (no re-ranking model here; CI has it) |
+| Backend and research tests | 1,192 passed, 2 skipped (no re-ranking model here; CI has it) |
 | Web app tests, types, lint, build | 168 passed, clean |
 | Ruff, mypy | Clean |
 | Docker image and `docker compose up` | Passed in CI |
