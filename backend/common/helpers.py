@@ -36,6 +36,10 @@ except ImportError:  # pragma: no cover - optional dependency
 
 logger = logging.getLogger(__name__)
 
+#: A gap between two lines of a PDF above this share of their height separates
+#: paragraphs. Single-spaced lines are about 0.2 apart.
+PARAGRAPH_GAP = 0.6
+
 MAX_DOCX_ENTRIES = 10_000
 MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 
@@ -179,6 +183,26 @@ async def _extract_from_text(file_path: str) -> Tuple[str, Dict[str, Any]]:
     return text, {"pages": 1, "word_count": len(text.split())}
 
 
+def _pdf_page_text(page: Any) -> str:
+    """Return the text of a page with a blank line between its paragraphs.
+
+    ``extract_text`` marks no paragraphs, and comparing documents and splitting
+    them for search both rely on blank lines.
+    """
+    text = ""
+    previous = None
+    for line in page.extract_text_lines(return_chars=False):
+        if previous is not None:
+            height = min(
+                line["bottom"] - line["top"], previous["bottom"] - previous["top"]
+            )
+            gap = line["top"] - previous["bottom"]
+            text += "\n\n" if gap > PARAGRAPH_GAP * height else "\n"
+        text += line["text"]
+        previous = line
+    return text
+
+
 def _extract_pdf_sync(
     file_path: str,
 ) -> Tuple[Dict[int, str], int, List[int]]:
@@ -193,7 +217,7 @@ def _extract_pdf_sync(
             for page_number, page in enumerate(pdf.pages, start=1):
                 try:
                     # Cleaned here so a page holding only markup counts as empty.
-                    pages[page_number] = _normalise_whitespace(page.extract_text() or "")
+                    pages[page_number] = _normalise_whitespace(_pdf_page_text(page))
                 except Exception as exc:
                     # One unreadable page should not lose the other 99.
                     logger.warning(
@@ -367,7 +391,7 @@ def _extract_docx_sync(file_path: str) -> Tuple[str, Dict[str, Any]]:
             if cells:
                 parts.append(" | ".join(cells))
 
-    text = _normalise_whitespace("\n".join(parts))
+    text = _normalise_whitespace("\n\n".join(parts))
     return text, {
         "pages": 1,
         "paragraphs": len(document.paragraphs),

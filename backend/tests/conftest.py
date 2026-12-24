@@ -129,10 +129,11 @@ def sample_text_bytes() -> bytes:
     ).encode("utf-8")
 
 
-@pytest.fixture
-def minimal_pdf_bytes() -> bytes:
-    """A structurally valid single-page PDF containing extractable text."""
-    content = b"BT /F1 24 Tf 72 700 Td (Zephyr platform migration report) Tj ET"
+def pdf_with_lines(lines: list[tuple[int, str]], size: int = 12) -> bytes:
+    """A one-page PDF with each text at its distance from the page's bottom."""
+    content = "".join(
+        f"BT /F1 {size} Tf 72 {y} Td ({text}) Tj ET\n" for y, text in lines
+    ).encode()
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -162,3 +163,9 @@ def minimal_pdf_bytes() -> bytes:
         f"startxref\n{xref_position}\n%%EOF\n"
     ).encode()
     return bytes(pdf)
+
+
+@pytest.fixture
+def minimal_pdf_bytes() -> bytes:
+    """A structurally valid single-page PDF containing extractable text."""
+    return pdf_with_lines([(700, "Zephyr platform migration report")], size=24)

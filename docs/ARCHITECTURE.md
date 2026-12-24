@@ -142,8 +142,8 @@ returned. One question per conversation is answered at a time, so a late answer 
 ## Comparing two documents
 
 `GET /api/documents/compare` compares the stored text paragraph by paragraph and quotes both sides with their pages. Lines
-would show every reflowed line as changed, and single words lose their context. No model is involved, so it cannot report a
-change that is not in the text. Pages that could not be read are listed, because a change there would go unnoticed.
+would show every reflowed line as changed, and single words lose their context. Only text that marks no paragraphs, such as
+a CSV file, is compared line by line. No model is involved, so it cannot report a change that is not in the text. Pages that could not be read are listed, because a change there would go unnoticed.
 
 ## Data model
 

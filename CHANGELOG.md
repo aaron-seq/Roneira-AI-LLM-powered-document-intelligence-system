@@ -63,7 +63,10 @@ Changes that people who use or run Roneira will notice. The format follows
 - Documents that a restart interrupted are marked failed ([#95]).
 - Page numbers in citations, and the overlap between passages ([#74]).
 - Text files that are not UTF-8 or that hold JSON or code, very large images, and oversized Word files ([#76]).
-- Comparison keeps pages apart, counts every change and no longer leaves out short paragraphs ([#80]).
+- Comparison keeps pages apart, counts every change and no longer leaves out short paragraphs ([#80]). PDF and Word files
+  are compared paragraph by paragraph. Before, one edit marked the whole page or file as changed. Upload a document again
+  to get its paragraphs.
+- Summaries by the language model no longer fail when a small model leaves its JSON incomplete ([#77]).
 - Exports work for every filename.
 - Chat: the settings reach the model, a late answer cannot land in another chat, and an answer is never marked as based on
   your documents when the model failed ([#61], [#63], [#77]).
