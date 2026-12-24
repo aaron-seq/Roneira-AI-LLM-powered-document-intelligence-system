@@ -84,7 +84,8 @@ there would break the threshold and the displayed match.
 Steps 3 and 4 only reorder. A passage that step 1 leaves out does not come back.
 
 **Without the models**, vectors are made from hashed words and step 4 is skipped. Their scores do not separate a match from
-noise, so instead of the threshold in step 2 a passage must share a meaningful word with the question.
+noise, so instead of the threshold in step 2 a passage must share a meaningful word with the question. Every passage that has
+one is considered, and those with the rarest words are kept first.
 
 `/api/search` uses the `min_score` of the request, 0 by default, and so returns the nearest passages even when nothing
 fits.
@@ -97,7 +98,7 @@ comes first.
 | Ranking | With the models: first, in top 3, MRR | Without: first, in top 3, MRR |
 |---|---|---|
 | Vectors only | 62%, 77%, 0.699 | 31%, 54%, 0.410 |
-| Vectors and keywords | 69%, 100%, 0.821 | 69%, 77%, 0.731 |
+| Vectors and keywords | 69%, 100%, 0.821 | 69%, 92%, 0.801 |
 | All steps | 69%, 92%, 0.814 | Not available |
 
 Measured on 2026-12-24. CI prints the figures with the models for every pull request. The set is small and written by the
@@ -106,6 +107,21 @@ project itself, so use it to compare two versions, not to predict results on you
 Keywords help most. On this set the cross-encoder does not: it moves one answer out of the top 3, and it costs time and
 memory on every question. That is one question of 13, too few to decide on, so it stays on by default. Compare on your
 own documents: `RERANK_RESULTS=false` switches it off, and `HYBRID_RETRIEVAL=false` switches off the keywords.
+
+**Completeness.** Older versions used an approximate index (ChromaDB 1.5.9 with its default settings). It can leave out the
+passage that fits best, and nothing shows it. Search now compares every passage. Both were given the same vectors from the
+default model and asked for 20 results, except in the last row, which was measured through the API with 1, 5 and 20:
+
+| Library | Searches | Best passage missed before | Now |
+|---|---|---|---|
+| Sample documents and this documentation, 179 passages | 300 | 0 | 0 |
+| READMEs and licences of npm packages, 1,000 passages | 600 | 0 | 0 |
+| The same, 3,000 passages | 600 | 17 (2.8%) | 0 |
+| A made-up manual of 1,500 equal passages and one short note | 15 | 15 | 0 |
+
+**Time.** With 100,000 passages of one user in 500 documents a search took 0.05 to 0.07 seconds, and the first one after a start 1
+second. Without a model the first one took 31 seconds, because the vectors are then made from the text. Other requests were
+answered meanwhile. Measured on 2026-12-24 on four shared processor cores, without the re-ranking step.
 
 ### Where vectors are stored
 
@@ -117,7 +133,8 @@ searches, up to 512 MB. The version is checked on every search, so a replaced or
 memory.
 
 Keyword vectors are not stored but made from the text when needed. When a model becomes available, or a different one is
-configured, a background task creates the missing vectors.
+configured, a background task creates the missing vectors. What fails is tried again after a minute, then less and less
+often. Until then the documents concerned are missing from searches, and every answer counts them in `documents_waiting`.
 
 ## Answering a question
 
@@ -125,19 +142,27 @@ configured, a background task creates the missing vectors.
 POST /api/chat
   ├─ refuse an empty, very long or clearly manipulative message
   ├─ find the user's documents          ◄ nobody else's text can enter an answer
-  ├─ search, keep the passages that fit in 4,000 characters
+  ├─ refuse with 409 if the question names a document that is unfinished or failed
+  ├─ search, keep the passages that fit in 4,000 characters and in the model's context window
+  ├─ add the latest earlier messages that still fit, up to 2,000 tokens
   ├─ ask the model, each passage labelled [Source N: file, page]
-  └─ answer, sources, grounded, embeddings_are_real, answer_truncated
+  └─ answer, sources, grounded, documents_waiting, embeddings_are_real, answer_truncated
 ```
 
 | Field | Meaning |
 |---|---|
 | `sources` | Only passages that the model was given |
 | `grounded` | The answer was written from those passages. `false` when nothing matched, when the model failed, or when search was switched off |
+| `documents_waiting` | How many of the user's documents were not searched, because they are still being processed or have no vectors yet |
 | `answer_truncated` | The answer stopped at the length limit |
 
 When nothing matches, the answer also begins with a sentence that says so. When the model fails, the passages are still
 returned. One question per conversation is answered at a time, so a late answer cannot land in the next turn.
+
+**Context window.** A model reads a limited number of tokens, `OLLAMA_NUM_CTX`. If a prompt is longer, Ollama by default drops
+its beginning, where the passages are, and answers anyway. So the app fits the prompt itself, passages first, and tells
+Ollama to refuse what is still too long. Ollama cannot count tokens in advance. `token_estimate.py` estimates them, rather too
+many than too few.
 
 ## Comparing two documents
 
@@ -173,7 +198,10 @@ The rule is to keep working where possible, and to say so.
 | What fails | What happens | Where it shows |
 |---|---|---|
 | Search model | Keyword search only | `/api/health`, `embeddings_are_real`, `roneira_embedding_backend_real` |
+| Re-ranking model | Steps 1 to 3 decide the order | `/api/health` |
+| Creating search vectors | The other documents are searched, and it is tried again | `/api/health`, `documents_waiting` |
 | Ollama | Search and sources, but no written answer | `/api/health` with the reason, `grounded: false` |
+| A prompt that is too long | No written answer. The message asks for a new conversation or a shorter question | The answer, `grounded: false` |
 | Tesseract | Scans and images are refused, other files work | The document's error and `ocr_unavailable_reason` |
 | A page of a scan | The rest is used | `ocr_skipped_pages`, the web app, the export and the comparison |
 | Extraction or indexing | The document is `failed` with a reason | Its status, `roneira_documents_processed_total{status="error"}` |
