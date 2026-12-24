@@ -325,9 +325,10 @@ jobs:
           # Liveness must not wait for the model download, so it gets a short
           # limit. Readiness does wait for it.
           wait_for() {
-            for second in $(seq 1 "$2"); do
-              if curl -fsS "http://127.0.0.1:8000/api/health/$1" > /dev/null 2>&1; then
-                echo "$1 after ${second}s"
+            local start=$SECONDS
+            while [ $((SECONDS - start)) -lt "$2" ]; do
+              if curl -fsS -m 5 "http://127.0.0.1:8000/api/health/$1" > /dev/null 2>&1; then
+                echo "$1 after $((SECONDS - start)) s"
                 return 0
               fi
               docker ps -q --filter name=roneira-ci | grep -q . || break
@@ -359,10 +360,11 @@ jobs:
             -e ENVIRONMENT=development \
             -e REQUIRE_REAL_EMBEDDINGS=true \
             roneira-document-intelligence:baked
-          for second in $(seq 1 60); do
+          start=$SECONDS
+          while [ $((SECONDS - start)) -lt 60 ]; do
             if docker exec roneira-baked \
-              curl -fsS http://127.0.0.1:8000/api/health/ready > /dev/null 2>&1; then
-              echo "ready after ${second}s"
+              curl -fsS -m 5 http://127.0.0.1:8000/api/health/ready > /dev/null 2>&1; then
+              echo "ready after $((SECONDS - start)) s"
               docker exec roneira-baked curl -fsS http://127.0.0.1:8000/api/health
               docker image ls roneira-document-intelligence
               exit 0

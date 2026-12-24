@@ -487,6 +487,19 @@ class TestSingleWorkerAndDockerInfra:
         ns = runpy.run_path(str(_REPO_ROOT / "gunicorn.conf.py"))
         assert ns["workers"] == 1
 
+    @pytest.mark.parametrize(
+        "name", ["PORT", "WORKERS", "WORKER_TIMEOUT", "GRACEFUL_TIMEOUT", "KEEPALIVE"]
+    )
+    def test_gunicorn_conf_reads_an_empty_variable_as_unset(self, monkeypatch, name):
+        monkeypatch.delenv(name, raising=False)
+        expected = runpy.run_path(str(_REPO_ROOT / "gunicorn.conf.py"))
+        monkeypatch.setenv(name, "")
+
+        actual = runpy.run_path(str(_REPO_ROOT / "gunicorn.conf.py"))
+
+        for setting in ("bind", "workers", "timeout", "graceful_timeout", "keepalive"):
+            assert actual[setting] == expected[setting]
+
     def test_gunicorn_conf_rejects_multiple_workers(self, monkeypatch):
         monkeypatch.setenv("WORKERS", "2")
         with pytest.raises(RuntimeError, match="WORKERS"):

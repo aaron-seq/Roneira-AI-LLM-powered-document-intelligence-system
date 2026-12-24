@@ -61,7 +61,7 @@ The image includes Tesseract and runs as a user without root rights.
 
 | Endpoint | Use it for | Answer |
 |---|---|---|
-| `/api/health/live` | Deciding whether to restart the container | 200 while the process runs. It checks nothing else, so a database outage or a model download cannot cause a restart loop |
+| `/api/health/live` | Deciding whether to restart the container | 200 while the process runs. It checks nothing else, so a database outage cannot cause a restart loop. With `REQUIRE_REAL_EMBEDDINGS=true` it answers only after the models are loaded: build them in with `BAKE_MODELS=true`, or allow time for the download |
 | `/api/health/ready` | Deciding whether to send traffic | 503 while the database is unreachable or the search model is loading |
 | `/api/health` | Finding out what is wrong | Each part with its reason: `healthy`, `starting`, `degraded` or `unhealthy` |
 

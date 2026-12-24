@@ -71,6 +71,8 @@ Changes that people who use or run Roneira will notice. The format follows
 - Exports work for every filename.
 - Keyword search ignores filler words such as "what" and "the", so a question about an invoice number finds that invoice.
 - The production Compose file passes on every documented setting. It silently dropped 16 of them.
+- Without a network, search models that are already on the machine load in seconds. It took minutes ([#49]).
+- `DATABASE_URL` options that the driver cannot use, such as `application_name`, are named in the startup error.
 - Chat: the settings reach the model, a late answer cannot land in another chat, and an answer is never marked as based on
   your documents when the model failed ([#61], [#63], [#77]).
 - Chat stays on screen when you visit another page ([#87]).

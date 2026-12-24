@@ -111,7 +111,7 @@ async def initialize_services(app=None) -> ServiceContainer:
         document_processor=document_processor,
         chat_service=chat_service,
         auth_service=AuthService(),
-        guardrail_service=GuardrailService(auto_mask_pii=False),
+        guardrail_service=GuardrailService(),
         websocket_manager=WebSocketManager(),
     )
 

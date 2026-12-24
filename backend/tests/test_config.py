@@ -287,8 +287,12 @@ class TestDatabaseUrlNormalisation:
                 "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?ssl=require",
             ),
             (
-                "postgresql://user:pass@db.example.com:5432/roneira?sslmode=verify-full&application_name=roneira",
-                "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?ssl=verify-full&application_name=roneira",
+                "postgresql://user:pass@db.example.com:5432/roneira?sslmode=verify-full&target_session_attrs=any",
+                "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?ssl=verify-full&target_session_attrs=any",
+            ),
+            (
+                "postgresql://user:pass@db.example.com/roneira?prepared_statement_cache_size=0",
+                "postgresql+asyncpg://user:pass@db.example.com/roneira?prepared_statement_cache_size=0",
             ),
             (
                 "postgresql://user:pass@db.example.com/roneira?sslmode=require&channel_binding=require",
@@ -306,6 +310,14 @@ class TestDatabaseUrlNormalisation:
     )
     def test_postgres_urls_and_sslmode_are_rewritten_for_asyncpg(self, raw, expected):
         assert build(database_url=raw).database_url == expected
+
+    @pytest.mark.parametrize("option", ["application_name", "sslrootcert", "options"])
+    def test_options_the_driver_does_not_know_are_named(self, option):
+        """The driver fails with a TypeError when it gets one."""
+        with pytest.raises(ValidationError, match=option) as caught:
+            build(database_url=f"postgresql://user:pa55@db/roneira?{option}=x")
+
+        assert "pa55" not in str(caught.value)
 
     def test_database_url_env_var_selects_the_asyncpg_dialect(self, monkeypatch):
         monkeypatch.setenv(

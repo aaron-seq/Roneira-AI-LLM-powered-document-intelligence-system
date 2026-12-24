@@ -83,7 +83,8 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      # Covers process start only: the models load in the background. Gate
+      # Covers process start only: the models load in the background, unless
+      # REQUIRE_REAL_EMBEDDINGS is true. Then set BAKE_MODELS or allow more. Gate
       # traffic on /api/health/ready, which waits for them.
       start_period: 30s
 
