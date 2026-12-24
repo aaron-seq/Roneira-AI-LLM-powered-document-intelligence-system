@@ -155,7 +155,11 @@ class DatabaseManager:
             await self._create_schema(url)
 
             self._is_initialized = True
-            logger.info("Database initialized (%s)", self._safe_url(url))
+            # Never the whole address: it can hold a password in several places.
+            address = self._engine.url
+            logger.info(
+                "Database initialized (%s, %s)", address.drivername, address.database
+            )
 
         except Exception:
             logger.exception("Database initialization failed")
@@ -464,11 +468,3 @@ class DatabaseManager:
     @staticmethod
     def _is_sqlite(url: str) -> bool:
         return url.startswith("sqlite")
-
-    @staticmethod
-    def _safe_url(url: str) -> str:
-        """Strip credentials so connection strings never reach the logs."""
-        if "@" not in url:
-            return url
-        scheme, _, rest = url.partition("://")
-        return f"{scheme}://***@{rest.rpartition('@')[2]}"

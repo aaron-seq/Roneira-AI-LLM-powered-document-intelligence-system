@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from dotenv import dotenv_values
 from pydantic import ValidationError
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from backend.core.config import Settings
@@ -339,13 +340,33 @@ class TestDatabaseUrlNormalisation:
 
         assert "pa55" not in str(caught.value)
 
-    @pytest.mark.parametrize("password", ["pa55@w?qz", "pa55@w?qz&x=1", "pa55@w?x=1&qz"])
-    def test_a_password_that_reads_like_options_is_not_shown(self, password):
+    @pytest.mark.parametrize(
+        "rest",
+        [
+            "user:pa55@w?qz@db.internal/roneira",
+            "user:pa55@w?qz&x=1@db.internal/roneira",
+            "user:pa55/w?qz@db.internal/roneira",
+            "user:pa55?qz%40db.internal/roneira",
+            "user:pa55?qz",
+            "user:pa55@w:qz@db.internal/roneira",
+            "db.internal:5432,qz.internal:5432/roneira",
+        ],
+    )
+    def test_an_address_that_cannot_be_read_is_not_shown(self, rest):
         with pytest.raises(ValidationError, match="%40") as caught:
-            build(database_url=f"postgresql://user:{password}@db.internal/roneira")
+            build(database_url=f"postgresql://{rest}")
 
         for part in ("pa55", "qz", "db.internal", "roneira"):
             assert part not in str(caught.value)
+
+    def test_options_with_an_at_sign_do_not_change_the_host(self):
+        url = make_url(
+            build(
+                database_url="postgresql://db:5432/roneira?user=me@srv&sslmode=require"
+            ).database_url
+        )
+
+        assert (url.host, url.query) == ("db", {"user": "me@srv", "ssl": "require"})
 
     def test_database_url_env_var_selects_the_asyncpg_dialect(self, monkeypatch):
         monkeypatch.setenv(

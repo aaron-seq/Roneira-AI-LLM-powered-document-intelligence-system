@@ -85,3 +85,14 @@ async def test_a_script_leaves_the_servers_running_work_alone(environment):
         assert document.progress == 40
     finally:
         await server.db_manager.close()
+
+
+async def test_the_log_shows_no_options_of_the_address(tmp_path, caplog):
+    """Some addresses carry the password there."""
+    caplog.set_level("INFO")
+    manager = DatabaseManager(f"sqlite+aiosqlite:///{tmp_path}/app.db?timeout=77")
+    await manager.initialize()
+    await manager.close()
+
+    assert "app.db" in caplog.text
+    assert "timeout" not in caplog.text

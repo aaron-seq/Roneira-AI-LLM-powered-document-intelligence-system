@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +48,27 @@ DATABASE_URL_OPTIONS = {
     "user",
 }
 
-#: User name and password, read as SQLAlchemy does: a password may contain a "?".
-_CREDENTIALS = re.compile(r"(?:[^:/]*(?::[^@]*)?@)?")
+#: Common ones that asyncpg does not have. An error names no others, because what
+#: looks like an option can be the end of a password.
+REFUSED_DATABASE_URL_OPTIONS = {
+    "application_name",
+    "connect_timeout",
+    "connection_limit",
+    "gssencmode",
+    "keepalives",
+    "options",
+    "pgbouncer",
+    "pool_timeout",
+    "schema",
+    "sslcert",
+    "sslkey",
+    "sslrootcert",
+}
+
+_ESCAPING_HELP = "In a password, write @ as %40, : as %3A, / as %2F and ? as %3F."
+
+#: User name and password, read as SQLAlchemy does: a password may contain "/" or "?".
+_CREDENTIALS = re.compile(r"(?:[^:/]*(?::(?:[^@/]*|[^@?]*))?@)?")
 
 # Anyone can read these in this repository. Refused outside development.
 INSECURE_SECRET_KEYS = {
@@ -266,28 +286,27 @@ class Settings(BaseSettings):
                 "cannot do that and connects without it (docs/DEPLOYMENT.md)."
             )
         # The driver would fail on others at the first connection.
-        if unknown := sorted(keys - DATABASE_URL_OPTIONS):
-            # With an "@" they may be the end of a password that contains one.
+        if unknown := keys - DATABASE_URL_OPTIONS:
+            named = ", ".join(sorted(unknown & REFUSED_DATABASE_URL_OPTIONS))
             raise ValueError(
                 "DATABASE_URL has options that the asyncpg driver cannot use"
-                + (
-                    ". In the password, write @ as %40 and ? as %3F."
-                    if "@" in query
-                    else f": {', '.join(unknown)}. Remove them."
-                )
+                f"{named and f': {named}'}. It knows only "
+                f"{', '.join(sorted(DATABASE_URL_OPTIONS))}. {_ESCAPING_HELP}"
             )
-        if keys & {"sslmode", "channel_binding"}:
-            query = urlencode(
-                [
-                    ("ssl" if key == "sslmode" else key, param)
-                    for key, param in params
-                    if key != "channel_binding"
-                    and not (key == "sslmode" and "ssl" in keys)
-                ]
-            )
-        return f"postgresql+asyncpg://{credentials}{location}" + (
-            f"?{query}" if query else ""
-        )
+        options = [
+            ("ssl" if key == "sslmode" else key, param)
+            for key, param in params
+            if key != "channel_binding" and not (key == "sslmode" and "ssl" in keys)
+        ]
+        url = f"postgresql+asyncpg://{credentials}{location}"
+        if options:
+            url += f"?{urlencode(options, safe='/')}"
+        try:
+            make_url(url)
+        except ValueError:
+            # Its own text can show a part of the address.
+            raise ValueError(f"DATABASE_URL cannot be read. {_ESCAPING_HELP}") from None
+        return url
 
     @field_validator("workers")
     @classmethod

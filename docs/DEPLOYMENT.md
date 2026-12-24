@@ -36,7 +36,8 @@ docker compose -f docker-compose.production.yml up -d --build
 This runs the API only, with SQLite on a volume. Set `DATABASE_URL` for PostgreSQL; the `postgres://` and `postgresql://`
 addresses that hosting providers give out work as they are. The driver cannot do `channel_binding=require` and connects
 without it. To check the server's certificate instead, use `sslmode=verify-full` and set `PGSSLROOTCERT` to the path of
-its root certificate, in the environment of the process and not in `.env`.
+its root certificate, in the environment of the process and not in `.env`. With Compose, add it under `environment:` and
+mount the file.
 
 For the web app, `Dockerfile.frontend` builds an nginx image that passes `/api` to a host named `api` on port 8000.
 
