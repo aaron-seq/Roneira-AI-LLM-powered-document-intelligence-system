@@ -43,7 +43,7 @@ their account. **Assumption** means we have no direct evidence. All sources were
 | Page-level citations can break in mature tools too | Reported | [Open WebUI #35108](https://github.com/open-webui/open-webui/issues/35108), one report, now closed |
 | Some self-hosted users ask for single sign-on | Reported | [AnythingLLM #7306](https://github.com/Mintplex-Labs/anything-llm/issues/7306), one open request. It says nothing about Roneira |
 | Outside interest in this repo is small: 2 stars, 3 forks, no issues from outside accounts, 5 pull requests from 2 outside accounts | Observed | [Repository](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system). Pull requests show contributor interest, not use |
-| On the sample set, the right document comes first for 69% of questions and in the top three for 92% (MRR 0.814) | Measured by CI on 2026-12-24 | [Architecture](../ARCHITECTURE.md#measured). 13 questions by the author, aimed at 5 of the 22 synthetic files, with all models. [PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41) had reported 77%, 100% and 0.859 with older indexing code |
+| On the sample set, the right document comes first for 69% of questions and in the top three for 92% (MRR 0.814) | Observed | [Architecture](../ARCHITECTURE.md#measured). 13 questions by the author, aimed at 5 of the 22 synthetic files; measured by CI on 2026-12-24 with all models. [PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41) had reported 77%, 100% and 0.859 with older indexing code |
 
 | Assumption | How to test it |
 |---|---|
