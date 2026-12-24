@@ -74,7 +74,7 @@ numpy>=2.0
 # Supplies both the bi-encoder used for embeddings and the cross-encoder used
 # for reranking. Optional at runtime: without it search degrades to keyword
 # matching and says so.
-sentence-transformers>=3.0.0
+sentence-transformers>=3.4.1
 
 # --- Document parsing --------------------------------------------------
 pdfplumber==0.11.10
