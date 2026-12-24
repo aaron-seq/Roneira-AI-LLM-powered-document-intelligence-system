@@ -11,6 +11,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from backend.core.config import get_settings
 
+#: Characters of a search query. Chat refuses a longer message too.
+MAX_QUERY_LENGTH = 10_000
+
+_WAITING = (
+    "How many of your documents were not searched, because they are still being "
+    "processed or prepared for search."
+)
+
 # ============ Chat Models ============
 
 
@@ -99,6 +107,7 @@ class ChatResponse(BaseModel):
             "embedding model was available; treat sources as unreliable."
         ),
     )
+    documents_waiting: int = Field(default=0, description=_WAITING)
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -125,7 +134,9 @@ class ChatResponse(BaseModel):
 class SearchRequest(BaseModel):
     """Request for semantic search."""
 
-    query: str = Field(..., description="Search query", min_length=1)
+    query: str = Field(
+        ..., description="Search query", min_length=1, max_length=MAX_QUERY_LENGTH
+    )
     top_k: int = Field(5, description="Number of results", ge=1, le=50)
     document_id: Optional[str] = Field(None, description="Filter to specific document")
     min_score: float = Field(0.0, description="Minimum similarity score", ge=0, le=1)
@@ -157,6 +168,7 @@ class SearchResponse(BaseModel):
         default=False,
         description="False when results come from placeholder vectors.",
     )
+    documents_waiting: int = Field(default=0, description=_WAITING)
 
 
 class IndexDocumentRequest(BaseModel):

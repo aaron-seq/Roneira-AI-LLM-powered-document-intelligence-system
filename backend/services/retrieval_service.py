@@ -9,6 +9,7 @@ import asyncio
 import logging
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -21,9 +22,14 @@ from backend.services.embedding_service import (
 )
 from backend.services.reranking import Reranker
 from backend.services.text_splitter_service import TextSplitterService
+from backend.services.token_estimate import estimate_tokens, leading_text
 from backend.services.vector_index import SearchResult, VectorIndex
 
 logger = logging.getLogger(__name__)
+
+#: Wait after a failure to make missing vectors. It doubles each time.
+RETRY_SECONDS = 60
+MAX_RETRY_SECONDS = 3600
 
 
 @dataclass
@@ -38,6 +44,8 @@ class RetrievalContext:
     #: The leading ``results`` whose text is in ``combined_context``. Only these
     #: reached the model, so an answer may cite only these.
     context_results: List[SearchResult] = field(default_factory=list)
+    #: The user's documents that this search could not look into yet.
+    documents_waiting: int = 0
 
 
 @dataclass
@@ -102,6 +110,8 @@ class RetrievalService:
         self._models_loaded = False
         self._model_load_task: Optional["asyncio.Task[None]"] = None
         self._embed_missing_task: Optional["asyncio.Task[None]"] = None
+        #: True between a failure to make missing vectors and a later success.
+        self.embed_missing_failed = False
 
     def start_model_load(self) -> "Optional[asyncio.Task[None]]":
         """Start loading the models in the background.
@@ -137,14 +147,28 @@ class RetrievalService:
         return self._model_load_task
 
     def start_embedding_missing(self) -> None:
-        """Make missing vectors in the background, once the model is loaded."""
+        """Make missing vectors in the background, once the model is loaded.
+
+        What fails is tried again until it works: the cause can be passing, such
+        as a locked database, and until then search misses those documents.
+        """
 
         async def run() -> None:
-            try:
-                await self.ensure_ready()
-                await self.vector_index.embed_missing()
-            except Exception:
-                logger.exception("Could not make the missing search vectors")
+            await self.ensure_ready()
+            delay = RETRY_SECONDS
+            while True:
+                try:
+                    self.embed_missing_failed = (
+                        not await self.vector_index.embed_missing()
+                    )
+                except Exception:
+                    self.embed_missing_failed = True
+                    logger.exception("Could not make the missing search vectors")
+                if not self.embed_missing_failed:
+                    return
+                logger.warning("Trying again in %s seconds", delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, MAX_RETRY_SECONDS)
 
         self._embed_missing_task = asyncio.create_task(run(), name="embed-missing")
 
@@ -291,6 +315,7 @@ class RetrievalService:
         top_k: int = 5,
         min_score: Optional[float] = None,
         max_context_length: int = 4000,
+        max_context_tokens: Optional[int] = None,
         document_ids: Optional[List[str]] = None,
     ) -> RetrievalContext:
         """
@@ -303,6 +328,7 @@ class RetrievalService:
             min_score: Minimum similarity score. Defaults to
                 ``RETRIEVAL_MIN_SCORE``; pass 0.0 to disable thresholding.
             max_context_length: Maximum combined context length
+            max_context_tokens: Tokens that the combined context may take
             document_ids: Restrict results to this set of documents
 
         Returns:
@@ -317,6 +343,9 @@ class RetrievalService:
         by_keyword = min_score is None and not self.embeddings_are_real
         keywords = _keywords(query)
 
+        # Counted before the search, so a document it missed is not left out.
+        waiting = await self.vector_index.count_waiting(owner_id, document_ids)
+
         # Always over-fetch. Post-filtering by score and hybrid ranking need a
         # pool of candidates to reorder rather than only the final list.
         fetch_k = max(top_k * CANDIDATE_MULTIPLIER, top_k)
@@ -325,18 +354,20 @@ class RetrievalService:
             query, owner_id=owner_id, document_ids=document_ids, top_k=fetch_k
         )
 
-        candidates = [
-            result
-            for result in results
-            if (
-                not keywords.isdisjoint(_tokenise(result.content))
-                if by_keyword
-                else result.score >= threshold
-            )
-        ]
+        def select_and_rank() -> List[SearchResult]:
+            candidates = [
+                result
+                for result in results
+                if (
+                    not keywords.isdisjoint(_tokenise(result.content))
+                    if by_keyword
+                    else result.score >= threshold
+                )
+            ]
+            return _rank_hybrid(query, candidates) if self.hybrid_enabled else candidates
 
-        if self.hybrid_enabled:
-            candidates = _rank_hybrid(query, candidates)
+        # In a thread, because 200 long passages take a while to read.
+        candidates = await asyncio.to_thread(select_and_rank)
 
         # The cross-encoder reads the question and the passage together, so it
         # runs last and gets the final say. Hybrid ranking still decides which
@@ -350,7 +381,9 @@ class RetrievalService:
 
         filtered_results = candidates[:top_k]
 
-        fitted = len(self._context_parts(filtered_results, max_context_length))
+        context_parts = self._context_parts(
+            filtered_results, max_context_length, max_context_tokens
+        )
 
         avg_score = (
             sum(r.score for r in filtered_results) / len(filtered_results)
@@ -363,10 +396,11 @@ class RetrievalService:
         return RetrievalContext(
             query=query,
             results=filtered_results,
-            combined_context=self._combine_context(filtered_results, max_context_length),
+            combined_context="\n\n".join(context_parts),
             total_chunks=len(filtered_results),
             avg_score=avg_score,
-            context_results=filtered_results[:fitted],
+            context_results=filtered_results[: len(context_parts)],
+            documents_waiting=waiting,
         )
 
     @staticmethod
@@ -382,13 +416,13 @@ class RetrievalService:
         except Exception as exc:  # pragma: no cover - metrics are best-effort
             logger.debug("Could not record retrieval metrics: %s", exc)
 
-    def _combine_context(self, results: List[SearchResult], max_length: int) -> str:
-        """Join the passages that fit into one context block."""
-        return "\n\n".join(self._context_parts(results, max_length))
-
     @staticmethod
-    def _context_parts(results: List[SearchResult], max_length: int) -> List[str]:
+    def _context_parts(
+        results: List[SearchResult], max_length: int, max_tokens: Optional[int] = None
+    ) -> List[str]:
         """Label the leading results that fit in ``max_length`` characters.
+
+        They also fit in ``max_tokens``, when it is given.
 
         Each chunk is prefixed with its citation marker so the model can
         reference a specific source, and the whole block is fenced with an
@@ -407,8 +441,16 @@ class RetrievalService:
             budget = max_length - current_length - len(header) - 2
             if budget <= 100:
                 break
-            if len(chunk_text) > budget:
-                chunk_text = chunk_text[:budget] + "..."
+            fitting = chunk_text[:budget]
+            if max_tokens is not None:
+                # The 10 are for the line breaks and the dots.
+                max_tokens -= estimate_tokens(header) + 10
+                if max_tokens < 50:
+                    break
+                fitting = leading_text(fitting, max_tokens)
+                max_tokens -= estimate_tokens(fitting)
+            if len(fitting) < len(chunk_text):
+                chunk_text = fitting + "..."
 
             context_parts.append(f"{header}\n{chunk_text}")
             current_length += len(header) + len(chunk_text) + 2
@@ -517,17 +559,18 @@ def _bm25_scores(keywords: set[str], documents: List[List[str]]) -> List[float]:
     lengths = [len(tokens) for tokens in documents]
     average_length = sum(lengths) / len(lengths) or 1.0
     total = len(documents)
+    counts = [Counter(tokens) for tokens in documents]
 
     scores = [0.0] * len(documents)
     for term in keywords:
-        containing = sum(1 for tokens in documents if term in tokens)
+        containing = sum(1 for count in counts if term in count)
         if containing == 0:
             continue
         # The 1 keeps a term that most candidates contain from counting against
         # them.
         idf = math.log(1 + (total - containing + 0.5) / (containing + 0.5))
-        for index, tokens in enumerate(documents):
-            frequency = tokens.count(term)
+        for index, count in enumerate(counts):
+            frequency = count[term]
             if not frequency:
                 continue
             norm = 1 - _BM25_B + _BM25_B * (lengths[index] / average_length)

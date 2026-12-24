@@ -25,7 +25,7 @@ import importlib
 import logging
 from typing import Any, List, Optional, Sequence, Tuple
 
-from backend.services.embedding_service import load_model
+from backend.services.embedding_service import load_failure, load_model
 
 logger = logging.getLogger(__name__)
 
@@ -126,12 +126,16 @@ class Reranker:
             self._reason = None
             logger.info("Reranker initialized with '%s'", self.model_name)
         except Exception as exc:
-            self._degrade(f"could not load '{self.model_name}': {exc}")
+            self._degrade(load_failure(self.model_name, exc))
 
     def _degrade(self, reason: str) -> None:
         self._model = None
         self._reason = reason
         logger.warning("Reranking unavailable: %s", reason)
+
+    @property
+    def is_enabled(self) -> bool:
+        return self._enabled
 
     @property
     def is_available(self) -> bool:
@@ -161,7 +165,9 @@ class Reranker:
         except Exception as exc:
             # A reranking failure must not fail the search. The existing order
             # is a worse answer, not no answer.
-            logger.warning("Reranking failed, keeping the original order: %s", exc)
+            logger.warning("Reranking failed, keeping the original order", exc_info=exc)
+            self._reason = f"the last attempt failed ({type(exc).__name__})"
             return None
 
+        self._reason = None
         return sorted(range(len(passages)), key=lambda i: float(scores[i]), reverse=True)

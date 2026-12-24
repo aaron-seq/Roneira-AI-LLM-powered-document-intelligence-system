@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from backend.repositories.document_repository import ANY_OWNER
-from backend.services import vector_index
+from backend.services import retrieval_service, vector_index
 
 MODEL = "model-a"
 
@@ -331,6 +331,78 @@ class TestAnotherModel:
             assert sorted(await library.find("zebra")) == ["a", "z"]
             assert (await library.index.get_stats())["documents_waiting"] == 1
             assert "Could not prepare document bad" in caplog.text
+
+    async def test_what_failed_is_tried_again_without_a_restart(
+        self, open_library, monkeypatch, caplog
+    ):
+        """A database locked while the server starts must not hide documents."""
+        monkeypatch.setattr(retrieval_service, "RETRY_SECONDS", 0.01)
+        async with open_library() as library:
+            await library.add("doc")
+
+        async with open_library(model=MODEL) as library:
+            save, failures = library.repository.save_embeddings, [1, 2]
+            seen = []
+
+            async def locked_twice(*args, **options):
+                seen.append(library.retrieval.embed_missing_failed)
+                if failures and failures.pop():
+                    raise RuntimeError("database is locked")
+                return await save(*args, **options)
+
+            monkeypatch.setattr(library.repository, "save_embeddings", locked_twice)
+            library.retrieval.start_embedding_missing()
+            await asyncio.wait_for(library.retrieval._embed_missing_task, 10)
+
+            assert seen == [False, True, True]
+            assert library.retrieval.embed_missing_failed is False
+            assert await library.find("zebra lease") == ["doc"]
+            assert "Trying again in 0.02 seconds" in caplog.text
+
+    async def test_a_search_says_how_many_of_the_users_documents_it_missed(
+        self, open_library
+    ):
+        async def waiting(library, owner_id, document_ids=None):
+            found = await library.retrieval.retrieve(
+                "zebra", owner_id=owner_id, document_ids=document_ids
+            )
+            return found.documents_waiting
+
+        async with open_library() as library:
+            await library.add("old")
+            await library.add("older")
+            await library.add("theirs", owner_id="other")
+            assert await waiting(library, "owner") == 0
+
+        async with open_library(model=MODEL) as library:
+            await library.add("new")
+            assert await waiting(library, "owner") == 2
+            assert await waiting(library, "owner", ["old", "new"]) == 1
+            assert await waiting(library, "owner", ["new"]) == 0
+            assert await waiting(library, "other") == 1
+            assert await waiting(library, "nobody") == 0
+
+            await library.index.embed_missing()
+            assert await waiting(library, "owner") == 0
+
+    def test_health_tells_a_running_preparation_from_a_failed_one(
+        self, client, app, monkeypatch
+    ):
+        async def waiting(_model):
+            return 120, 3
+
+        container = app.state.container
+        monkeypatch.setattr(container.document_repository, "index_totals", waiting)
+
+        def detail():
+            return client.get("/api/health").json()["components"]["vector_store"][
+                "detail"
+            ]
+
+        assert "still being prepared" in detail()
+        monkeypatch.setattr(container.retrieval_service, "embed_missing_failed", True)
+        assert "failed" in detail() and "tried again" in detail()
+        assert "still being prepared" not in detail()
 
     async def test_text_indexed_meanwhile_keeps_its_own_vectors(
         self, open_library, monkeypatch

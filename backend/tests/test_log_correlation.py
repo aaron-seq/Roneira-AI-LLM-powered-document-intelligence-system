@@ -13,6 +13,7 @@ from backend.observability.structured_logging import (
     StructuredFormatter,
     TextFormatter,
     correlation_id_var,
+    get_logger,
 )
 
 
@@ -106,6 +107,38 @@ class TestStructuredFormatter:
             assert json.loads(formatter.format(_record()))["correlation_id"] == "context"
         finally:
             correlation_id_var.reset(token)
+
+
+class TestTextFormatterShowsTheExtraFields:
+    @staticmethod
+    def _line(record: logging.LogRecord) -> str:
+        return TextFormatter("%(message)s").format(record)
+
+    @pytest.mark.parametrize("name", ["backend.a", "backend.b"])
+    def test_a_field_follows_the_message(self, name, caplog):
+        with caplog.at_level(logging.INFO, logger=name):
+            get_logger(name).error("Processing failed", document_id="doc-1", tries=2)
+        assert self._line(caplog.records[-1]) == (
+            "Processing failed document_id=doc-1 tries=2"
+        )
+
+    def test_what_the_message_already_says_is_not_repeated(self):
+        record = _record(http_status=200, duration_ms=12.34, details={})
+        record.msg = "GET / -> 200 (12.3ms)"
+        assert self._line(record) == "GET / -> 200 (12.3ms)"
+
+    def test_the_values_of_a_statement_are_left_out(self):
+        """They follow on their own lines, and include the text of documents."""
+        error = (
+            "(OperationalError) database is locked\n[SQL: INSERT]\n[parameters: secret]"
+        )
+        assert self._line(_record(error=error)) == (
+            "message error=(OperationalError) database is locked"
+        )
+        assert len(self._line(_record(error="x" * 5000))) < 400
+
+    def test_leaves_out_what_a_library_attaches(self):
+        assert self._line(_record("websockets.server", request="GET /")) == "message"
 
 
 def test_text_lines_outside_a_request_are_unchanged():

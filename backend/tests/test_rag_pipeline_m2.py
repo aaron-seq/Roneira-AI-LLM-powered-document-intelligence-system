@@ -5,11 +5,14 @@ from __future__ import annotations
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import httpx
 import pytest
 
 from backend.core.config import get_settings
+from backend.core.models import DocumentStatus
+from backend.services.chat_service import ChatService
 
 
 def _mint_headers(app, user_id: str) -> dict:
@@ -161,6 +164,95 @@ class TestSearchScope:
             assert await library.find("zebra lease", document_ids=[*many, "mine"]) == [
                 "mine"
             ]
+
+
+class TestDocumentsThatCannotBeSearched:
+    """ "Nothing found" is wrong about a document that was not searched."""
+
+    @pytest.fixture
+    def add(self, client, app):
+        """Records a document in the given state, without processing it."""
+        repository = app.state.container.document_repository
+
+        def create(owner_id: str, status: DocumentStatus) -> str:
+            document_id = str(uuid4())
+            client.portal.call(
+                partial(
+                    repository.create,
+                    document_id=document_id,
+                    owner_id=owner_id,
+                    filename="lease.pdf",
+                    size_bytes=1,
+                    checksum="0",
+                )
+            )
+            client.portal.call(
+                partial(repository.update_progress, document_id, status=status)
+            )
+            return document_id
+
+        return create
+
+    @staticmethod
+    def _post(client, headers, path, **body):
+        text = {"message": "zebra lease"} if path == "chat" else {"query": "zebra lease"}
+        return client.post(f"/api/{path}", headers=headers, json={**text, **body})
+
+    @pytest.mark.parametrize("path", ["chat", "search"])
+    @pytest.mark.parametrize("state", ["queued", "processing", "failed"])
+    def test_a_question_about_one_gets_409_with_its_status(
+        self, client, app, add, path, state
+    ):
+        document_id = add("impatient", DocumentStatus(state))
+        response = self._post(
+            client, _mint_headers(app, "impatient"), path, document_id=document_id
+        )
+        assert response.status_code == 409
+        assert f"Its status is '{state}'" in response.json()["detail"]
+
+    @pytest.mark.parametrize("path", ["chat", "search"])
+    def test_someone_elses_document_looks_like_none(self, client, app, add, path):
+        headers = _mint_headers(app, "curious")
+        answers = []
+        for document_id in (
+            add("someone", DocumentStatus.COMPLETED),
+            add("someone", DocumentStatus.FAILED),
+            str(uuid4()),
+        ):
+            response = self._post(client, headers, path, document_id=document_id)
+            answers.append(
+                (response.status_code, response.json()["detail"].replace(document_id, ""))
+            )
+        assert set(answers) == {(404, "Document not found: ")}
+
+    @pytest.mark.parametrize("path", ["chat", "search"])
+    def test_an_answer_says_how_many_were_left_out(self, client, app, add, path):
+        headers = _mint_headers(app, f"waits-for-{path}")
+        assert self._post(client, headers, path).json()["documents_waiting"] == 0
+
+        add(f"waits-for-{path}", DocumentStatus.PROCESSING)
+        add(f"waits-for-{path}", DocumentStatus.QUEUED)
+        add(f"waits-for-{path}", DocumentStatus.FAILED)
+        add("someone", DocumentStatus.QUEUED)
+        body = self._post(client, headers, path).json()
+        assert body["documents_waiting"] == 2
+        if path == "chat":
+            assert body["message"].startswith(
+                "2 of your documents cannot be searched yet."
+            )
+            assert "in your indexed documents" not in body["message"]
+
+    async def test_a_document_without_vectors_yet_is_named_as_the_reason(
+        self, open_library
+    ):
+        async with open_library() as library:
+            await library.add("doc")
+
+        async with open_library(model="some-model") as library:
+            chat = ChatService(library.retrieval)
+            answer = await chat.chat("zebra", document_filter="doc", owner_id="owner")
+        assert answer.message.startswith("This document cannot be searched yet.")
+        assert answer.usage["documents_waiting"] == 1
 
 
 class TestKeywordOnlyRetrieval:

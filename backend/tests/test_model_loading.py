@@ -4,7 +4,7 @@ import socket
 
 import pytest
 
-from backend.services import embedding_service
+from backend.services import embedding_service, reranking
 from backend.services.embedding_service import load_model
 
 
@@ -61,8 +61,6 @@ def test_a_hub_that_refuses_connections_does_not_answer(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("service", ["embedding", "reranker"])
 async def test_both_models_load_this_way(monkeypatch, service):
-    from backend.services import reranking
-
     asked = []
 
     def record(model_class, name):
@@ -81,3 +79,27 @@ async def test_both_models_load_this_way(monkeypatch, service):
     await loader.initialize()
 
     assert asked == ["a-model"]
+
+
+@pytest.mark.parametrize("service", ["embedding", "reranker"])
+async def test_health_names_the_error_but_not_what_it_says(monkeypatch, caplog, service):
+    """Everyone can read the health page. The error can hold paths and addresses."""
+
+    def fail(*_):
+        raise OSError("no file at /srv/private/models")
+
+    monkeypatch.setattr(embedding_service, "_load_sentence_transformers", lambda: True)
+    monkeypatch.setattr(reranking, "_load_cross_encoder", lambda: True)
+    monkeypatch.setattr(embedding_service, "load_model", fail)
+    monkeypatch.setattr(reranking, "load_model", fail)
+
+    if service == "embedding":
+        loader = embedding_service.EmbeddingService("a-model")
+    else:
+        loader = reranking.Reranker("a-model")
+    await loader.initialize()
+
+    assert loader.degraded_reason == (
+        "could not load 'a-model' (OSError, see the server log)"
+    )
+    assert "OSError: no file at /srv/private/models" in caplog.text

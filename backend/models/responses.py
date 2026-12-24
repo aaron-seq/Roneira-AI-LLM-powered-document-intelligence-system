@@ -19,7 +19,9 @@ from backend.core.models import DocumentStatus
 class ComponentHealth(BaseModel):
     """Health of a single dependency."""
 
-    status: str = Field(description="ok, starting, degraded, or unavailable")
+    status: str = Field(
+        description="ok, starting, degraded, unavailable, or disabled in the settings"
+    )
     detail: Optional[str] = Field(
         default=None, description="Why the component is not fully healthy"
     )

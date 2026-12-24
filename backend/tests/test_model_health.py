@@ -16,10 +16,11 @@ import pytest
 
 from backend.core.config import get_settings
 from backend.services import local_llm_service
-from backend.services.chat_service import ChatService
+from backend.services.chat_service import ChatService, conversation_key
 from backend.services.local_llm_service import LocalLLMService
+from backend.services.token_estimate import estimate_tokens
 from backend.services.vector_index import SearchResult
-from backend.utils.exceptions import LLMUnavailableError
+from backend.utils.exceptions import AppError, LLMUnavailableError
 
 MODEL = get_settings().ollama_model
 
@@ -32,6 +33,9 @@ class FakeOllama:
         self.models = [MODEL]
         self.pull = '{"status":"success"}\n'
         self.pulled_model: str | None = None
+        self.pull_may_end = asyncio.Event()
+        self.pull_may_end.set()
+        self.context_length: int | None = None
         self.reply: dict = {"response": "Yes.", "done": True, "done_reason": "stop"}
         self.status = 200
         self.delay = 0.0
@@ -45,9 +49,16 @@ class FakeOllama:
         if request.url.path == "/api/tags":
             await asyncio.sleep(self.delay)
             return httpx.Response(
-                200, json={"models": [{"name": n} for n in self.models]}
+                200,
+                json={
+                    "models": [
+                        {"name": n, "details": {"context_length": self.context_length}}
+                        for n in self.models
+                    ]
+                },
             )
         if request.url.path == "/api/pull":
+            await self.pull_may_end.wait()
             if self.pulled_model:
                 self.models.append(self.pulled_model)
             return httpx.Response(200, text=self.pull)
@@ -94,7 +105,10 @@ def _chat(llm: LocalLLMService) -> ChatService:
 
     async def retrieve(**_):
         return SimpleNamespace(
-            results=[hit], context_results=[hit], combined_context=hit.content
+            results=[hit],
+            context_results=[hit],
+            combined_context=hit.content,
+            documents_waiting=0,
         )
 
     service = ChatService(
@@ -191,6 +205,129 @@ class TestRepliesThatAreNotAnswers:
 
         await llm.generate_chat_response("When is the rent due?")
         assert "format" not in ollama.sent
+
+
+def _table(rows: int) -> str:
+    """A pasted table. It takes a token for each 1.7 characters, not for each 4."""
+    return "".join(f"| {n:04d} | {n * 37 % 991}.{n % 97:02d} |\n" for n in range(rows))
+
+
+class TestThePromptFitsTheContextWindow:
+    """Ollama cuts a prompt that is too long, starting with the sources."""
+
+    @staticmethod
+    async def _ask(ollama, library, message, *, history=(), window=8192, **options):
+        """Ask about a library, after a conversation. Returns the service and answer."""
+        ollama.context_length = window
+        chat = ChatService(
+            retrieval_service=library.retrieval, llm_service=await _started()
+        )
+        chat.is_initialized = True
+        key = conversation_key("owner", "s")
+        for earlier in history:
+            await chat.memory.add_user_message(key, earlier)
+            await chat.memory.add_assistant_message(key, f"Noted {earlier[:12]}")
+        answer = await chat.chat(message, session_id="s", owner_id="owner", **options)
+
+        # Whatever was sent leaves room for the longest answer.
+        assert ollama.sent["options"]["num_ctx"] == window
+        assert (
+            estimate_tokens(ollama.sent["prompt"]) + ollama.sent["options"]["num_predict"]
+            <= window
+        )
+        return chat, answer
+
+    @pytest.mark.parametrize("window", [2048, 4096, 8192])
+    async def test_a_long_conversation_is_cut_and_the_source_is_not(
+        self, ollama, open_library, window
+    ):
+        async with open_library(model="test-model") as library:
+            await library.add("doc", "The termination fee is 7777 dollars.")
+            _, answer = await self._ask(
+                ollama,
+                library,
+                "What is the termination fee?",
+                history=["OLDEST " + _table(400), "OLDER " + _table(400), "Latest."],
+                window=window,
+            )
+
+        prompt = ollama.sent["prompt"]
+        assert "The termination fee is 7777 dollars." in prompt
+        assert "User: What is the termination fee?" in prompt
+        assert "User: Latest." in prompt
+        assert "User: OLD" not in prompt
+        assert answer.usage["grounded"] is True
+        assert "7777" in answer.sources[0]["content_preview"]
+
+    async def test_a_short_conversation_is_sent_whole(self, ollama, open_library):
+        earlier = [f"Question {n}?" for n in range(4)]
+        async with open_library(model="test-model") as library:
+            await library.add()
+            await self._ask(ollama, library, "When does it end?", history=earlier)
+        positions = [ollama.sent["prompt"].index(text) for text in earlier]
+        assert positions == sorted(positions)
+
+    async def test_the_weakest_sources_are_left_out_and_not_cited(
+        self, ollama, open_library
+    ):
+        async with open_library(model="test-model") as library:
+            for n in range(5):
+                await library.add(f"doc{n}", "fee " * (50 - 5 * n) + "clause " * 150)
+            _, wide = await self._ask(ollama, library, "fee", window=8192)
+            _, narrow = await self._ask(ollama, library, "fee", window=2048)
+
+        def cited(answer):
+            return [source["document_id"] for source in answer.sources]
+
+        assert 0 < len(cited(narrow)) < len(cited(wide))
+        assert cited(narrow) == cited(wide)[: len(cited(narrow))]
+        sent = ollama.sent["prompt"].count("[Source ")
+        assert sent == len(cited(narrow))
+
+    async def test_a_question_that_leaves_no_room_is_refused(self, ollama, open_library):
+        async with open_library(model="test-model") as library:
+            chat, _ = await self._ask(ollama, library, "Short?")
+            before = await chat.get_session_history("s", "owner")
+            with pytest.raises(AppError) as refused:
+                await chat.chat("1 2 3 4 " * 1250, session_id="s", owner_id="owner")
+            assert refused.value.status_code == 422
+            assert "too long" in refused.value.message
+            assert await chat.get_session_history("s", "owner") == before
+
+    async def test_a_model_with_a_shorter_limit_uses_its_own(self, ollama):
+        ollama.context_length = 2048
+        assert (await _started()).context_window == 2048
+        ollama.context_length = 131072
+        assert (await _started()).context_window == get_settings().ollama_num_ctx
+        ollama.context_length = None  # an Ollama that does not say
+        assert (await _started()).context_window == get_settings().ollama_num_ctx
+
+    @pytest.mark.parametrize(
+        ("status", "reply"),
+        [
+            (400, {"error": "request (2432 tokens) exceeds the available context size"}),
+            (200, {"response": "I have no access to that.", "prompt_eval_count": 9}),
+        ],
+        ids=["refused", "cut by an older Ollama"],
+    )
+    async def test_a_prompt_that_was_not_read_whole_gives_no_answer(
+        self, ollama, status, reply, caplog
+    ):
+        service = await _started()
+        ollama.status, ollama.reply = status, reply
+        answer = await _chat(service).chat("When does the lease end?")
+
+        assert ollama.sent["truncate"] is False
+        assert answer.usage["grounded"] is False
+        assert "too long for the language model" in answer.message
+        assert "no access" not in answer.message
+        assert "does not fit in the model's context window" in caplog.text
+        assert service.is_available, "the model works, only not with this prompt"
+
+    async def test_a_prompt_read_whole_is_answered(self, ollama):
+        ollama.reply = {"response": "Yes.", "prompt_eval_count": 120}
+        answer = await _chat(await _started()).chat("When does the lease end?")
+        assert (answer.message, answer.usage["grounded"]) == ("Yes.", True)
 
 
 class TestAvailabilityFollowsOllama:
@@ -328,15 +465,65 @@ class TestPullingTheModel:
         ollama.models = []
         ollama.pull = '{"status":"pulling manifest"}\n{"error":"file does not exist"}\n'
         service = await _started()
+        await service._pull_task
         assert not service.is_available
         assert f"ollama pull {MODEL}" in service.degraded_reason
 
     @pytest.mark.asyncio
-    async def test_a_successful_pull_makes_the_model_available(self, ollama):
+    async def test_the_start_does_not_wait_for_the_pull(self, ollama):
+        """It can take minutes, and nothing answers until the start is over."""
         ollama.models, ollama.pulled_model = [], MODEL
-        service = await _started()
+        ollama.pull_may_end.clear()
+        service = await asyncio.wait_for(_started(), 5)
+
+        for _ in range(2):
+            assert await service.check_recovery() is False
+            assert "is downloading the model" in service.degraded_reason
+            _let_the_next_check_run(service)
+        with pytest.raises(LLMUnavailableError, match="still being downloaded"):
+            await service.generate_chat_response("Hi")
+
+        ollama.pull_may_end.set()
+        await service._pull_task
         assert service.is_available
-        assert ollama.calls == ["/api/tags", "/api/pull", "/api/tags"]
+        assert (await service.generate_chat_response("Hi")).text == "Yes."
+        assert ollama.calls.count("/api/pull") == 1
+
+    @pytest.mark.asyncio
+    async def test_closing_ends_a_running_pull(self, ollama):
+        ollama.models = []
+        ollama.pull_may_end.clear()
+        service = await _started()
+        pull = service._pull_task
+        await asyncio.sleep(0)
+
+        await asyncio.wait_for(service.close(), 5)
+        assert pull.cancelled()
+
+    def test_health_says_that_the_model_is_being_downloaded(
+        self, client, app, ollama, monkeypatch
+    ):
+        ollama.models, ollama.pulled_model = [], MODEL
+        client.portal.call(ollama.pull_may_end.clear)
+        service = LocalLLMService()
+        client.portal.call(service.initialize)
+        monkeypatch.setattr(
+            app.state.container.document_processor, "llm_service", service
+        )
+
+        def llm_health() -> dict:
+            return client.get("/api/health").json()["components"]["llm"]
+
+        assert llm_health()["status"] == "starting"
+        assert f"downloading the model {MODEL}" in llm_health()["detail"]
+        assert client.get("/api/health/ready").status_code == 200
+
+        async def finish():
+            ollama.pull_may_end.set()
+            await service._pull_task
+
+        client.portal.call(finish)
+        assert llm_health()["status"] == "ok"
 
     @pytest.mark.asyncio
     async def test_starting_twice_checks_once(self, ollama):
