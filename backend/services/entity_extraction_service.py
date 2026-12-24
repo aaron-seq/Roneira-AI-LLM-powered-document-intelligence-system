@@ -9,6 +9,10 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import List
 
+#: The lengths are limited so that a long run of letters is not read again from
+#: each of its characters. They are the longest that an address may have.
+EMAIL_PATTERN = r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,63}\b"
+
 
 class EntityType(str, Enum):
     """Types of entities that can be extracted."""
@@ -38,11 +42,11 @@ class PatternEntityExtractor:
     def __init__(self):
         """Initialize pattern extractor."""
         self._patterns = {
-            EntityType.EMAIL: r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b",
+            EntityType.EMAIL: EMAIL_PATTERN,
             EntityType.PHONE: r"(?<!\w)(?:\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b",
             EntityType.URL: r'https?://[^\s<>"{}|\\^`\[\]]+',
             EntityType.DATE: r"\b(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4})\b",
-            EntityType.MONEY: r"[\$€£¥]\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s?(?:thousand|million|billion|[KMB]n?)\b)?|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:USD|EUR|GBP|dollars?|euros?)",
+            EntityType.MONEY: r"[\$€£¥]\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s?(?:thousand|million|billion|[KMB]n?)\b)?|(?<!\d)\d+(?:,\d{3}){0,6}(?:\.\d+)?\s*(?:USD|EUR|GBP|dollars?|euros?)",
             # No trailing \b: '%' is a non-word character, so \b after it only
             # matches when a word character follows. "a 15% increase" therefore
             # never matched — the pattern only fired on things like "15%off".
