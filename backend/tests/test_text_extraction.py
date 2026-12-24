@@ -568,11 +568,11 @@ class TestAsyncExtractionAndGuards:
         monkeypatch.setattr(
             helpers,
             "_extract_pdf_sync",
-            lambda _path: (dict.fromkeys(range(1, total + 1), ""), total, []),
+            lambda _path: (dict.fromkeys(range(1, total + 1), ""), total, [], set()),
         )
         monkeypatch.setattr(helpers, "ocr_availability", lambda: (True, "tesseract 5.0"))
 
-        async def fake_ocr(_path, page_numbers):
+        async def fake_ocr(_path, page_numbers, _pictures_only):
             return {p: f"Recovered text on page {p}" for p in page_numbers}
 
         monkeypatch.setattr(helpers, "ocr_pdf_pages", fake_ocr)
@@ -612,7 +612,7 @@ class TestPagesThatWereNotRead:
         monkeypatch.setattr(
             helpers,
             "_extract_pdf_sync",
-            lambda _path: (dict(pages), len(pages) + len(failed), list(failed)),
+            lambda _path: (dict(pages), len(pages) + len(failed), list(failed), set()),
         )
         path = tmp_path / "mixed.pdf"
         path.write_bytes(b"%PDF-1.4\n")
@@ -624,7 +624,7 @@ class TestPagesThatWereNotRead:
     ):
         import backend.common.helpers as helpers
 
-        async def fake_ocr(_path, _pages):
+        async def fake_ocr(_path, _pages, _pictures_only):
             # Page 3 is blank and page 4 made tesseract fail.
             return {2: "Recovered text", 3: ""}
 
@@ -656,7 +656,7 @@ class TestPagesThatWereNotRead:
     ):
         import backend.common.helpers as helpers
 
-        async def broken_ocr(_path, _pages):
+        async def broken_ocr(_path, _pages, _pictures_only):
             raise RuntimeError("Failed to load document")
 
         monkeypatch.setattr(helpers, "ocr_availability", lambda: (True, "tesseract 5"))
@@ -671,9 +671,9 @@ class TestPagesThatWereNotRead:
     def test_a_refused_scan_keeps_the_reason_and_the_pages(
         self, client, auth_headers, tmp_path, monkeypatch, name
     ):
-        import backend.common.helpers as helpers
+        from backend.core.config import get_settings
 
-        monkeypatch.setattr(helpers, "ocr_availability", lambda: (False, "OCR is off"))
+        monkeypatch.setattr(get_settings(), "enable_ocr", False)
         path = tmp_path / name
         _render_scan(SCAN_LINES).save(path)
         document_id = client.post(
@@ -685,7 +685,7 @@ class TestPagesThatWereNotRead:
         assert _wait(client, auth_headers, document_id)["status"] == "failed"
         detail = client.get(f"/api/documents/{document_id}", headers=auth_headers).json()
         metadata = detail["result"]["metadata"]
-        assert metadata["ocr_unavailable_reason"] == "OCR is off"
+        assert "ENABLE_OCR=false" in metadata["ocr_unavailable_reason"]
         assert detail["ocr_skipped_pages"] == ([1] if name == "scan.pdf" else [])
 
     @pytest.mark.asyncio

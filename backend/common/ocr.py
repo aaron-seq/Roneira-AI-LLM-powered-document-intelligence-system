@@ -22,12 +22,12 @@ text extraction, used only by ``common/helpers.py``. Importing it from
 from __future__ import annotations
 
 import asyncio
-import io
 import logging
 import math
 import os
+import time
 from functools import lru_cache
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Tuple
 
 from backend.core.config import get_settings
 
@@ -62,6 +62,8 @@ MIN_CHARS_FOR_TEXT_LAYER = 24
 #: Rendering scale. Tesseract wants roughly 300 DPI; PDF user space is 72 DPI.
 _RENDER_SCALE = 300 / 72
 
+_TIFF_SUBFILE_TYPE = 254
+
 #: A page too large to render at 100 DPI is reported as unread: at less than
 #: that, normal print is too small to read.
 _MIN_RENDER_SCALE = 100 / 72
@@ -73,6 +75,10 @@ OCR_TIMEOUT_SECONDS = 120
 #: expensive things this service does, and an unbounded loop over a 900-page
 #: scan would occupy a worker indefinitely.
 MAX_OCR_PAGES = 50
+
+#: When to start no more pages, on the ``time.monotonic`` clock. The process that
+#: reads a file sets it, so that a slow scan ends with a list of unread pages.
+deadline = math.inf
 
 
 @lru_cache(maxsize=8)
@@ -124,7 +130,10 @@ def ocr_is_available() -> bool:
 
 def _image_to_text(image) -> str:
     """Run tesseract over one PIL image."""
-    return pytesseract.image_to_string(image, timeout=OCR_TIMEOUT_SECONDS) or ""
+    seconds = min(OCR_TIMEOUT_SECONDS, deadline - time.monotonic())
+    if seconds <= 0:
+        raise TimeoutError("no time is left for this document")
+    return pytesseract.image_to_string(image, timeout=seconds) or ""
 
 
 def _render_scale(width: float, height: float) -> float:
@@ -136,13 +145,47 @@ def _render_scale(width: float, height: float) -> float:
     return scale
 
 
-def _ocr_image_bytes_sync(data: bytes) -> str:
-    with Image.open(io.BytesIO(data)) as image:
-        # Tesseract is markedly better on greyscale than on a colour scan.
-        return _image_to_text(image.convert("L"))
+def _is_preview(image: Any) -> bool:
+    """True for a smaller copy of another page, which TIFF files may hold."""
+    return bool(getattr(image, "tag_v2", {}).get(_TIFF_SUBFILE_TYPE, 0) & 1)
 
 
-def _ocr_pdf_pages_sync(file_path: str, page_numbers: List[int]) -> Dict[int, str]:
+def _ocr_image_sync(file_path: str) -> Tuple[Dict[int, str], int]:
+    """Read every page of a TIFF, and the one picture of any other image."""
+    results: Dict[int, str] = {}
+    page_count = 0
+    with Image.open(file_path) as image:
+        frames = image.n_frames if image.format == "TIFF" else 1
+        for frame in range(frames):
+            page_number = page_count + 1
+            try:
+                image.seek(frame)
+                if _is_preview(image):
+                    continue
+                page_count = page_number
+                if page_number > MAX_OCR_PAGES:
+                    continue
+                if image.width * image.height > MAX_IMAGE_PIXELS:
+                    raise ValueError(f"it is too large ({image.width} x {image.height})")
+                # Tesseract is markedly better on greyscale than on a colour scan.
+                results[page_number] = _image_to_text(image.convert("L"))
+            except Exception as exc:
+                # One bad page must not lose the rest of the document.
+                page_count = page_number
+                logger.warning("OCR failed on page %s: %s", page_number, exc)
+    return results, page_count
+
+
+def _hide_text(page: Any) -> None:
+    """Leave the pictures of a page."""
+    raw = pypdfium2.raw
+    for item in page.get_objects(filter=[raw.FPDF_PAGEOBJ_TEXT]):
+        raw.FPDFTextObj_SetTextRenderMode(item, raw.FPDF_TEXTRENDERMODE_INVISIBLE)
+
+
+def _ocr_pdf_pages_sync(
+    file_path: str, page_numbers: List[int], pictures_only: Collection[int] = ()
+) -> Dict[int, str]:
     """Rasterise the given 1-based pages and OCR each one."""
     results: Dict[int, str] = {}
     pdf = pypdfium2.PdfDocument(file_path)
@@ -158,6 +201,8 @@ def _ocr_pdf_pages_sync(file_path: str, page_numbers: List[int]) -> Dict[int, st
                 continue
             page = pdf[page_number - 1]
             try:
+                if page_number in pictures_only:
+                    _hide_text(page)
                 bitmap = page.render(
                     scale=_render_scale(*page.get_size()), grayscale=True
                 )
@@ -177,8 +222,10 @@ def _ocr_pdf_pages_sync(file_path: str, page_numbers: List[int]) -> Dict[int, st
     return results
 
 
-async def ocr_pdf_pages(file_path: str, page_numbers: List[int]) -> Dict[int, str]:
-    """OCR selected pages of a PDF.
+async def ocr_pdf_pages(
+    file_path: str, page_numbers: List[int], pictures_only: Collection[int] = ()
+) -> Dict[int, str]:
+    """OCR selected pages of a PDF, of some of them only the pictures.
 
     Returns ``{page_number: text}`` for the pages that were read. A blank page
     has empty text; a page that failed is absent.
@@ -188,20 +235,22 @@ async def ocr_pdf_pages(file_path: str, page_numbers: List[int]) -> Dict[int, st
 
     # tesseract and page rendering are blocking and CPU-bound; keep them off
     # the event loop so the API stays responsive during a large upload.
-    return await asyncio.to_thread(_ocr_pdf_pages_sync, file_path, page_numbers)
+    return await asyncio.to_thread(
+        _ocr_pdf_pages_sync, file_path, page_numbers, pictures_only
+    )
 
 
-async def ocr_image_file(file_path: str) -> Optional[str]:
-    """OCR a standalone image upload. ``None`` when OCR is unavailable or failed."""
+async def ocr_image_file(file_path: str) -> Tuple[Dict[int, str], int]:
+    """OCR a standalone image upload.
+
+    Returns ``({page_number: text}, number of pages)``. A page that failed or is past
+    the limit is absent, and so is every page when OCR is unavailable.
+    """
     if not ocr_is_available():
-        return None
-
-    def _run() -> str:
-        with open(file_path, "rb") as handle:
-            return _ocr_image_bytes_sync(handle.read())
+        return {}, 0
 
     try:
-        return await asyncio.to_thread(_run)
+        return await asyncio.to_thread(_ocr_image_sync, file_path)
     except Image.DecompressionBombError as exc:
         # Imported here because helpers imports this module.
         from backend.common.helpers import TextExtractionError
@@ -212,4 +261,4 @@ async def ocr_image_file(file_path: str) -> Optional[str]:
         ) from exc
     except Exception as exc:
         logger.warning("OCR failed for image %s: %s", file_path, exc)
-        return None
+        return {}, 0

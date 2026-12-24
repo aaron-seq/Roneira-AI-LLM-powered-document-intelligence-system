@@ -27,7 +27,8 @@ import uuid
 import weakref
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from backend.common.helpers import TextExtractionError, extract_text_from_file
+from backend.common.extraction import ReadingQueue, extract_text_from_file
+from backend.common.helpers import TextExtractionError
 from backend.core.config import get_settings
 from backend.core.models import DocumentStatus
 from backend.observability.structured_logging import get_logger, with_correlation_id
@@ -96,6 +97,7 @@ class DocumentProcessorService:
         # Shared with ChatService: one index, one embedding model, one cache.
         self.retrieval_service = retrieval_service
         self.llm_service = llm_service or LocalLLMService()
+        self._reading_queue = ReadingQueue()
         self._in_flight: set[str] = set()
         self._deleted_ids: set[str] = set()
         self._failed_deletes: set[str] = set()
@@ -245,17 +247,19 @@ class DocumentProcessorService:
                 await self._cleanup_aborted(document_id, file_path)
                 return
 
-            await self._advance(
-                document_id,
-                DocumentStatus.PROCESSING,
-                10,
-                "Extracting text",
-                progress_callback,
-            )
+            # The document stays "queued" until it is this one's turn.
+            async with self._reading_queue.turn(owner_id):
+                await self._advance(
+                    document_id,
+                    DocumentStatus.PROCESSING,
+                    10,
+                    "Extracting text",
+                    progress_callback,
+                )
 
-            # Raises TextExtractionError with a message written for the user;
-            # the handler below records it on the document.
-            extracted_text, doc_metadata = await extract_text_from_file(file_path)
+                # Raises TextExtractionError with a message written for the user;
+                # the handler below records it on the document.
+                extracted_text, doc_metadata = await extract_text_from_file(file_path)
             doc_metadata = {**doc_metadata, "filename": filename}
 
             if await self._is_aborted(document_id):
