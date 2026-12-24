@@ -21,6 +21,7 @@ from prometheus_client.parser import text_string_to_metric_families
 
 from backend.api.middleware import MetricsMiddleware, RateLimitMiddleware
 from backend.api.routers import api_router
+from backend.tests.test_text_extraction import _wait
 
 DEPLOYMENT = Path(__file__).resolve().parents[2] / "deployment"
 DASHBOARD = DEPLOYMENT / "grafana/dashboards/roneira-overview.json"
@@ -148,6 +149,7 @@ def emitted(client, auth_headers, ollama) -> Dict[str, List[Dict[str, str]]]:
         )
         assert upload.status_code == 202, upload.text
         created.append(upload.json()["document_id"])
+        _wait(client, auth_headers, created[-1])
 
     _chat(client, auth_headers)
     ollama["next"] = httpx.Response(500, text="out of memory")

@@ -28,7 +28,7 @@ import { TOKEN_STORAGE_KEY } from '../../contexts/authHelpers';
 import { DocumentStatus, isInProgress } from '../../utils/documentStatus';
 import { extractErrorMessage, isNotFound, isUnauthorized } from '../../utils/errors';
 import { newId } from '../../utils/newId';
-import { unreadPagesNotice } from '../DocumentViewer/viewerHelpers';
+import { unreadNotices } from '../DocumentViewer/viewerHelpers';
 import {
     buildDropzoneAccept,
     canRetryUpload,
@@ -50,6 +50,7 @@ interface ProcessingStatus {
     message?: string | null;
     error?: string | null;
     ocr_skipped_pages?: number[];
+    unreadable_characters?: number;
 }
 
 interface FileWithStatus {
@@ -394,7 +395,7 @@ const DocumentUpload = () => {
                                 fileWrapper.uploadStatus === 'error' ||
                                 procStatus?.status === 'failed';
                             const isDone = procStatus?.status === 'completed';
-                            const unreadNotice = unreadPagesNotice(procStatus?.ocr_skipped_pages);
+                            const unread = unreadNotices(procStatus);
 
                             return (
                                 <ListItem key={fileWrapper.localId} divider alignItems="flex-start">
@@ -474,12 +475,12 @@ const DocumentUpload = () => {
                                                                     the failed one.
                                                                 </Typography>
                                                             )}
-                                                            {unreadNotice && (
+                                                            {unread.length > 0 && (
                                                                 <Alert
                                                                     severity="warning"
                                                                     sx={{ mt: 1, py: 0.25 }}
                                                                 >
-                                                                    {unreadNotice}
+                                                                    {unread.join('. ')}
                                                                 </Alert>
                                                             )}
                                                         </>

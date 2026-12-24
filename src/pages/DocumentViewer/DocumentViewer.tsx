@@ -51,7 +51,7 @@ import {
     getPiiNoticeState,
     isKeywordOnly,
     PiiSummary,
-    unreadPagesNotice,
+    unreadNotices,
     withStoredHistory,
 } from './viewerHelpers';
 
@@ -65,6 +65,7 @@ interface DocumentDetail {
     chunk_count?: number;
     embeddings_are_real?: boolean;
     ocr_skipped_pages?: number[];
+    unreadable_characters?: number;
     ai_insights?: {
         summary?: string;
         summary_source?: string;
@@ -405,7 +406,6 @@ const DocumentViewer = () => {
     const metadata = documentData.result?.metadata ?? {};
     const insights = documentData.ai_insights ?? {};
     const ocrPages: number[] = Array.isArray(metadata.ocr_pages) ? metadata.ocr_pages : [];
-    const unreadNotice = unreadPagesNotice(documentData.ocr_skipped_pages);
     const outcome = comparison && describeComparison(comparison);
     const pii = insights.pii;
     const piiNotice = getPiiNoticeState(pii);
@@ -463,17 +463,21 @@ const DocumentViewer = () => {
                         </Tooltip>
                     )}
 
-                    {unreadNotice && (
-                        <Tooltip describeChild title="Searches, answers and comparisons leave out what is on these pages.">
+                    {unreadNotices(documentData).map((notice) => (
+                        <Tooltip
+                            key={notice}
+                            describeChild
+                            title="Searches, answers and comparisons work without what is missing."
+                        >
                             <Chip
                                 size="small"
                                 color="warning"
                                 variant="outlined"
                                 icon={<WarningAmber sx={{ fontSize: 16 }} />}
-                                label={unreadNotice}
+                                label={notice}
                             />
                         </Tooltip>
-                    )}
+                    ))}
 
                     {isKeywordOnly(documentData) && (
                         <Tooltip describeChild title="No embedding model was loaded when this document was indexed, so it is matched on keywords rather than meaning.">

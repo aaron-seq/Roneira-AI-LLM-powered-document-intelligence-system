@@ -6,7 +6,7 @@ import {
     formatComparisonPageLabel,
     getPiiNoticeState,
     isKeywordOnly,
-    unreadPagesNotice,
+    unreadNotices,
     withStoredHistory,
 } from '../../src/pages/DocumentViewer/viewerHelpers.ts';
 
@@ -63,12 +63,17 @@ test('an index is called keyword-only once there is an index', () => {
 });
 
 test('pages that could not be read are named, and an older server names none', () => {
-    assert.equal(unreadPagesNotice([2]), 'Page 2 could not be read');
-    assert.equal(unreadPagesNotice([2, 5]), 'Pages 2, 5 could not be read');
+    const pages = (list) => unreadNotices({ ocr_skipped_pages: list });
+    assert.deepEqual(pages([2]), ['Page 2 could not be read']);
+    assert.deepEqual(pages([2, 5]), ['Pages 2, 5 could not be read']);
     const wholeScan = Array.from({ length: 200 }, (_, i) => i + 1);
-    assert.equal(unreadPagesNotice([...wholeScan, 203]), 'Pages 1–200, 203 could not be read');
-    assert.equal(unreadPagesNotice([]), null);
-    assert.equal(unreadPagesNotice(undefined), null);
+    assert.deepEqual(pages([...wholeScan, 203]), ['Pages 1–200, 203 could not be read']);
+    assert.deepEqual(pages([]), []);
+    assert.deepEqual(unreadNotices(undefined), []);
+    assert.deepEqual(unreadNotices({ ocr_skipped_pages: [2], unreadable_characters: 1 }), [
+        'Page 2 could not be read',
+        '1 character could not be read, shown as \uFFFD',
+    ]);
 });
 
 test('documents are called identical only when every page of both was read', () => {
@@ -98,6 +103,11 @@ test('documents are called identical only when every page of both was read', () 
     });
     assert.equal(changed.noChanges, null);
     assert.match(changed.unread, /read: page 4 of the other document\.$/);
+
+    // Two different characters may both have become the same sign.
+    const signs = describeComparison({ ...same, left_unreadable_characters: 2 });
+    assert.match(signs.noChanges, /could be read/);
+    assert.match(signs.unread, /read: 2 characters of this document\.$/);
 });
 
 test('a document that changed is never called 100% unchanged', () => {

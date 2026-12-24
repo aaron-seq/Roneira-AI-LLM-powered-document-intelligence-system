@@ -24,11 +24,15 @@ Changes that people who use or run Roneira will notice. The format follows
 - Dashboard: load more documents, filter them by status or name, and delete them from the list or the viewer ([#85]).
 - Upload: shows the accepted types, the size limit and whether OCR works. Failed files can be sent again, also when the
   processing failed ([#62], [#86]).
-- Pages that could not be read are named on the upload page, in the viewer, in exports and in comparisons ([#76], [#85]).
+- Pages that could not be read are named, and unreadable characters are counted, on the upload page, in the viewer, in
+  exports and in comparisons ([#76], [#85]).
 - An answer that was cut off at the length limit says so (`answer_truncated` in the API).
 - A Docker image can include the search models (`BAKE_MODELS=true`), and `TORCH_INDEX_URL` selects the PyTorch build ([#49]).
 - Alert rules are loaded by the monitoring stack, and Ollama calls are measured ([#88]).
 - `DB_ECHO` logs SQL statements ([#51]).
+- `OLLAMA_NUM_CTX` sets how much text the language model reads at once. A missing model is downloaded in the background.
+- `/api/health` reports re-ranking and OCR. Chat and search answers say how many documents were not searched yet
+  (`documents_waiting` in the API), and the dashboard says why capabilities are reduced ([#96]).
 - A dev container, `make` shortcuts, issue forms, a code of conduct and a [documentation index](docs/README.md).
 
 ### Changed
@@ -40,7 +44,10 @@ Changes that people who use or run Roneira will notice. The format follows
   `BIND_ADDRESS=0.0.0.0`, `npm run dev -- --host` and `HOST=0.0.0.0` open them to the network ([#87]).
 - `POST /api/documents/{id}/index` applies `chunk_size` and `chunk_overlap` and uses the server's values without them. New
   `content` also replaces the stored text and summary. While the document is being processed the answer is 409 ([#78]).
-- Request bodies other than uploads are limited to 10 MB.
+- PDF, Word and image files are read in a separate process with [limits](docs/TROUBLESHOOTING.md#reading-files) on time,
+  memory (Linux) and text, two to four files at a time. The others show as queued ([#76]).
+- A question about a document of yours that is not ready, or that failed, gets 409.
+- Request bodies other than uploads are limited to 10 MB. Search queries are limited to 10,000 characters.
 - Comparisons count towards `RATE_LIMIT_EXPENSIVE_PER_MINUTE`, and one that takes longer than about 10 seconds is refused.
 - The document WebSocket closes when the token expires, and one address can have 50 connections.
 - Names of uploaded files may not hold control characters.
@@ -70,6 +77,9 @@ Changes that people who use or run Roneira will notice. The format follows
 - Documents that a restart interrupted are marked failed ([#95]).
 - Page numbers in citations, and the overlap between passages ([#74]).
 - Text files that are not UTF-8 or that hold JSON or code, very large images, and oversized Word files ([#76]).
+- Text that was left out without a word: later pages of a TIFF, scans under a stamp, and text boxes, nested tables,
+  headers, footers and notes in Word files. A PDF without any text fails instead of finishing empty ([#74]).
+- One user's scans no longer hold up everyone else, and the server stops within seconds during a scan.
 - Comparison keeps pages apart, counts every change and no longer leaves out short paragraphs ([#80]). PDF and Word files
   are compared paragraph by paragraph. Before, one edit marked the whole page or file as changed. Upload a document again
   to get its paragraphs.
@@ -82,19 +92,24 @@ Changes that people who use or run Roneira will notice. The format follows
 - The details of a document show amounts such as "$1.2M" whole (it said "$1"), dates such as "1 February 2027", and phone
   numbers and links as they are written.
 - Without a network, search models that are already on the machine load in seconds. It took minutes ([#49]).
+- Without a search model, every passage that has a word of the question is considered ([#96]).
 - `DATABASE_URL` options that the driver cannot use, such as `application_name`, are named in the startup error.
 - Chat: the settings reach the model, a late answer cannot land in another chat, and an answer is never marked as based on
   your documents when the model failed ([#61], [#63], [#77]).
-- Chat stays on screen when you visit another page ([#87]).
+- "Detailed" chat answers use eight passages, as the button says. Mostly five or six fitted ([#61]).
+- In a long conversation the passages from your documents keep their place in what the model reads.
+- Chat stays on screen when you visit another page, and an answer that was written meanwhile is there when you return
+  ([#87]).
 - `/api/health` notices when Ollama starts or stops, and says why it cannot be used ([#77]).
-- Uploads have no time limit in the browser. A brief outage no longer signs you out, signing out counts for every tab, and
+- Uploads have no time limit in the browser and go on when you open another page. A brief outage no longer signs you out, signing out counts for every tab, and
   errors show the server's reason ([#83], [#87]).
 - The web app works over plain HTTP on a local network ([#90]).
 - Document lists load without reading every document's text ([#81]).
 - With SQLite, a write waits up to 30 seconds for others. With many users at once, a delete could fail after 5.
 - Values that are not valid JSON, such as `NaN`, are refused with 422, and NUL characters are taken out of texts. With
   PostgreSQL both ended in a server error ([#78]).
-- The upload page says in plain words why a file is refused.
+- The upload page and the chat say in plain words why a file or a question is refused.
+- Long file names wrap, and with reduced motion switched on, Escape closes the menu on a phone ([#84]).
 - The chat message box stays inside the window, and text contrast meets WCAG AA ([#84]).
 - Every dashboard panel shows recorded data ([#88]).
 - The research tools: nDCG stays at or below 1 (thanks to [feiiiiii5](https://github.com/feiiiiii5)), and generated data sets

@@ -226,8 +226,9 @@ which needs as much free disk space as the file is large.
 
 Give a changed model a new name: the same name with other weights is not noticed.
 
-To go back, restore the backup. Without one, run `alembic downgrade 0001_baseline`, start the older version, and index every
-document again with `POST /api/documents/{id}/index` and the body `{}`.
+To go back, restore the backup. Without one, run `alembic downgrade 0001_baseline` and start the older version. Its search
+finds a document only after you index it again: send `{"content": "…"}` to `POST /api/documents/{id}/index`, with the text
+that `GET /api/documents/{id}` returns as `result.original_text`.
 
 **Limits.** Search compares the question with every passage of the user, so nothing is missed. It was tested with up to
 100,000 passages for one user. Each takes about 1.5 KB of memory, or 2.4 KB without a search model, and up to 512 MB stay in

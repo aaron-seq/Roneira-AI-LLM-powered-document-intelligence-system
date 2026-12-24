@@ -29,9 +29,22 @@ function formatPages(pages: number[]): string {
     return `${pages.length === 1 ? 'page' : 'pages'} ${list}`;
 }
 
-export function unreadPagesNotice(pages?: number[]): string | null {
-    if (!pages?.length) return null;
-    return `${formatPages(pages).replace(/^p/, 'P')} could not be read`;
+const formatCharacters = (count: number) => `${count} character${count === 1 ? '' : 's'}`;
+
+/** What the text of a document lacks, one line for each kind. */
+export function unreadNotices(document?: {
+    ocr_skipped_pages?: number[];
+    unreadable_characters?: number;
+} | null): string[] {
+    const { ocr_skipped_pages: pages = [], unreadable_characters: count = 0 } = document ?? {};
+    return [
+        ...(pages.length > 0
+            ? [`${formatPages(pages).replace(/^p/, 'P')} could not be read`]
+            : []),
+        ...(count > 0
+            ? [`${formatCharacters(count)} could not be read, shown as \uFFFD`]
+            : []),
+    ];
 }
 
 export interface ComparisonOutcome {
@@ -39,20 +52,32 @@ export interface ComparisonOutcome {
     similarity: number;
     left_unread_pages?: number[];
     right_unread_pages?: number[];
+    left_unreadable_characters?: number;
+    right_unreadable_characters?: number;
 }
 
-/** What a comparison may claim. Pages nobody could read may differ. */
+/** What a comparison may claim. What nobody could read may differ. */
 export function describeComparison(comparison: ComparisonOutcome): {
     unchangedLabel: string;
     noChanges: string | null;
     unread: string | null;
 } {
-    const unreadPages = [
-        { pages: comparison.left_unread_pages ?? [], owner: 'this document' },
-        { pages: comparison.right_unread_pages ?? [], owner: 'the other document' },
+    const unread = [
+        {
+            pages: comparison.left_unread_pages ?? [],
+            characters: comparison.left_unreadable_characters ?? 0,
+            owner: 'this document',
+        },
+        {
+            pages: comparison.right_unread_pages ?? [],
+            characters: comparison.right_unreadable_characters ?? 0,
+            owner: 'the other document',
+        },
     ]
-        .filter(({ pages }) => pages.length > 0)
-        .map(({ pages, owner }) => `${formatPages(pages)} of ${owner}`)
+        .flatMap(({ pages, characters, owner }) => [
+            ...(pages.length > 0 ? [`${formatPages(pages)} of ${owner}`] : []),
+            ...(characters > 0 ? [`${formatCharacters(characters)} of ${owner}`] : []),
+        ])
         .join(' and ');
     const isUnchanged = comparison.changes.length === 0;
     // Rounded down and held below 100, so one small change still shows. 1e-9 makes
@@ -61,15 +86,15 @@ export function describeComparison(comparison: ComparisonOutcome): {
         Math.floor(comparison.similarity * 100 + 1e-9),
         isUnchanged ? 100 : 99,
     );
-    const noChanges = unreadPages
+    const noChanges = unread
         ? 'There are no differences in the text that could be read.'
         : 'These documents are identical, paragraph for paragraph.';
 
     return {
-        unchangedLabel: `${percent}%${unreadPages ? ' of the readable text' : ''} unchanged`,
+        unchangedLabel: `${percent}%${unread ? ' of the readable text' : ''} unchanged`,
         noChanges: isUnchanged ? noChanges : null,
-        unread: unreadPages
-            ? `Not compared, because the text could not be read: ${unreadPages}.`
+        unread: unread
+            ? `Not compared, because the text could not be read: ${unread}.`
             : null,
     };
 }

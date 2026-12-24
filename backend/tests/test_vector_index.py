@@ -470,6 +470,23 @@ async def test_numbers_that_cannot_be_compared_are_refused(open_library, monkeyp
         assert await library.find("zebra lease") == ["doc"]
 
 
+async def test_a_long_document_is_embedded_in_parts(open_library, monkeypatch):
+    """In one piece it would keep the model from every other request."""
+    async with open_library(model=MODEL) as library:
+        embeddings, sizes = library.retrieval.embedding_service, []
+        embed_texts = embeddings.embed_texts
+
+        async def counting(texts):
+            sizes.append(len(texts))
+            return await embed_texts(texts)
+
+        monkeypatch.setattr(embeddings, "embed_texts", counting)
+        vectors = await library.index.embed([f"Passage {i}." for i in range(300)])
+
+    assert len(vectors) == sum(sizes) == 300
+    assert max(sizes) <= 150
+
+
 @pytest.mark.parametrize("model", [None, MODEL])
 async def test_no_file_keeps_deleted_text(open_library, tmp_path, model):
     """Issue 97. Replaced text counts as deleted too."""
