@@ -49,7 +49,7 @@ Changes that people who use or run Roneira will notice. The format follows
 
 - The upload fields `extract_tables` and `extract_images` and the chat field `stream`. None of them did anything, and a
   request that still sends them works ([#87]).
-- `pii_detection_enabled` and `auto_mask_pii` in the answer of `GET /api/stats`. Questions were never masked.
+- `pii_detection_enabled` and `auto_mask_pii` in the answer of `GET /api/rag/stats`. Questions were never masked.
 - Three demo scripts in `scripts/` that did not use the research tools, and the unused agent orchestrator ([#89]).
 
 ### Fixed
