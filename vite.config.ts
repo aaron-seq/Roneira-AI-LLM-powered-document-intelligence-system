@@ -54,6 +54,8 @@ export default defineConfig(({ mode }) => {
       // Page tests ask for a browser with `@vitest-environment jsdom`.
       include: ['tests/frontend/**/*.test.{mjs,tsx}'],
       restoreMocks: true,
+      // A page can take seconds on a busy machine. This only ends a test that hangs.
+      testTimeout: 30_000,
     },
     define: {
       'process.env.NODE_ENV': JSON.stringify(mode),

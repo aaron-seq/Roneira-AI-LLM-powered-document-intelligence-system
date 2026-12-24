@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { expect, test, vi } from 'vitest';
+import { type ApiRequest, fail, later, openApp, passTime, serve, user } from './app';
+
+const file = (name: string, type = 'text/plain') => new File(['text'], name, { type });
+
+async function drop(...files: File[]) {
+    const target = await screen.findByText(/Drag & drop documents here/);
+    fireEvent.drop(target, { dataTransfer: { files, types: ['Files'] } });
+}
+
+const nameOf = ({ body }: ApiRequest) => ((body as FormData).get('file') as File).name;
+
+/** Accepts every file, and says that all of them are still being read. */
+function uploadServer(answers: Parameters<typeof serve>[0] = {}) {
+    const server = serve({
+        'POST /documents/upload': (request: ApiRequest) => ({ document_id: nameOf(request) }),
+        'GET /documents': () => ({
+            documents: server
+                .to('POST', '/documents/upload')
+                .map((sent) => ({ document_id: nameOf(sent), status: 'processing', progress: 40 })),
+            total: 0,
+        }),
+        ...answers,
+    });
+    return {
+        uploaded: () => server.to('POST', '/documents/upload').map(nameOf),
+        // The other pages list documents too, but never a hundred.
+        polls: () =>
+            server.to('GET', '/documents').filter(({ params }) => params.limit === 100).length,
+    };
+}
+
+test('Retry sends only the file that failed', async () => {
+    let failing = true;
+    const server = uploadServer({
+        'POST /documents/upload': (request: ApiRequest) => {
+            if (nameOf(request) === 'b.txt' && failing) return fail(500, 'Disk full.');
+            return { document_id: nameOf(request) };
+        },
+    });
+    openApp('/upload');
+    await drop(file('a.txt'), file('b.txt'));
+    await user.click(await screen.findByText('Upload 2 Files'));
+    const retry = await screen.findByText('Retry');
+    await drop(file('c.txt'));
+    await screen.findByText('c.txt');
+
+    failing = false;
+    await user.click(retry);
+
+    await waitFor(() => expect(server.uploaded()).toEqual(['a.txt', 'b.txt', 'b.txt']));
+    await screen.findByText('Upload 1 File');
+    expect(screen.queryByText('Retry')).toBeNull();
+    expect(server.uploaded()).toHaveLength(3);
+});
+
+test('files added during an upload wait for their turn', async () => {
+    const slow = later<object>();
+    const server = uploadServer({ 'POST /documents/upload': () => slow.answer });
+    openApp('/upload');
+    await drop(file('first.txt'));
+    await user.click(await screen.findByText('Upload 1 File'));
+    await screen.findByText(/^Uploading/);
+
+    await drop(file('second.txt'));
+    await screen.findByText('second.txt');
+    slow.send({ document_id: 'first.txt' });
+
+    await user.click(await screen.findByText('Upload 1 File'));
+    await waitFor(() => expect(server.uploaded()).toEqual(['first.txt', 'second.txt']));
+});
+
+test('a file that the server cannot read is refused by name', async () => {
+    const server = uploadServer({
+        'GET /documents/formats/supported': { extensions: ['.pdf', '.txt'] },
+    });
+    openApp('/upload');
+    await screen.findByText(/^Accepted: PDF, TXT/);
+    await drop(file('notes.txt'), file('setup.exe', 'application/x-msdownload'));
+
+    const refusal = await screen.findByText(/^setup\.exe: /);
+    expect(refusal.closest('[role=alert]')?.textContent).toContain('could not be queued');
+    await user.click(screen.getByText('Upload 1 File'));
+    await waitFor(() => expect(server.uploaded()).toEqual(['notes.txt']));
+});
+
+test.each([
+    ['clearing the list', () => screen.getByText('Clear All')],
+    ['leaving the page', () => screen.getByText('Ask')],
+])('the page asks for progress until %s', async (_, button) => {
+    const server = uploadServer();
+    openApp('/upload');
+    await drop(file('a.txt'));
+    const upload = await screen.findByText('Upload 1 File');
+
+    vi.useFakeTimers();
+    fireEvent.click(upload);
+    await passTime(10_000);
+    expect(screen.getByText(/^PROCESSING/)).toBeTruthy();
+    expect(server.polls()).toBe(3);
+
+    fireEvent.click(button());
+    await passTime(60_000);
+    expect(server.polls()).toBe(3);
+    expect(screen.queryByText('a.txt')).toBeNull();
+});
+
+test('a document can be opened once it is ready, and the page stops asking', async () => {
+    const server = uploadServer({
+        'GET /documents': {
+            documents: [{ document_id: 'a.txt', status: 'completed', progress: 100 }],
+        },
+    });
+    openApp('/upload');
+    await drop(file('a.txt'));
+    const upload = await screen.findByText('Upload 1 File');
+
+    vi.useFakeTimers();
+    fireEvent.click(upload);
+    await passTime(60_000);
+
+    expect(screen.getByText('View')).toBeTruthy();
+    expect(server.polls()).toBe(1);
+});

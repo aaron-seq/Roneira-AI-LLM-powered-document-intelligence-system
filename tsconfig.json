@@ -47,6 +47,7 @@
   },
   "include": [
     "src",
+    "tests/frontend",
     "./*.tsx",
     "./*.ts"
   ] // Added root files here
