@@ -299,8 +299,7 @@ scripts/      Load samples, measure search quality
 The [roadmap](docs/product/PRD.md#7-roadmap) and [open issues](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues)
 show what is next. [Feature decisions](docs/product/PRD.md#6-feature-decisions) say what was turned down, and why.
 
-New here? Read [CONTRIBUTING.md](CONTRIBUTING.md) and pick a
-[good first issue](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/labels/good%20first%20issue).
+New here? Read [CONTRIBUTING.md](CONTRIBUTING.md) and pick one of the [good first tasks](CONTRIBUTING.md#good-first-tasks).
 To report a security problem, [read this first](docs/SECURITY.md#reporting-a-vulnerability). Don't describe it in an issue.
 
 <details>
