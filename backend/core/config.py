@@ -74,7 +74,8 @@ class Settings(BaseSettings):
     demo_user_password: str = Field(default="demo", repr=False)
     admin_user_password: str = Field(default="admin123", repr=False)
 
-    #: Requests per minute per client IP, applied to the whole API.
+    #: Requests per minute for each signed-in user, or for each address without a
+    #: valid token. Applied to the whole API.
     rate_limit_per_minute: int = Field(default=60, ge=1)
     #: Tighter budget for the expensive endpoints (upload, chat, search).
     rate_limit_expensive_per_minute: int = Field(default=20, ge=1)

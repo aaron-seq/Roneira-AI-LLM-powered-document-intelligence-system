@@ -110,6 +110,32 @@ def test_images_are_pinned(compose):
             assert ":" in service["image"], service["image"]
 
 
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [({}, "127.0.0.1"), ({"HOST": "0.0.0.0"}, "0.0.0.0")],
+)
+def test_running_the_module_opens_it_to_this_machine_only(setting, expected):
+    """The accounts have public passwords until somebody changes them."""
+    script = """
+import runpy
+import uvicorn
+
+uvicorn.run = lambda app, **options: print("host", options["host"])
+runpy.run_module("backend.main", run_name="__main__")
+"""
+    environment = {k: v for k, v in os.environ.items() if k != "HOST"} | setting
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == f"host {expected}"
+
+
 def test_gunicorn_logs_json_in_production():
     """Through Gunicorn's own logger, which also hands its handlers to Uvicorn."""
     script = """
