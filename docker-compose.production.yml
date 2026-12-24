@@ -54,8 +54,8 @@ services:
     volumes:
       - app_data:/app/data
       - upload_data:/app/uploads
-      # Without this the index is lost when the container is replaced, while the
-      # documents stay in the database: uploads present, search empty.
+      # The search index of older versions, removed from here at startup. The
+      # index is in the database now, so a new installation can leave this out.
       - vector_data:/app/chroma_db
     extra_hosts:
       - "host.docker.internal:host-gateway"

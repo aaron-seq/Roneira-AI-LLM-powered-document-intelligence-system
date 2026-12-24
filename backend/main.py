@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Optional, Sequence
 
 import uvicorn
@@ -33,6 +34,7 @@ from backend.api.middleware import (
 )
 from backend.api.routers import api_router
 from backend.core.config import Settings, get_settings
+from backend.services.chroma_cleanup import remove_chroma_folder
 from backend.utils.exceptions import (
     AppError,
     app_error_handler,
@@ -98,6 +100,11 @@ async def application_lifespan(app: FastAPI):
         interrupted = await container.document_processor.fail_interrupted()
         if interrupted:
             logger.warning("Marked %s interrupted document(s) as failed", interrupted)
+        await remove_chroma_folder(
+            Path(current_settings.vector_store_path),
+            container.document_repository,
+            container.db_manager,
+        )
     except Exception:
         # Startup failures must be loud. A half-initialized app that answers
         # health checks is worse than one that refuses to start.
