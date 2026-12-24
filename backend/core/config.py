@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from functools import lru_cache
 from typing import Annotated, Any, List, Literal
 from urllib.parse import parse_qsl, urlencode
@@ -45,6 +46,9 @@ DATABASE_URL_OPTIONS = {
     "target_session_attrs",
     "user",
 }
+
+#: User name and password, read as SQLAlchemy does: a password may contain a "?".
+_CREDENTIALS = re.compile(r"(?:[^:/]*(?::[^@]*)?@)?")
 
 # Anyone can read these in this repository. Refused outside development.
 INSECURE_SECRET_KEYS = {
@@ -252,14 +256,25 @@ class Settings(BaseSettings):
         }:
             return value
 
-        location, _, query = rest.partition("?")
+        credentials = _CREDENTIALS.match(rest).group()
+        location, _, query = rest[len(credentials) :].partition("?")
         params = parse_qsl(query, keep_blank_values=True)
         keys = {key for key, _ in params}
         if ("channel_binding", "require") in params:
             logger.warning(
                 "DATABASE_URL asks for channel_binding=require. The asyncpg driver "
-                "cannot do that and connects without it. To check the server instead, "
-                "use sslmode=verify-full and name its root certificate in PGSSLROOTCERT."
+                "cannot do that and connects without it (docs/DEPLOYMENT.md)."
+            )
+        # The driver would fail on others at the first connection.
+        if unknown := sorted(keys - DATABASE_URL_OPTIONS):
+            # With an "@" they may be the end of a password that contains one.
+            raise ValueError(
+                "DATABASE_URL has options that the asyncpg driver cannot use"
+                + (
+                    ". In the password, write @ as %40 and ? as %3F."
+                    if "@" in query
+                    else f": {', '.join(unknown)}. Remove them."
+                )
             )
         if keys & {"sslmode", "channel_binding"}:
             query = urlencode(
@@ -270,13 +285,9 @@ class Settings(BaseSettings):
                     and not (key == "sslmode" and "ssl" in keys)
                 ]
             )
-        # The driver would fail on others at the first connection.
-        if unknown := sorted(keys - DATABASE_URL_OPTIONS):
-            raise ValueError(
-                "DATABASE_URL has options that the asyncpg driver cannot use: "
-                f"{', '.join(unknown)}. Remove them."
-            )
-        return f"postgresql+asyncpg://{location}" + (f"?{query}" if query else "")
+        return f"postgresql+asyncpg://{credentials}{location}" + (
+            f"?{query}" if query else ""
+        )
 
     @field_validator("workers")
     @classmethod

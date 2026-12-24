@@ -306,6 +306,10 @@ class TestDatabaseUrlNormalisation:
                 "postgresql+asyncpg://user:pass@db.example.com/roneira?ssl=require",
             ),
             (
+                "postgres://user:pa?ss&w=1@db.example.com/roneira?sslmode=require",
+                "postgresql+asyncpg://user:pa?ss&w=1@db.example.com/roneira?ssl=require",
+            ),
+            (
                 "postgresql:///roneira?host=/var/run/postgresql",
                 "postgresql+asyncpg:///roneira?host=/var/run/postgresql",
             ),
@@ -334,6 +338,14 @@ class TestDatabaseUrlNormalisation:
             build(database_url=f"postgresql://user:pa55@db/roneira?{option}=x")
 
         assert "pa55" not in str(caught.value)
+
+    @pytest.mark.parametrize("password", ["pa55@w?qz", "pa55@w?qz&x=1", "pa55@w?x=1&qz"])
+    def test_a_password_that_reads_like_options_is_not_shown(self, password):
+        with pytest.raises(ValidationError, match="%40") as caught:
+            build(database_url=f"postgresql://user:{password}@db.internal/roneira")
+
+        for part in ("pa55", "qz", "db.internal", "roneira"):
+            assert part not in str(caught.value)
 
     def test_database_url_env_var_selects_the_asyncpg_dialect(self, monkeypatch):
         monkeypatch.setenv(
