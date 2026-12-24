@@ -28,7 +28,7 @@ def _wait(client, headers, document_id, timeout=30.0):
 
 @pytest.fixture
 def restartable_env(tmp_path, monkeypatch):
-    """Point the app at a fresh database and vector store under tmp_path.
+    """Point the app at a fresh database under tmp_path.
 
     These tests deliberately rebuild the settings singleton, so the cache is
     restored afterwards. Without that, every later test in the session would
@@ -39,7 +39,7 @@ def restartable_env(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'restart.db'}")
     monkeypatch.setenv("UPLOAD_DIRECTORY", str(tmp_path / "uploads"))
     monkeypatch.setenv("PROCESSED_FILES_DIRECTORY", str(tmp_path / "processed"))
-    monkeypatch.setenv("VECTOR_STORE_PATH", str(tmp_path / "vectors"))
+    monkeypatch.setenv("VECTOR_STORE_PATH", str(tmp_path / "old-index"))
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "10000")
     monkeypatch.setenv("RATE_LIMIT_EXPENSIVE_PER_MINUTE", "10000")
 
@@ -193,20 +193,12 @@ class TestInterruptedProcessing:
         from backend.core.database import DatabaseManager
         from backend.core.models import DocumentStatus
         from backend.repositories.document_repository import DocumentRepository
-        from backend.services.retrieval_service import RetrievalService
 
         app = _boot()
         manager = DatabaseManager()
         await manager.initialize()
         repository = DocumentRepository(manager)
         monkeypatch.setattr(get_settings(), "retain_source_files", False)
-        unindexed = []
-
-        async def record(_self, document_id):
-            unindexed.append(document_id)
-            return True
-
-        monkeypatch.setattr(RetrievalService, "delete_document", record)
         for status in DocumentStatus:
             source = restartable_env / f"{status.value}.txt"
             source.write_text("x")
@@ -228,7 +220,6 @@ class TestInterruptedProcessing:
             for status in DocumentStatus
         }
         await manager.close()
-        assert sorted(unindexed) == ["processing", "queued"]
         assert after["completed"].status == DocumentStatus.COMPLETED
         assert after["failed"].error is None, "an earlier failure keeps its own record"
         for name in ("queued", "processing"):

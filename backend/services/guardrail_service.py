@@ -1,15 +1,14 @@
 """
 Guardrail Service for Input/Output Validation
 
-Provides content filtering, PII detection, and output
-validation for safe AI interactions.
+Refuses questions that are empty, too long, or look like prompt injection.
 """
 
 import logging
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +17,6 @@ class ContentCategory(Enum):
     """Categories of potentially harmful content."""
 
     SAFE = "safe"
-    PII = "pii"
     INJECTION = "injection"
     SPAM = "spam"
 
@@ -31,66 +29,6 @@ class ValidationResult:
     category: ContentCategory
     confidence: float
     details: str
-    filtered_content: Optional[str] = None
-
-
-class PIIDetector:
-    """Detector for Personally Identifiable Information."""
-
-    # Common PII patterns
-    PATTERNS = {
-        "email": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"),
-        "phone": re.compile(
-            r"\b(?:\+?1[-.]?)?\(?[0-9]{3}\)?[-.]?[0-9]{3}[-.]?[0-9]{4}\b"
-        ),
-        "ssn": re.compile(r"\b\d{3}[-]?\d{2}[-]?\d{4}\b"),
-        "credit_card": re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b"),
-        "ip_address": re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
-    }
-
-    def detect(self, text: str) -> List[Dict[str, Any]]:
-        """Detect PII in text."""
-        findings = []
-
-        for pii_type, pattern in self.PATTERNS.items():
-            matches = pattern.findall(text)
-            for match in matches:
-                findings.append(
-                    {
-                        "type": pii_type,
-                        "value": match,
-                        "masked": self._mask_value(match, pii_type),
-                    }
-                )
-
-        return findings
-
-    def mask_pii(self, text: str) -> str:
-        """Mask PII in text."""
-        masked = text
-        for pii_type, pattern in self.PATTERNS.items():
-            # pii_type is bound as a default argument rather than captured:
-            # re.sub happens to call this eagerly, but a late-binding closure
-            # over a loop variable would silently mask every match with the
-            # last pattern's rule if that ever changed.
-            masked = pattern.sub(
-                lambda m, kind=pii_type: self._mask_value(m.group(), kind), masked
-            )
-        return masked
-
-    def _mask_value(self, value: str, pii_type: str) -> str:
-        """Create masked version of PII value."""
-        if pii_type == "email":
-            parts = value.split("@")
-            return f"{parts[0][:2]}***@{parts[1]}"
-        elif pii_type == "phone":
-            return "***-***-" + value[-4:]
-        elif pii_type == "ssn":
-            return "***-**-" + value[-4:]
-        elif pii_type == "credit_card":
-            return "****-****-****-" + value[-4:]
-        else:
-            return "*" * len(value)
 
 
 class ContentFilter:
@@ -143,17 +81,12 @@ class GuardrailService:
 
     def __init__(
         self,
-        enable_pii_detection: bool = True,
         enable_content_filter: bool = True,
-        auto_mask_pii: bool = True,
         max_input_length: int = 10000,
     ):
-        self.enable_pii_detection = enable_pii_detection
         self.enable_content_filter = enable_content_filter
-        self.auto_mask_pii = auto_mask_pii
         self.max_input_length = max_input_length
 
-        self.pii_detector = PIIDetector()
         self.content_filter = ContentFilter()
 
         self.is_initialized = True
@@ -210,35 +143,16 @@ class GuardrailService:
                     details=spam_detail,
                 )
 
-        # PII check
-        filtered_text = text
-        if self.enable_pii_detection:
-            pii_findings = self.pii_detector.detect(text)
-            if pii_findings:
-                if self.auto_mask_pii:
-                    filtered_text = self.pii_detector.mask_pii(text)
-
-                return ValidationResult(
-                    is_valid=True,
-                    category=ContentCategory.PII,
-                    confidence=0.9,
-                    details=f"PII detected: {[f['type'] for f in pii_findings]}",
-                    filtered_content=filtered_text,
-                )
-
         return ValidationResult(
             is_valid=True,
             category=ContentCategory.SAFE,
             confidence=1.0,
             details="Input passed all checks",
-            filtered_content=filtered_text,
         )
 
     def get_stats(self) -> Dict[str, Any]:
         """Get guardrail service statistics."""
         return {
-            "pii_detection_enabled": self.enable_pii_detection,
             "content_filter_enabled": self.enable_content_filter,
-            "auto_mask_pii": self.auto_mask_pii,
             "max_input_length": self.max_input_length,
         }

@@ -1,7 +1,7 @@
 """Measure retrieval accuracy against the bundled sample corpus.
 
 Retrieval changes are easy to argue about and hard to settle without numbers.
-This indexes `docs/samples/` into a throwaway store, asks a fixed set of
+This indexes `docs/samples/` into a throwaway database, asks a fixed set of
 questions whose correct source document is known, and reports how often the
 right document comes back and how high it ranks.
 
@@ -9,6 +9,7 @@ right document comes back and how high it ranks.
     python scripts/eval_retrieval.py --no-hybrid      # semantic ranking only
     python scripts/eval_retrieval.py --no-rerank      # skip the cross-encoder
     python scripts/eval_retrieval.py --compare        # every combination
+    python scripts/eval_retrieval.py --minimum 9      # for CI: fail below that
 
 The questions are deliberately *paraphrased* rather than quoting the document.
 "How much do we owe Quantum Industrial Systems" has to reach "TOTAL DUE";
@@ -32,7 +33,10 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import List, NamedTuple
+from typing import TYPE_CHECKING, List, NamedTuple
+
+if TYPE_CHECKING:
+    from backend.core.database import DatabaseManager
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLES_DIR = ROOT / "docs" / "samples"
@@ -79,26 +83,30 @@ TOP_K = 5
 
 
 async def evaluate(hybrid: bool, rerank: bool) -> dict:
-    """Index the corpus in a temporary store and score the golden questions."""
-    # ChromaDB can still hold its file open here, which Windows will not delete.
-    with tempfile.TemporaryDirectory(
-        prefix="roneira-eval-", ignore_cleanup_errors=True
-    ) as workspace:
-        return await _score(workspace, hybrid, rerank)
-
-
-async def _score(workspace: str, hybrid: bool, rerank: bool) -> dict:
-    os.environ["VECTOR_STORE_PATH"] = os.path.join(workspace, "vectors")
+    """Index the corpus in a temporary database and score the golden questions."""
     os.environ["HYBRID_RETRIEVAL"] = "true" if hybrid else "false"
     os.environ["RERANK_RESULTS"] = "true" if rerank else "false"
 
-    from backend.common.helpers import extract_text_from_file
     from backend.core.config import reload_settings
-    from backend.services.retrieval_service import RetrievalService
+    from backend.core.database import DatabaseManager
 
     reload_settings()
-    retrieval = RetrievalService()
-    await retrieval.initialize()
+    with tempfile.TemporaryDirectory(prefix="roneira-eval-") as workspace:
+        database = DatabaseManager(f"sqlite+aiosqlite:///{workspace}/eval.db")
+        await database.initialize()
+        try:
+            return await _score(database)
+        finally:
+            await database.close()
+
+
+async def _score(database: "DatabaseManager") -> dict:
+    from backend.common.helpers import extract_text_from_file
+    from backend.repositories.document_repository import DocumentRepository
+    from backend.services.retrieval_service import RetrievalService
+
+    repository = DocumentRepository(database)
+    retrieval = RetrievalService(repository)
 
     # Index the *whole* corpus, not just the documents the questions point at.
     # With only the five answer documents present, "is the right one in the top
@@ -114,11 +122,20 @@ async def _score(workspace: str, hybrid: bool, rerank: bool) -> dict:
         except Exception as exc:  # a sample we cannot read is not a test failure
             print(f"  skipped {filename}: {exc}")
             continue
-        await retrieval.index_document(
+        index = await retrieval.prepare_index(filename, text)
+        await repository.create(
             document_id=filename,
-            content=text,
-            metadata={"filename": filename},
             owner_id="eval",
+            filename=filename,
+            size_bytes=len(text),
+            checksum="",
+        )
+        await repository.save_index(
+            filename,
+            "eval",
+            index.chunks,
+            model=index.model,
+            embeddings=index.embeddings,
         )
         indexed += 1
 
@@ -145,15 +162,17 @@ async def _score(workspace: str, hybrid: bool, rerank: bool) -> dict:
         else:
             misses.append(question.text)
 
-    # Read before cleanup: the service resets on teardown, and reading after it
-    # reported keyword-only matching for a run that used a real model.
+    # Read before cleanup, which resets both.
     embeddings_are_real = retrieval.embeddings_are_real
+    reranked = retrieval.reranker.is_available
     await retrieval.cleanup()
 
     total = len(GOLDEN)
     return {
         "embeddings_are_real": embeddings_are_real,
+        "reranked": reranked,
         "documents_indexed": indexed,
+        "first": hits_at[1],
         "recall@1": hits_at[1] / total,
         "recall@3": hits_at[3] / total,
         "recall@5": hits_at[5] / total,
@@ -172,11 +191,30 @@ def _print(label: str, scores: dict) -> None:
     )
 
 
+def _check(scores: dict, minimum: int) -> int:
+    """The exit status for ``--minimum``."""
+    if not (scores["embeddings_are_real"] and scores["reranked"]):
+        print("\nFAILED: the embedding or the re-ranking model did not load.")
+        return 1
+    print(
+        f"\nThe right document came first for {scores['first']} of {len(GOLDEN)} "
+        f"questions; {minimum} are needed."
+    )
+    return 0 if scores["first"] >= minimum else 1
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-hybrid", action="store_true")
     parser.add_argument("--no-rerank", action="store_true")
     parser.add_argument("--compare", action="store_true", help="score every combination")
+    parser.add_argument(
+        "--minimum",
+        type=int,
+        metavar="N",
+        help="fail unless both models load and the last ranking puts the right "
+        "document first for N questions",
+    )
     args = parser.parse_args()
 
     print(
@@ -201,7 +239,7 @@ async def main() -> int:
                 "\nWARNING: no embedding model loaded, so these numbers describe "
                 "keyword matching. Install sentence-transformers."
             )
-        return 0
+        return 0 if args.minimum is None else _check(results[label], args.minimum)
 
     scores = await evaluate(hybrid=not args.no_hybrid, rerank=not args.no_rerank)
     _print("current settings", scores)
@@ -211,7 +249,7 @@ async def main() -> int:
             print(f"  - {miss}")
     if not scores["embeddings_are_real"]:
         print("\nWARNING: keyword-only matching; install sentence-transformers.")
-    return 0
+    return 0 if args.minimum is None else _check(scores, args.minimum)
 
 
 if __name__ == "__main__":

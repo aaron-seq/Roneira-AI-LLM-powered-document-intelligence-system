@@ -1,9 +1,6 @@
 """Logging configuration.
 
-One logging setup for the whole process. Previously ``utils/telemetry`` and
-``observability/structured_logging`` each configured logging independently and
-whichever ran last won, so the correlation-ID-aware formatter was installed but
-never used.
+The only place that sets up logging: with two, whichever runs last wins.
 
 Handlers are attached to the root logger, and the structured formatter from
 ``observability`` supplies correlation IDs from the request context.
@@ -22,7 +19,6 @@ NOISY_LOGGERS = {
     "httpx": logging.WARNING,
     "httpcore": logging.WARNING,
     "sentence_transformers": logging.WARNING,
-    "chromadb": logging.WARNING,
     "urllib3": logging.WARNING,
     # Alembic narrates each autogenerate plugin it loads at INFO, which is a
     # dozen lines on every boot now that migrations run at startup. Its own

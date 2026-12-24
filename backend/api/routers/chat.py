@@ -64,15 +64,12 @@ async def chat_completion(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Input validation failed: {validation.details}",
             )
-        message = validation.filtered_content or request.message
-    else:
-        message = request.message
 
     allowed_ids = await repository.owned_document_ids(user.user_id)
 
     try:
         response = await chat_service.chat(
-            message=message,
+            message=request.message,
             session_id=request.session_id,
             use_rag=request.use_rag,
             rag_top_k=request.rag_top_k,

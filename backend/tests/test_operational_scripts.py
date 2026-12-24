@@ -207,7 +207,7 @@ class TestRetrievalEvaluation:
     def evaluator(self, tmp_path, monkeypatch) -> ModuleType:
         monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
         # evaluate() writes these; registering them here restores them after.
-        for name in ("VECTOR_STORE_PATH", "HYBRID_RETRIEVAL", "RERANK_RESULTS"):
+        for name in ("HYBRID_RETRIEVAL", "RERANK_RESULTS"):
             monkeypatch.setenv(name, os.environ.get(name, ""))
         module = _load("eval_retrieval")
         yield module
@@ -228,12 +228,45 @@ class TestRetrievalEvaluation:
         async def broken(self, *args, **kwargs):
             raise RuntimeError("index unavailable")
 
-        monkeypatch.setattr(RetrievalService, "index_document", broken)
+        monkeypatch.setattr(RetrievalService, "prepare_index", broken)
 
         with pytest.raises(RuntimeError, match="index unavailable"):
             await evaluator.evaluate(hybrid=True, rerank=False)
 
         assert list(tmp_path.glob("roneira-eval-*")) == []
+
+    @pytest.mark.parametrize(
+        ("first", "embeddings", "reranker", "status"),
+        [
+            (9, True, True, 0),
+            (8, True, True, 1),
+            (13, False, True, 1),
+            (13, True, False, 1),
+        ],
+    )
+    async def test_the_minimum_needs_both_models(
+        self, evaluator, monkeypatch, first, embeddings, reranker, status
+    ):
+        """Without the re-ranker the score is close enough to hide that it is gone."""
+
+        async def evaluate(hybrid, rerank):
+            combined = hybrid and rerank
+            return {
+                "embeddings_are_real": embeddings,
+                "reranked": rerank and reranker,
+                "first": first if combined else 0,
+                "recall@1": 0.0,
+                "recall@3": 0.0,
+                "recall@5": 0.0,
+                "mrr": 0.0,
+                "misses": [],
+            }
+
+        monkeypatch.setattr(evaluator, "evaluate", evaluate)
+        for options in (["--compare"], []):
+            arguments = ["eval_retrieval.py", *options, "--minimum", "9"]
+            monkeypatch.setattr("sys.argv", arguments)
+            assert await evaluator.main() == status
 
 
 class TestTheDocumentedPurgeCommand:
@@ -247,7 +280,7 @@ class TestTheDocumentedPurgeCommand:
         assert not set('"$`\\') & set(program), "the shell would change these"
         return program
 
-    def test_it_deletes_expired_files_without_opening_the_index(self, program, tmp_path):
+    def test_it_deletes_expired_files(self, program, tmp_path):
         database = tmp_path / "purge.db"
 
         async def create_schema() -> None:
@@ -284,14 +317,12 @@ class TestTheDocumentedPurgeCommand:
         connection.commit()
         connection.close()
 
-        vectors = tmp_path / "vectors"
         result = subprocess.run(
             [sys.executable, "-c", program],
             cwd=ROOT,
             env={
                 **os.environ,
                 "DATABASE_URL": f"sqlite+aiosqlite:///{database}",
-                "VECTOR_STORE_PATH": str(vectors),
                 "SOURCE_RETENTION_DAYS": "30",
             },
             capture_output=True,
@@ -302,6 +333,3 @@ class TestTheDocumentedPurgeCommand:
         assert "removed 1 expired source files" in result.stdout
         assert not files["old"].exists()
         assert files["new"].exists()
-        # The running application owns that directory, and a second process
-        # writing to it corrupts the index.
-        assert not vectors.exists(), "the purge must not open the vector store"

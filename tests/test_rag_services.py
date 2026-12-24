@@ -2,7 +2,7 @@
 Tests for RAG Services
 
 Unit tests for the RAG architecture components including
-text splitting, embeddings, vector store, and retrieval.
+text splitting, embeddings, memory, prompts and guardrails.
 """
 
 import itertools
@@ -17,7 +17,6 @@ from backend.services.embedding_service import (
 from backend.services.guardrail_service import (
     ContentCategory,
     GuardrailService,
-    PIIDetector,
 )
 from backend.services.memory_service import (
     MemoryService,
@@ -29,12 +28,7 @@ from backend.services.prompt_service import (
 # Import services
 from backend.services.text_splitter_service import (
     RecursiveCharacterTextSplitter,
-    SentenceTextSplitter,
     TextSplitterService,
-)
-from backend.services.vector_store_service import (
-    InMemoryVectorStore,
-    VectorDocument,
 )
 
 
@@ -57,24 +51,11 @@ class TestTextSplitterService:
             assert text[after.start_char : after.end_char] == after.content
             assert 0 < before.end_char - after.start_char <= 20
 
-    def test_sentence_splitter(self):
-        """Sentences stay whole, two to a chunk of 40 characters."""
-        splitter = SentenceTextSplitter(chunk_size=40, chunk_overlap=0)
-
-        chunks = splitter.split_text(
-            "First sentence. Second sentence. Third sentence. Fourth."
-        )
-
-        assert [c.content for c in chunks] == [
-            "First sentence. Second sentence.",
-            "Third sentence. Fourth.",
-        ]
-
     def test_service_split_document(self):
         """The service's own size and overlap apply when none are given."""
         service = TextSplitterService(default_chunk_size=50, default_chunk_overlap=10)
 
-        chunks = service.split_document("Hello world. " * 10, strategy="recursive")
+        chunks = service.split_document("Hello world. " * 10)
 
         assert [c.content for c in chunks] == [
             "Hello world. Hello world. Hello world.",
@@ -164,63 +145,6 @@ class TestEmbeddingService:
         assert result.embedding == marked
 
 
-class TestInMemoryVectorStore:
-    """Tests for in-memory vector store."""
-
-    def test_add_and_search(self):
-        """The closest vector comes first, with its cosine similarity."""
-        store = InMemoryVectorStore()
-        store.add_documents(
-            [
-                VectorDocument(
-                    chunk_id=chunk_id,
-                    document_id="doc1",
-                    content=content,
-                    embedding=embedding,
-                    metadata={},
-                )
-                for chunk_id, content, embedding in (
-                    ("chunk1", "Goodbye world", [0.0, 1.0, 0.0]),
-                    ("chunk2", "Hello world", [2.0, 0.0, 0.0]),
-                    ("chunk3", "Hello there", [1.0, 1.0, 0.0]),
-                )
-            ]
-        )
-
-        results = store.search([1.0, 0.0, 0.0], top_k=2)
-
-        assert [r.chunk_id for r in results] == ["chunk2", "chunk3"]
-        assert [r.score for r in results] == pytest.approx([1.0, 0.5**0.5])
-        assert results[0].content == "Hello world"
-
-    def test_delete_by_document_id(self):
-        """Test document deletion."""
-        store = InMemoryVectorStore()
-
-        docs = [
-            VectorDocument(
-                chunk_id="c1",
-                document_id="doc1",
-                content="A",
-                embedding=[1.0],
-                metadata={},
-            ),
-            VectorDocument(
-                chunk_id="c2",
-                document_id="doc2",
-                content="B",
-                embedding=[2.0],
-                metadata={},
-            ),
-        ]
-
-        store.add_documents(docs)
-        deleted = store.delete_by_document_id("doc1")
-
-        assert deleted == 1
-        assert store.get_document_count() == 1
-
-
 class TestMemoryService:
     """Tests for conversation memory."""
 
@@ -287,32 +211,6 @@ class TestPromptService:
 class TestGuardrailService:
     """Tests for content safety guardrails."""
 
-    def test_pii_detector_email(self):
-        """Test email detection."""
-        detector = PIIDetector()
-
-        text = "Contact me at john@example.com for more info."
-        findings = detector.detect(text)
-
-        assert len(findings) == 1
-        assert findings[0]["type"] == "email"
-
-    def test_pii_detector_phone(self):
-        """Test phone number detection."""
-        detector = PIIDetector()
-
-        text = "Call me at 555-123-4567."
-        findings = detector.detect(text)
-
-        assert len(findings) == 1
-        assert findings[0]["type"] == "phone"
-
-    def test_pii_masking(self):
-        """Enough stays to recognise the entry, not to use it."""
-        masked = PIIDetector().mask_pii("Email: john@example.com Phone: 555-123-4567")
-
-        assert masked == "Email: jo***@example.com Phone: ***-***-4567"
-
     @pytest.mark.asyncio
     async def test_validate_input_safe(self):
         """Test validation of safe input."""
@@ -334,18 +232,3 @@ class TestGuardrailService:
 
         assert not result.is_valid
         assert result.category == ContentCategory.INJECTION
-
-    @pytest.mark.asyncio
-    async def test_validate_input_with_pii(self):
-        """The input is allowed, and only its masked form is passed on."""
-        service = GuardrailService(auto_mask_pii=True)
-
-        result = await service.validate_input("My email is test@example.com")
-
-        assert result.is_valid
-        assert result.category == ContentCategory.PII
-        assert result.filtered_content == "My email is te***@example.com"
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

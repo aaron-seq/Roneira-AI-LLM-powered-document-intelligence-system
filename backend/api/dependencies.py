@@ -71,21 +71,16 @@ async def initialize_services(app=None) -> ServiceContainer:
     document_repository = DocumentRepository(db_manager)
     feedback_repository = FeedbackRepository(db_manager)
 
-    # One retrieval service, one embedding model, one vector store.
-    retrieval_service = RetrievalService()
+    # One retrieval service and one embedding model.
+    retrieval_service = RetrievalService(document_repository)
     if settings.require_real_embeddings:
         # This deployment has said semantic search is mandatory, so a model
         # that cannot be loaded is a startup failure. Deferring the load would
         # turn that into a background exception nobody is waiting on, and the
         # process would come up claiming to be healthy.
-        await retrieval_service.initialize()
-    else:
-        # Bring the vector store up, but leave the models. The load itself is
-        # started by start_background_model_load() once everything else is
-        # ready — see RetrievalService.start_model_load for why that has to be
-        # last. Requests that need embeddings wait for it; see
-        # RetrievalService.ensure_ready.
-        await retrieval_service.initialize_deferred()
+        await retrieval_service.ensure_ready()
+    # Otherwise start_background_model_load() starts the load once everything
+    # else is ready. Requests that need embeddings wait for it.
 
     # One LLM client shared by document enrichment and chat, so a single
     # connection pool and one model-availability check serve both.
@@ -116,7 +111,7 @@ async def initialize_services(app=None) -> ServiceContainer:
         document_processor=document_processor,
         chat_service=chat_service,
         auth_service=AuthService(),
-        guardrail_service=GuardrailService(auto_mask_pii=False),
+        guardrail_service=GuardrailService(),
         websocket_manager=WebSocketManager(),
     )
 
@@ -128,7 +123,7 @@ async def initialize_services(app=None) -> ServiceContainer:
 
 
 def start_background_model_load(container: ServiceContainer) -> None:
-    """Begin the deferred embedding-model load.
+    """Begin the deferred embedding-model load and the work that waits for it.
 
     Separate from ``initialize_services`` and called last, because a task is
     only run when the event loop gets control: one created earlier would be
@@ -139,6 +134,7 @@ def start_background_model_load(container: ServiceContainer) -> None:
     # for, and would otherwise conclude the answer is already final.
     container.retrieval_service.start_model_load()
     _report_embedding_backend_when_known(container.retrieval_service)
+    container.retrieval_service.start_embedding_missing()
 
 
 def _publish_app_info(settings) -> None:

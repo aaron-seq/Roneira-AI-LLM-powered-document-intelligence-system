@@ -129,18 +129,16 @@ class TestDocumentChunksLazyRaiseAndCascade:
                 size_bytes=12,
                 checksum="abc",
             )
-            await repo.sync_chunks(
+            await repo.save_index(
                 "doc-1",
                 "user-1",
                 [
                     {
-                        "chunk_id": "doc-1:0",
+                        "id": "doc-1:0",
                         "chunk_index": 0,
                         "content": "hello world",
                     }
                 ],
-                chunk_count=1,
-                embeddings_are_real=False,
             )
 
             doc = await repo.get("doc-1", owner_id="user-1")
@@ -165,23 +163,21 @@ class TestDocumentChunksLazyRaiseAndCascade:
                 size_bytes=20,
                 checksum="def",
             )
-            await repo.sync_chunks(
+            await repo.save_index(
                 "doc-del",
                 "user-1",
                 [
                     {
-                        "chunk_id": "doc-del:0",
+                        "id": "doc-del:0",
                         "chunk_index": 0,
                         "content": "chunk zero",
                     },
                     {
-                        "chunk_id": "doc-del:1",
+                        "id": "doc-del:1",
                         "chunk_index": 1,
                         "content": "chunk one",
                     },
                 ],
-                chunk_count=2,
-                embeddings_are_real=False,
             )
 
             assert await repo.delete("doc-del", owner_id="user-1") is True
@@ -490,6 +486,19 @@ class TestSingleWorkerAndDockerInfra:
         )
         ns = runpy.run_path(str(_REPO_ROOT / "gunicorn.conf.py"))
         assert ns["workers"] == 1
+
+    @pytest.mark.parametrize(
+        "name", ["PORT", "WORKERS", "WORKER_TIMEOUT", "GRACEFUL_TIMEOUT", "KEEPALIVE"]
+    )
+    def test_gunicorn_conf_reads_an_empty_variable_as_unset(self, monkeypatch, name):
+        monkeypatch.delenv(name, raising=False)
+        expected = runpy.run_path(str(_REPO_ROOT / "gunicorn.conf.py"))
+        monkeypatch.setenv(name, "")
+
+        actual = runpy.run_path(str(_REPO_ROOT / "gunicorn.conf.py"))
+
+        for setting in ("bind", "workers", "timeout", "graceful_timeout", "keepalive"):
+            assert actual[setting] == expected[setting]
 
     def test_gunicorn_conf_rejects_multiple_workers(self, monkeypatch):
         monkeypatch.setenv("WORKERS", "2")

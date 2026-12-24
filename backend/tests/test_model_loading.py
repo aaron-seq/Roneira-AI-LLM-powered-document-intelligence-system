@@ -1,0 +1,83 @@
+"""Models that are on this machine load without waiting for huggingface.co."""
+
+import socket
+
+import pytest
+
+from backend.services import embedding_service
+from backend.services.embedding_service import load_model
+
+
+class FakeModel:
+    """Notes how it was asked to load, and is cached or not."""
+
+    cached = True
+    calls: list = []
+
+    def __init__(self, name, local_files_only=False):
+        type(self).calls.append(local_files_only)
+        if local_files_only and not self.cached:
+            raise OSError("not in the cache")
+
+
+@pytest.fixture
+def model(monkeypatch):
+    monkeypatch.setattr(FakeModel, "calls", [])
+    return FakeModel
+
+
+@pytest.mark.parametrize(
+    "reachable, cached, expected",
+    [
+        # The library then looks for a newer version, as it always did.
+        (True, True, [False]),
+        (True, False, [False]),
+        # Asking the hub would only add minutes of retries.
+        (False, True, [True]),
+        # The network may be back in a moment, so the retries are worth it.
+        (False, False, [True, False]),
+    ],
+)
+def test_cached_files_are_used_when_the_hub_does_not_answer(
+    monkeypatch, model, reachable, cached, expected
+):
+    monkeypatch.setattr(embedding_service, "_hub_answers", lambda: reachable)
+    monkeypatch.setattr(model, "cached", cached)
+
+    load_model(model, "some-model")
+
+    assert model.calls == expected
+
+
+def test_a_hub_that_refuses_connections_does_not_answer(monkeypatch):
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        endpoint = f"http://127.0.0.1:{unused.getsockname()[1]}"
+    monkeypatch.setattr("huggingface_hub.constants.ENDPOINT", endpoint)
+
+    assert embedding_service._hub_answers() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["embedding", "reranker"])
+async def test_both_models_load_this_way(monkeypatch, service):
+    from backend.services import reranking
+
+    asked = []
+
+    def record(model_class, name):
+        asked.append(name)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(embedding_service, "_load_sentence_transformers", lambda: True)
+    monkeypatch.setattr(reranking, "_load_cross_encoder", lambda: True)
+    monkeypatch.setattr(embedding_service, "load_model", record)
+    monkeypatch.setattr(reranking, "load_model", record, raising=False)
+
+    if service == "embedding":
+        loader = embedding_service.EmbeddingService("a-model", require_real_model=False)
+    else:
+        loader = reranking.Reranker("a-model")
+    await loader.initialize()
+
+    assert asked == ["a-model"]

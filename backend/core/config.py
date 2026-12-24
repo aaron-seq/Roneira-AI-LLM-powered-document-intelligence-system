@@ -23,6 +23,26 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 #: Longer than either built-in default, so both are refused.
 MIN_PRODUCTION_PASSWORD_LENGTH = 12
 
+#: What a PostgreSQL URL can set after the ``?``: the arguments of SQLAlchemy's
+#: asyncpg driver that work as text, and the two libpq names translated for it.
+DATABASE_URL_OPTIONS = {
+    "channel_binding",
+    "database",
+    "gsslib",
+    "host",
+    "krbsrvname",
+    "passfile",
+    "password",
+    "port",
+    "prepared_statement_cache_size",
+    "service",
+    "servicefile",
+    "ssl",
+    "sslmode",
+    "target_session_attrs",
+    "user",
+}
+
 # The placeholder shipped in .env.example. Refused outside development.
 INSECURE_SECRET_KEYS = {
     "your-secret-key-change-in-production",
@@ -74,7 +94,8 @@ class Settings(BaseSettings):
     demo_user_password: str = Field(default="demo", repr=False)
     admin_user_password: str = Field(default="admin123", repr=False)
 
-    #: Requests per minute per client IP, applied to the whole API.
+    #: Requests per minute for each signed-in user, or for each address without a
+    #: valid token. Applied to the whole API.
     rate_limit_per_minute: int = Field(default=60, ge=1)
     #: Tighter budget for the expensive endpoints (upload, chat, search).
     rate_limit_expensive_per_minute: int = Field(default=20, ge=1)
@@ -93,8 +114,8 @@ class Settings(BaseSettings):
     #: never applied by whichever replica happens to boot first.
     db_auto_migrate: bool = Field(default=True)
 
-    #: Log every SQL statement. Separate from ``debug``, which is on by default
-    #: and used to print over a hundred of them on each development boot.
+    #: Log every SQL statement. Separate from ``debug``, which is on by default:
+    #: one development start runs over a hundred of them.
     db_echo: bool = Field(default=False)
 
     # ---------------------------------------------------------------- llm
@@ -119,8 +140,8 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------- rag
     embedding_model: str = Field(default="all-MiniLM-L6-v2")
+    #: Where older versions kept their search index. Used only to remove it.
     vector_store_path: str = Field(default="./chroma_db")
-    vector_collection_name: str = Field(default="documents")
     chunk_size: int = Field(default=1000, ge=100, le=8000)
     chunk_overlap: int = Field(default=200, ge=0)
     max_conversation_history: int = Field(default=10, ge=1)
@@ -166,7 +187,7 @@ class Settings(BaseSettings):
 
     # ------------------------------------------------------------- server
     #: Number of Gunicorn worker processes. Multiple workers are refused until
-    #: the vector store and conversation memory move out of process.
+    #: conversations, upload progress and rate limits move out of process.
     workers: int = Field(default=1, ge=1)
 
     model_config = SettingsConfigDict(
@@ -237,6 +258,12 @@ class Settings(BaseSettings):
                     and not (key == "sslmode" and "ssl" in keys)
                 ]
             )
+        # The driver would fail on others at the first connection.
+        if unknown := sorted(keys - DATABASE_URL_OPTIONS):
+            raise ValueError(
+                "DATABASE_URL has options that the asyncpg driver cannot use: "
+                f"{', '.join(unknown)}. Remove them."
+            )
         return f"postgresql+asyncpg://{location}" + (f"?{query}" if query else "")
 
     @field_validator("workers")
@@ -244,9 +271,9 @@ class Settings(BaseSettings):
     def _enforce_single_worker(cls, value: int) -> int:
         if value > 1:
             raise ValueError(
-                f"WORKERS={value} is not supported: the on-disk Chroma "
-                "PersistentClient and in-process MemoryService require a single "
-                "worker process (WORKERS=1)."
+                f"WORKERS={value} is not supported: conversations, upload "
+                "progress and rate limits are kept in the memory of one process "
+                "(WORKERS=1)."
             )
         return value
 
@@ -319,10 +346,6 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
-
-    @property
-    def has_ollama_config(self) -> bool:
-        return bool(self.ollama_base_url and self.ollama_model)
 
     @property
     def docs_enabled(self) -> bool:

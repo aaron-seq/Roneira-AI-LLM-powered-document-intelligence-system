@@ -34,10 +34,11 @@ services:
       ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173
     volumes:
       # Source is mounted for hot reload in the development target. The named
-      # volumes keep uploads and the vector index out of the bind mount so
-      # they survive a rebuild and do not litter the working tree.
+      # volumes keep uploads out of the bind mount so they survive a rebuild
+      # and do not litter the working tree.
       - .:/app
       - api_uploads:/app/uploads
+      # The search index of older versions, removed from here at startup.
       - api_vectors:/app/chroma_db
     depends_on:
       postgres:

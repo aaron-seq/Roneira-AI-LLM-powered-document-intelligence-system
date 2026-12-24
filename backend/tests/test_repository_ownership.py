@@ -28,12 +28,10 @@ def test_each_owner_sees_only_their_own(client, repository):
             size_bytes=1,
             checksum="0",
         )
-        await repository.sync_chunks(
+        await repository.save_index(
             document_id,
             owner_id,
-            [{"chunk_id": f"{document_id}_0", "chunk_index": 0, "content": "Text."}],
-            chunk_count=1,
-            embeddings_are_real=False,
+            [{"id": f"{document_id}_0", "chunk_index": 0, "content": "Text."}],
         )
 
     run(add, "own-a", "ann")

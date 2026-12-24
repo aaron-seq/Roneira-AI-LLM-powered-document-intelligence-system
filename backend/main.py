@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Optional, Sequence
 
 import uvicorn
@@ -33,6 +34,7 @@ from backend.api.middleware import (
 )
 from backend.api.routers import api_router
 from backend.core.config import Settings, get_settings
+from backend.services.chroma_cleanup import remove_chroma_folder
 from backend.utils.exceptions import (
     AppError,
     app_error_handler,
@@ -98,6 +100,11 @@ async def application_lifespan(app: FastAPI):
         interrupted = await container.document_processor.fail_interrupted()
         if interrupted:
             logger.warning("Marked %s interrupted document(s) as failed", interrupted)
+        await remove_chroma_folder(
+            Path(current_settings.vector_store_path),
+            container.document_repository,
+            container.db_manager,
+        )
     except Exception:
         # Startup failures must be loud. A half-initialized app that answers
         # health checks is worse than one that refuses to start.
@@ -224,10 +231,8 @@ app = create_application()
 if __name__ == "__main__":
     uvicorn.run(
         "backend.main:app",
-        # Binding all interfaces is required inside a container, where
-        # localhost is not reachable from outside. Override with HOST when
-        # running directly on a machine with other listeners.
-        host=os.getenv("HOST", "0.0.0.0"),  # nosec B104
+        # This machine only. The images name their own address instead.
+        host=os.getenv("HOST", "127.0.0.1"),
         port=int(os.getenv("PORT", "8000")),
         reload=settings.environment == "development",
         log_level=settings.log_level.lower(),

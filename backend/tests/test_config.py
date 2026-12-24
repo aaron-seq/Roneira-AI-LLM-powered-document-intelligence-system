@@ -40,7 +40,7 @@ class TestDocumentedVariablesTakeEffect:
         "field,value,expected",
         [
             ("embedding_model", "all-mpnet-base-v2", "all-mpnet-base-v2"),
-            ("vector_store_path", "/data/vectors", "/data/vectors"),
+            ("vector_store_path", "/data/chroma_db", "/data/chroma_db"),
             ("chunk_size", 512, 512),
             ("chunk_overlap", 64, 64),
             ("max_conversation_history", 25, 25),
@@ -287,8 +287,12 @@ class TestDatabaseUrlNormalisation:
                 "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?ssl=require",
             ),
             (
-                "postgresql://user:pass@db.example.com:5432/roneira?sslmode=verify-full&application_name=roneira",
-                "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?ssl=verify-full&application_name=roneira",
+                "postgresql://user:pass@db.example.com:5432/roneira?sslmode=verify-full&target_session_attrs=any",
+                "postgresql+asyncpg://user:pass@db.example.com:5432/roneira?ssl=verify-full&target_session_attrs=any",
+            ),
+            (
+                "postgresql://user:pass@db.example.com/roneira?prepared_statement_cache_size=0",
+                "postgresql+asyncpg://user:pass@db.example.com/roneira?prepared_statement_cache_size=0",
             ),
             (
                 "postgresql://user:pass@db.example.com/roneira?sslmode=require&channel_binding=require",
@@ -306,6 +310,14 @@ class TestDatabaseUrlNormalisation:
     )
     def test_postgres_urls_and_sslmode_are_rewritten_for_asyncpg(self, raw, expected):
         assert build(database_url=raw).database_url == expected
+
+    @pytest.mark.parametrize("option", ["application_name", "sslrootcert", "options"])
+    def test_options_the_driver_does_not_know_are_named(self, option):
+        """The driver fails with a TypeError when it gets one."""
+        with pytest.raises(ValidationError, match=option) as caught:
+            build(database_url=f"postgresql://user:pa55@db/roneira?{option}=x")
+
+        assert "pa55" not in str(caught.value)
 
     def test_database_url_env_var_selects_the_asyncpg_dialect(self, monkeypatch):
         monkeypatch.setenv(
@@ -337,8 +349,7 @@ class TestWorkerConfiguration:
         with pytest.raises(ValidationError) as excinfo:
             build(workers=2)
         message = str(excinfo.value)
-        assert "PersistentClient" in message
-        assert "MemoryService" in message
+        assert "in the memory of one process" in message
 
     def test_zero_workers_are_refused(self):
         with pytest.raises(ValidationError):
