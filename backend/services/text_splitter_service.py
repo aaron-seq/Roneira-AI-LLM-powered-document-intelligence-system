@@ -1,12 +1,6 @@
-"""
-Advanced Text Splitter Service for Document Chunking
-
-Provides multiple text splitting strategies for preparing documents for
-embedding and vector storage in a RAG pipeline.
-"""
+"""Splits documents into overlapping chunks for search."""
 
 import logging
-import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
@@ -72,8 +66,8 @@ class BaseTextSplitter(ABC):
                 # Without that rule repeated text matches the same place again.
                 earliest = max(raw_start, raw_end - len(raw_text) + 1)
                 anchor = max(earliest, raw_end - self.chunk_overlap)
-                # Joined sentences can differ from the source in whitespace, so
-                # the first words have to do for those.
+                # Without keep_separator the text can differ from the source in
+                # whitespace, so the first words have to do.
                 for wanted in (raw_text, content[:32].strip()):
                     found = source_text.find(wanted, anchor)
                     if found == -1:
@@ -216,93 +210,9 @@ class RecursiveCharacterTextSplitter(BaseTextSplitter):
         return merged_chunks
 
 
-class SentenceTextSplitter(BaseTextSplitter):
-    """
-    Splits text by sentences while respecting chunk size.
-    Better for maintaining semantic coherence.
-    """
-
-    SENTENCE_ENDINGS = re.compile(r"(?<=[.!?])\s+")
-
-    def __init__(
-        self,
-        chunk_size: int = 1000,
-        chunk_overlap: int = 200,
-        min_chunk_size: int = 100,
-    ):
-        super().__init__(chunk_size, chunk_overlap)
-        self.min_chunk_size = min_chunk_size
-
-    def split_text(
-        self, text: str, metadata: Optional[Dict[str, Any]] = None
-    ) -> List[TextChunk]:
-        """Split text by sentences."""
-        sentences = self._split_into_sentences(text)
-        merged = self._merge_sentences(sentences)
-        return self._create_chunks(merged, metadata, source_text=text)
-
-    def _split_into_sentences(self, text: str) -> List[str]:
-        """Split text into individual sentences."""
-        sentences = self.SENTENCE_ENDINGS.split(text)
-        return [s.strip() for s in sentences if s.strip()]
-
-    def _merge_sentences(self, sentences: List[str]) -> List[str]:
-        """Merge sentences into chunks."""
-        chunks = []
-        current_chunk = []
-        current_length = 0
-
-        for sentence in sentences:
-            sentence_length = self.length_function(sentence)
-
-            # If single sentence exceeds chunk_size, add it as its own chunk
-            if sentence_length > self.chunk_size:
-                if current_chunk:
-                    chunks.append(" ".join(current_chunk))
-                chunks.append(sentence)
-                current_chunk = []
-                current_length = 0
-                continue
-
-            # Check if adding this sentence exceeds chunk_size
-            if current_length + sentence_length + 1 > self.chunk_size:
-                if current_chunk:
-                    chunks.append(" ".join(current_chunk))
-                    # Handle overlap by keeping last few sentences
-                    overlap_sentences = self._get_overlap_sentences(current_chunk)
-                    current_chunk = overlap_sentences
-                    current_length = sum(len(s) for s in current_chunk)
-
-            current_chunk.append(sentence)
-            current_length += sentence_length + 1  # +1 for space
-
-        if current_chunk:
-            chunks.append(" ".join(current_chunk))
-
-        return chunks
-
-    def _get_overlap_sentences(self, sentences: List[str]) -> List[str]:
-        """Get sentences for overlap from the end of chunk."""
-        if not self.chunk_overlap or not sentences:
-            return []
-
-        overlap_sentences = []
-        overlap_length = 0
-
-        for sentence in reversed(sentences):
-            if overlap_length + len(sentence) <= self.chunk_overlap:
-                overlap_sentences.insert(0, sentence)
-                overlap_length += len(sentence)
-            else:
-                break
-
-        return overlap_sentences
-
-
 class TextSplitterService:
     """
-    Main service for text splitting operations.
-    Provides a unified interface for different splitting strategies.
+    Splits documents, with the configured chunk size unless told otherwise.
     """
 
     def __init__(self, default_chunk_size: int = 1000, default_chunk_overlap: int = 200):
@@ -314,17 +224,15 @@ class TextSplitterService:
     def split_document(
         self,
         text: str,
-        strategy: str = "recursive",
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> List[TextChunk]:
         """
-        Split document text using specified strategy.
+        Split document text into chunks.
 
         Args:
             text: The text to split
-            strategy: Splitting strategy ('recursive', 'sentence')
             chunk_size: Maximum chunk size in characters
             chunk_overlap: Overlap between chunks
             metadata: Additional metadata to attach to chunks
@@ -337,24 +245,13 @@ class TextSplitterService:
         if chunk_overlap is None:
             chunk_overlap = self.default_chunk_overlap
 
-        splitter = self._get_splitter(strategy, chunk_size, chunk_overlap)
-        chunks = splitter.split_text(text, metadata)
+        chunks = RecursiveCharacterTextSplitter(chunk_size, chunk_overlap).split_text(
+            text, metadata
+        )
 
         logger.info(
-            f"Split document into {len(chunks)} chunks using {strategy} strategy "
+            f"Split document into {len(chunks)} chunks "
             f"(chunk_size={chunk_size}, overlap={chunk_overlap})"
         )
 
         return chunks
-
-    def _get_splitter(
-        self, strategy: str, chunk_size: int, chunk_overlap: int
-    ) -> BaseTextSplitter:
-        """Get the appropriate splitter for the strategy."""
-        splitters = {
-            "recursive": RecursiveCharacterTextSplitter,
-            "sentence": SentenceTextSplitter,
-        }
-
-        splitter_class = splitters.get(strategy, RecursiveCharacterTextSplitter)
-        return splitter_class(chunk_size=chunk_size, chunk_overlap=chunk_overlap)

@@ -29,7 +29,6 @@ from backend.services.prompt_service import (
 # Import services
 from backend.services.text_splitter_service import (
     RecursiveCharacterTextSplitter,
-    SentenceTextSplitter,
     TextSplitterService,
 )
 
@@ -53,24 +52,11 @@ class TestTextSplitterService:
             assert text[after.start_char : after.end_char] == after.content
             assert 0 < before.end_char - after.start_char <= 20
 
-    def test_sentence_splitter(self):
-        """Sentences stay whole, two to a chunk of 40 characters."""
-        splitter = SentenceTextSplitter(chunk_size=40, chunk_overlap=0)
-
-        chunks = splitter.split_text(
-            "First sentence. Second sentence. Third sentence. Fourth."
-        )
-
-        assert [c.content for c in chunks] == [
-            "First sentence. Second sentence.",
-            "Third sentence. Fourth.",
-        ]
-
     def test_service_split_document(self):
         """The service's own size and overlap apply when none are given."""
         service = TextSplitterService(default_chunk_size=50, default_chunk_overlap=10)
 
-        chunks = service.split_document("Hello world. " * 10, strategy="recursive")
+        chunks = service.split_document("Hello world. " * 10)
 
         assert [c.content for c in chunks] == [
             "Hello world. Hello world. Hello world.",
