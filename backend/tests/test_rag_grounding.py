@@ -246,9 +246,17 @@ class TestHybridRanking:
             ("Größe", "Die Gro\u0308ße: 120 m²."),
             ("Когда срок аренды?", "Срок аренды истекает 31 марта."),
             ("किराया कितना है?", "मासिक किराया: 500"),
+            # Next to letters of a script without spaces between words.
+            ("INV-2025-1001", "請求書INV-2025-1001を4月に送付しました"),
+            ("Samsung", "공급업체는 Samsung과 계약합니다"),
+            # A sign that is not part of the word.
+            ("Acme", "Acme™ keeps the deposit."),
+            ("warranty", "The warranty¹ lasts two years."),
+            # One character for "fi", as many PDF files have it.
+            ("notification", "Noti\ufb01cation is due in May."),
         ],
     )
-    async def test_words_of_other_languages_are_whole_words(
+    async def test_words_are_found_as_they_are_written(
         self, open_library, question, text
     ):
         async with open_library(model=None) as library:

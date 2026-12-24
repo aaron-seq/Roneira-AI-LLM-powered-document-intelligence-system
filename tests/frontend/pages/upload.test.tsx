@@ -151,7 +151,7 @@ test('signing out during an upload stops the files that were waiting, and says s
     fireEvent.click(screen.getByLabelText('Sign out'));
     slow.send({});
 
-    await screen.findByText(/^You were signed out during an upload\. 2 of 3 files were uploaded\./);
+    await screen.findByText(/^An upload ended because its user was signed out\. 2 of 3 files were uploaded\./);
     expect(server.uploaded()).toEqual(['a.txt', 'b.txt']);
     // Someone else may be at the screen by now.
     expect(document.body.textContent).not.toMatch(/[a-c]\.txt/);
@@ -185,6 +185,7 @@ test('the next person sends none of your files and does not see their names', as
     slow.send({});
     await passTime(2_000);
     expect(server.uploaded()).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    screen.getByText(/2 of 4 files were uploaded/);
     expect(names()).toBeNull();
 });
 

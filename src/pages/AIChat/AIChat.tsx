@@ -472,8 +472,8 @@ const AIChat = () => {
                 border: `1px solid ${palette.rule}`,
                 borderRadius: 1.5,
                 overflow: 'clip',
-                // Room for the question box, which would cover what the Tab key reaches.
-                '& :is(a, button, [role="button"])': { scrollMarginBottom: '130px' },
+                // Room for the tallest question box, which would cover what the Tab key reaches.
+                '& :is(a, button, [role="button"])': { scrollMarginBottom: '170px' },
             }}
         >
             {/* Header */}

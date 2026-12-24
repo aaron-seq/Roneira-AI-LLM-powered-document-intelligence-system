@@ -71,7 +71,7 @@ working and why. For a failed request, search the server log for the `X-Correlat
 ### Search and answers
 
 - Without the search model, a passage must share a word with the question. Synonyms are not found, and languages written
-  without spaces, such as Chinese, mostly find nothing.
+  without spaces, such as Chinese, mostly find only names and numbers.
 - `grounded: true` means that the answer was written from the listed passages, not that it is right.
 - Answers arrive in one piece and end at 1,000 tokens. A longer one is marked as cut off.
 - [Search vectors](DEPLOYMENT.md#search-vectors-upgrading-and-going-back) gives the tested library size.

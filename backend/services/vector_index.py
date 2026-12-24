@@ -42,6 +42,14 @@ _LETTERS = (
     r"\u0900-\u0963\u0966-\u0dff]+"
 )
 _WORD = re.compile(rf"{_LETTERS}(?:[-./]{_LETTERS})*")
+#: Thai, Lao, Burmese, Khmer, Chinese, Japanese and Korean. A name or number in such a
+#: text often has no space around it.
+_WITHOUT_SPACES = re.compile(
+    r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff"
+    r"\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+"
+)
+#: Raised digits and "™", which NFKC would make part of the word before them.
+_RAISED = re.compile(r"[\u00b2\u00b3\u00b9\u2070-\u2079\u2120\u2122]")
 
 
 def tokenise(text: str) -> List[str]:
@@ -50,7 +58,8 @@ def tokenise(text: str) -> List[str]:
     The same word can be stored in different ways, for example with "ö" as one
     character or as two.
     """
-    text = unicodedata.normalize("NFKC", text).casefold()
+    text = unicodedata.normalize("NFKC", _RAISED.sub(" ", text)).casefold()
+    text = _WITHOUT_SPACES.sub(r" \g<0> ", text)
     return [word for found in _WORD.findall(text) if (word := found.strip("_"))]
 
 

@@ -323,10 +323,10 @@ const DocumentUpload = () => {
         isUploadingRef.current = false;
         if (awayNotice.current) toast.dismiss(awayNotice.current);
 
-        if (!currentToken()) {
+        if (currentToken() !== token) {
             const uploaded = results.filter((result) => result.status === 'fulfilled').length;
             toast(
-                `You were signed out during an upload. ${uploaded} of ${results.length} files were uploaded.`,
+                `An upload ended because its user was signed out. ${uploaded} of ${results.length} files were uploaded.`,
                 { duration: AWAY_NOTICE_MS },
             );
         }
