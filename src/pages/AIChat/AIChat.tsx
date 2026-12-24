@@ -31,10 +31,10 @@ import Send from '@mui/icons-material/Send';
 import Settings from '@mui/icons-material/Settings';
 import ThumbDown from '@mui/icons-material/ThumbDown';
 import ThumbUp from '@mui/icons-material/ThumbUp';
-import VerifiedUser from '@mui/icons-material/VerifiedUser';
 import WarningAmber from '@mui/icons-material/WarningAmber';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import AnswerBasisChip from '../../components/UI/AnswerBasisChip';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { palette } from '../../styles/palette';
@@ -83,7 +83,7 @@ interface HealthComponent {
 }
 
 const WELCOME_CONTENT =
-    'Hello! This is Roneira AI, ready to help you search information across your uploaded documents and provide grounded answers with verifiable citations.';
+    'Hello! This is Roneira AI, ready to search your uploaded documents and answer from them, with the pages to check.';
 
 function createWelcomeMessage(): ChatMessage {
     return {
@@ -473,7 +473,7 @@ const AIChat = () => {
                     </Box>
 
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                        <Tooltip title="Detailed context (8 chunks vs 3)">
+                        <Tooltip describeChild title="Detailed context (8 chunks vs 3)">
                             <Chip
                                 label={detailedMode ? 'Detailed (8 chunks)' : 'Concise (3 chunks)'}
                                 onClick={() => setDetailedMode((prev) => !prev)}
@@ -609,33 +609,15 @@ const AIChat = () => {
                                                         flexWrap: 'wrap',
                                                     }}
                                                 >
-                                                    <Chip
-                                                        size="small"
-                                                        variant="outlined"
-                                                        color={
-                                                            message.grounded ? 'success' : 'warning'
-                                                        }
-                                                        icon={
-                                                            message.grounded ? (
-                                                                <VerifiedUser
-                                                                    sx={{ fontSize: 14 }}
-                                                                />
-                                                            ) : (
-                                                                <WarningAmber
-                                                                    sx={{ fontSize: 14 }}
-                                                                />
-                                                            )
-                                                        }
-                                                        label={
-                                                            message.grounded
-                                                                ? 'Grounded in your documents'
-                                                                : message.references?.length
-                                                                  ? 'No answer written'
-                                                                  : 'Not supported by your documents'
-                                                        }
+                                                    <AnswerBasisChip
+                                                        grounded={message.grounded}
+                                                        hasSources={Boolean(
+                                                            message.references?.length,
+                                                        )}
+                                                        documents="your documents"
                                                     />
                                                     {message.embeddingsAreReal === false && (
-                                                        <Tooltip title="No embedding model is loaded, so search is matching keywords rather than meaning. Paraphrased questions may miss the right passage.">
+                                                        <Tooltip describeChild title="No embedding model is loaded, so search is matching keywords rather than meaning. Paraphrased questions may miss the right passage.">
                                                             <Chip
                                                                 size="small"
                                                                 variant="outlined"

@@ -28,9 +28,9 @@ import Description from '@mui/icons-material/Description';
 import DocumentScanner from '@mui/icons-material/DocumentScanner';
 import Download from '@mui/icons-material/Download';
 import PrivacyTip from '@mui/icons-material/PrivacyTip';
-import VerifiedUser from '@mui/icons-material/VerifiedUser';
 import WarningAmber from '@mui/icons-material/WarningAmber';
 import toast from 'react-hot-toast';
+import AnswerBasisChip from '../../components/UI/AnswerBasisChip';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { deleteDocument } from '../../api/documents';
 import { palette } from '../../styles/palette';
@@ -438,7 +438,7 @@ const DocumentViewer = () => {
                     />
 
                     {ocrPages.length > 0 && (
-                        <Tooltip title="These pages had no text layer and were read with OCR. Check them against the original before relying on an answer drawn from them.">
+                        <Tooltip describeChild title="These pages had no text layer and were read with OCR. Check them against the original before relying on an answer drawn from them.">
                             <Chip
                                 size="small"
                                 color="info"
@@ -450,7 +450,7 @@ const DocumentViewer = () => {
                     )}
 
                     {unreadNotice && (
-                        <Tooltip title="Searches, answers and comparisons leave out what is on these pages.">
+                        <Tooltip describeChild title="Searches, answers and comparisons leave out what is on these pages.">
                             <Chip
                                 size="small"
                                 color="warning"
@@ -462,7 +462,7 @@ const DocumentViewer = () => {
                     )}
 
                     {isKeywordOnly(documentData) && (
-                        <Tooltip title="No embedding model was loaded when this document was indexed, so it is matched on keywords rather than meaning.">
+                        <Tooltip describeChild title="No embedding model was loaded when this document was indexed, so it is matched on keywords rather than meaning.">
                             <Chip
                                 size="small"
                                 color="warning"
@@ -674,28 +674,14 @@ const DocumentViewer = () => {
                                         sx={{ mt: 0.75, flexWrap: 'wrap', gap: 0.75 }}
                                     >
                                         {entry.grounded !== undefined && (
-                                            <Chip
-                                                size="small"
-                                                variant="outlined"
-                                                color={entry.grounded ? 'success' : 'warning'}
-                                                icon={
-                                                    entry.grounded ? (
-                                                        <VerifiedUser sx={{ fontSize: 14 }} />
-                                                    ) : (
-                                                        <WarningAmber sx={{ fontSize: 14 }} />
-                                                    )
-                                                }
-                                                label={
-                                                    entry.grounded
-                                                        ? 'Grounded in this document'
-                                                        : entry.sources?.length
-                                                          ? 'No answer written'
-                                                          : 'Not supported by this document'
-                                                }
+                                            <AnswerBasisChip
+                                                grounded={entry.grounded}
+                                                hasSources={Boolean(entry.sources?.length)}
+                                                documents="this document"
                                             />
                                         )}
                                         {entry.embeddingsAreReal === false && (
-                                            <Tooltip title="No embedding model is loaded, so search is matching keywords rather than meaning.">
+                                            <Tooltip describeChild title="No embedding model is loaded, so search is matching keywords rather than meaning.">
                                                 <Chip
                                                     size="small"
                                                     variant="outlined"
