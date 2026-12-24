@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
-import test from 'node:test';
+import { test } from 'vitest';
 import {
     contrastRatio,
     meetsWcagAA,
     palette,
     relativeLuminance,
 } from '../../src/styles/palette.ts';
+import { theme } from '../../theme.ts';
 
 test('relativeLuminance and contrastRatio match WCAG 2.1 reference bounds', () => {
     assert.equal(relativeLuminance('#000000'), 0);
@@ -42,16 +42,6 @@ test('secondary contrastText (ink) on slate achieves >= 4.5:1', () => {
 test('warning (amber) and error (oxide) are distinct palette colors', () => {
     assert.notEqual(palette.amber.toLowerCase(), palette.oxide.toLowerCase());
 });
-
-// theme.ts is written for Vite's resolver; point Node at the same two files.
-const forNode = {
-    './src/styles/palette': './src/styles/palette.ts',
-    '@mui/material/styles': '@mui/material/node/styles/index.js',
-};
-registerHooks({
-    resolve: (specifier, context, next) => next(forNode[specifier] ?? specifier, context),
-});
-const { theme } = await import('../../theme.ts');
 
 // MUI's default hover is the darkened colour, where ink drops below 4.5:1.
 for (const [component, slot, selector] of [

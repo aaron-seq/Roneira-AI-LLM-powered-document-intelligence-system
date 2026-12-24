@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { afterAll, beforeAll, test } from 'vitest';
 import { createServer } from 'vite';
 
 let api;
@@ -13,7 +13,7 @@ let port;
 // Its own cache, so a dev server that is already running is left alone.
 const cacheDir = mkdtempSync(join(tmpdir(), 'vite-proxy-test-'));
 
-before(async () => {
+beforeAll(async () => {
     api = http.createServer((request, response) => response.end(`http ${request.url}`));
     api.on('upgrade', (request, socket) => {
         socket.end(
@@ -36,7 +36,7 @@ before(async () => {
     port = dev.httpServer.address().port;
 });
 
-after(async () => {
+afterAll(async () => {
     await dev?.close();
     api?.close();
     delete process.env.VITE_API_BASE_URL;

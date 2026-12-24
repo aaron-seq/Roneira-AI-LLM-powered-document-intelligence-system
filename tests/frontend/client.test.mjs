@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { beforeEach } from 'node:test';
+import { beforeEach, test, vi } from 'vitest';
 import { AxiosError } from 'axios';
 import { apiClient, UNAUTHORIZED_EVENT } from '../../src/api/client.ts';
 import { deleteDocument, uploadDocument } from '../../src/api/documents.ts';
@@ -21,11 +21,11 @@ globalThis.window.addEventListener(UNAUTHORIZED_EVENT, () => {
     expiredEvents += 1;
 });
 
-beforeEach((t) => {
+beforeEach(() => {
     token = 'stored-token';
     expiredEvents = 0;
-    t.mock?.method(console, 'error', () => undefined);
-    t.mock?.method(console, 'warn', () => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
 /** Answer every request with one HTTP response, as axios's own adapters would. */

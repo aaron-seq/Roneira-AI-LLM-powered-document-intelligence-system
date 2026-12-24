@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tsconfigPaths from 'vite-tsconfig-paths';
 import { visualizer } from 'rollup-plugin-visualizer';
@@ -49,6 +49,11 @@ export default defineConfig(({ mode }) => {
           },
         },
       },
+    },
+    test: {
+      // Page tests ask for a browser with `@vitest-environment jsdom`.
+      include: ['tests/frontend/**/*.test.{mjs,tsx}'],
+      restoreMocks: true,
     },
     define: {
       'process.env.NODE_ENV': JSON.stringify(mode),
