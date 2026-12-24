@@ -17,24 +17,22 @@ import {
     Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import {
-    ArrowBack,
-    AttachFile,
-    AutoAwesome,
-    ContentCopy,
-    DeleteSweep,
-    Description,
-    Download,
-    ExpandLess,
-    ExpandMore,
-    Refresh,
-    Send,
-    Settings,
-    ThumbDown,
-    ThumbUp,
-    VerifiedUser,
-    WarningAmber,
-} from '@mui/icons-material';
+import ArrowBack from '@mui/icons-material/ArrowBack';
+import AttachFile from '@mui/icons-material/AttachFile';
+import AutoAwesome from '@mui/icons-material/AutoAwesome';
+import ContentCopy from '@mui/icons-material/ContentCopy';
+import DeleteSweep from '@mui/icons-material/DeleteSweep';
+import Description from '@mui/icons-material/Description';
+import Download from '@mui/icons-material/Download';
+import ExpandLess from '@mui/icons-material/ExpandLess';
+import ExpandMore from '@mui/icons-material/ExpandMore';
+import Refresh from '@mui/icons-material/Refresh';
+import Send from '@mui/icons-material/Send';
+import Settings from '@mui/icons-material/Settings';
+import ThumbDown from '@mui/icons-material/ThumbDown';
+import ThumbUp from '@mui/icons-material/ThumbUp';
+import VerifiedUser from '@mui/icons-material/VerifiedUser';
+import WarningAmber from '@mui/icons-material/WarningAmber';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';

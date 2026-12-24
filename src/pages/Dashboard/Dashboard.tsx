@@ -24,21 +24,19 @@ import {
     Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import {
-    Article,
-    AutoAwesome,
-    CheckCircle,
-    DeleteOutline,
-    ErrorOutline,
-    HourglassTop,
-    Memory,
-    PieChart,
-    Refresh,
-    Schedule,
-    Storage,
-    Timeline,
-    UploadFile,
-} from '@mui/icons-material';
+import Article from '@mui/icons-material/Article';
+import AutoAwesome from '@mui/icons-material/AutoAwesome';
+import CheckCircle from '@mui/icons-material/CheckCircle';
+import DeleteOutline from '@mui/icons-material/DeleteOutline';
+import ErrorOutline from '@mui/icons-material/ErrorOutline';
+import HourglassTop from '@mui/icons-material/HourglassTop';
+import Memory from '@mui/icons-material/Memory';
+import PieChart from '@mui/icons-material/PieChart';
+import Refresh from '@mui/icons-material/Refresh';
+import Schedule from '@mui/icons-material/Schedule';
+import Storage from '@mui/icons-material/Storage';
+import Timeline from '@mui/icons-material/Timeline';
+import UploadFile from '@mui/icons-material/UploadFile';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';

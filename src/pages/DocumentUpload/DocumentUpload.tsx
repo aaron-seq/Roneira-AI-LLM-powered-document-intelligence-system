@@ -16,13 +16,11 @@ import {
     Stack,
     Typography,
 } from '@mui/material';
-import {
-    CheckCircle,
-    Delete as DeleteIcon,
-    Error as ErrorIcon,
-    Refresh as RefreshIcon,
-    UploadFile as UploadFileIcon,
-} from '@mui/icons-material';
+import CheckCircle from '@mui/icons-material/CheckCircle';
+import DeleteIcon from '@mui/icons-material/Delete';
+import ErrorIcon from '@mui/icons-material/Error';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import UploadFileIcon from '@mui/icons-material/UploadFile';
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
 import { uploadDocument } from '../../api/documents';

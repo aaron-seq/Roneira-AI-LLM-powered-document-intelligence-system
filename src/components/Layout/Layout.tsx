@@ -19,13 +19,11 @@ import {
     Divider,
     Tooltip,
 } from '@mui/material';
-import {
-    Dashboard as DashboardIcon,
-    UploadFile as UploadFileIcon,
-    ForumOutlined as ChatIcon,
-    Menu as MenuIcon,
-    LogoutOutlined as LogoutIcon,
-} from '@mui/icons-material';
+import ChatIcon from '@mui/icons-material/ForumOutlined';
+import DashboardIcon from '@mui/icons-material/Dashboard';
+import LogoutIcon from '@mui/icons-material/LogoutOutlined';
+import MenuIcon from '@mui/icons-material/Menu';
+import UploadFileIcon from '@mui/icons-material/UploadFile';
 import { microLabel } from '../../../theme';
 import { useAuth } from '../../contexts/AuthContext';
 import ErrorFallback from '../Error/ErrorFallback';

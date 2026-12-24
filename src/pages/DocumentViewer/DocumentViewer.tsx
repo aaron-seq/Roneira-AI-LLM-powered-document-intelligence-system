@@ -21,17 +21,15 @@ import {
     Tooltip,
     Typography,
 } from '@mui/material';
-import {
-    CompareArrows,
-    DeleteOutline,
-    DeleteSweep,
-    Description,
-    DocumentScanner,
-    Download,
-    PrivacyTip,
-    VerifiedUser,
-    WarningAmber,
-} from '@mui/icons-material';
+import CompareArrows from '@mui/icons-material/CompareArrows';
+import DeleteOutline from '@mui/icons-material/DeleteOutline';
+import DeleteSweep from '@mui/icons-material/DeleteSweep';
+import Description from '@mui/icons-material/Description';
+import DocumentScanner from '@mui/icons-material/DocumentScanner';
+import Download from '@mui/icons-material/Download';
+import PrivacyTip from '@mui/icons-material/PrivacyTip';
+import VerifiedUser from '@mui/icons-material/VerifiedUser';
+import WarningAmber from '@mui/icons-material/WarningAmber';
 import toast from 'react-hot-toast';
 import { apiClient, CHAT_TIMEOUT_MS } from '../../api/client';
 import { deleteDocument } from '../../api/documents';
