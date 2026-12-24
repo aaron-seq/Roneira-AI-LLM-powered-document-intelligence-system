@@ -318,6 +318,15 @@ class TestDatabaseUrlNormalisation:
     def test_postgres_urls_and_sslmode_are_rewritten_for_asyncpg(self, raw, expected):
         assert build(database_url=raw).database_url == expected
 
+    @pytest.mark.parametrize("asked, warned", [("require", True), ("prefer", False)])
+    def test_a_connection_without_channel_binding_is_no_secret(
+        self, asked, warned, caplog
+    ):
+        build(database_url=f"postgresql://user:pa55@db/roneira?channel_binding={asked}")
+
+        assert ("channel_binding=require" in caplog.text) is warned
+        assert "pa55" not in caplog.text
+
     @pytest.mark.parametrize("option", ["application_name", "sslrootcert", "options"])
     def test_options_the_driver_does_not_know_are_named(self, option):
         """The driver fails with a TypeError when it gets one."""

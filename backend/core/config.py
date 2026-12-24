@@ -13,12 +13,15 @@ the ``env=`` keyword, which pydantic v2 silently ignores.
 from __future__ import annotations
 
 import json
+import logging
 from functools import lru_cache
 from typing import Annotated, Any, List, Literal
 from urllib.parse import parse_qsl, urlencode
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 #: Longer than either built-in default, so both are refused.
 MIN_PRODUCTION_PASSWORD_LENGTH = 12
@@ -252,6 +255,12 @@ class Settings(BaseSettings):
         location, _, query = rest.partition("?")
         params = parse_qsl(query, keep_blank_values=True)
         keys = {key for key, _ in params}
+        if ("channel_binding", "require") in params:
+            logger.warning(
+                "DATABASE_URL asks for channel_binding=require. The asyncpg driver "
+                "cannot do that and connects without it. To check the server instead, "
+                "use sslmode=verify-full and name its root certificate in PGSSLROOTCERT."
+            )
         if keys & {"sslmode", "channel_binding"}:
             query = urlencode(
                 [
