@@ -25,6 +25,8 @@ import importlib
 import logging
 from typing import Any, List, Optional, Sequence, Tuple
 
+from backend.services.embedding_service import load_model
+
 logger = logging.getLogger(__name__)
 
 #: Imported on first use, not at module scope: sentence-transformers pulls in
@@ -119,7 +121,7 @@ class Reranker:
             # Loading pulls the model on first use and is CPU-bound; keep it
             # off the event loop, as the embedding service does.
             self._model = await loop.run_in_executor(
-                None, lambda: _CrossEncoder(self.model_name)
+                None, load_model, _CrossEncoder, self.model_name
             )
             self._reason = None
             logger.info("Reranker initialized with '%s'", self.model_name)

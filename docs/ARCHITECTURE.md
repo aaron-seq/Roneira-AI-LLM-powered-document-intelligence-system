@@ -98,14 +98,14 @@ comes first.
 |---|---|---|
 | Vectors only | 62%, 77%, 0.699 | 31%, 54%, 0.410 |
 | Vectors and keywords | 69%, 100%, 0.821 | 69%, 77%, 0.731 |
-| All steps | 77%, 100%, 0.859 | Not available |
+| All steps | 69%, 92%, 0.814 | Not available |
 
-The figures with the models are from [PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41),
-which used older indexing code; those without were measured on 2026-12-23. The set is small and written by the project
-itself, so use it to compare two versions, not to predict results on your documents.
+Measured on 2026-12-24. CI prints the figures with the models for every pull request. The set is small and written by the
+project itself, so use it to compare two versions, not to predict results on your documents.
 
-Keywords add nothing once the cross-encoder runs, but make the largest difference without it. `HYBRID_RETRIEVAL=false` and
-`RERANK_RESULTS=false` switch the two steps off.
+Keywords help most. On this set the cross-encoder does not: it moves one answer out of the top 3, and it costs time and
+memory on every question. That is one question of 13, too few to decide on, so it stays on by default. Compare on your
+own documents: `RERANK_RESULTS=false` switches it off, and `HYBRID_RETRIEVAL=false` switches off the keywords.
 
 ### Where vectors are stored
 

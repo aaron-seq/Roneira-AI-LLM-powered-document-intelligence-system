@@ -78,6 +78,33 @@ def _load_sentence_transformers() -> bool:
     return _SENTENCE_TRANSFORMERS_AVAILABLE
 
 
+def _hub_answers() -> bool:
+    """Whether huggingface.co, or the mirror set in HF_ENDPOINT, can be reached."""
+    from huggingface_hub import constants
+    from huggingface_hub.utils import get_session
+
+    try:
+        get_session().head(constants.ENDPOINT, timeout=3)
+    except Exception:
+        return False
+    return True
+
+
+def load_model(model_class: Any, name: str) -> Any:
+    """Load a model, from the files on this machine if the hub does not answer.
+
+    The library asks the hub for a newer version even when it has the files, and
+    without a network it retries for minutes. It cannot simply use its files
+    first: when some are missing, it can build a different model from the rest.
+    """
+    if not _hub_answers():
+        try:
+            return model_class(name, local_files_only=True)
+        except Exception as exc:
+            logger.info("Could not load '%s' from this machine: %s", name, exc)
+    return model_class(name)
+
+
 class EmbeddingModelUnavailable(RuntimeError):
     """Raised when a real embedding model is required but cannot be loaded."""
 
@@ -224,7 +251,7 @@ class EmbeddingService:
             # Load in an executor: model loading is CPU-bound and would
             # otherwise stall the event loop for seconds.
             self.model = await loop.run_in_executor(
-                None, lambda: _SentenceTransformer(self.model_name)
+                None, load_model, _SentenceTransformer, self.model_name
             )
             # Renamed in sentence-transformers 6.0; the old name still works
             # but warns. Fall back so a 2.x/3.x install keeps loading.

@@ -43,7 +43,7 @@ their account. **Assumption** means we have no direct evidence. All sources were
 | Page-level citations can break in mature tools too | Reported | [Open WebUI #35108](https://github.com/open-webui/open-webui/issues/35108), one report, now closed |
 | Some self-hosted users ask for single sign-on | Reported | [AnythingLLM #7306](https://github.com/Mintplex-Labs/anything-llm/issues/7306), one open request. It says nothing about Roneira |
 | Outside interest in this repo is small: 2 stars, 3 forks, no issues from outside accounts, 5 pull requests from 2 outside accounts | Observed | [Repository](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system). Pull requests show contributor interest, not use |
-| On the sample set, the right document came first for 77% of questions and in the top three for 100% (MRR 0.859) | Reported | [PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41). 13 questions by the author, aimed at 5 of the 22 synthetic files, with the reranking model on. The indexing code has changed since, and it was not measured again |
+| On the sample set, the right document comes first for 69% of questions and in the top three for 92% (MRR 0.814) | Measured by CI on 2026-12-24 | [Architecture](../ARCHITECTURE.md#measured). 13 questions by the author, aimed at 5 of the 22 synthetic files, with all models. [PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41) had reported 77%, 100% and 0.859 with older indexing code |
 
 | Assumption | How to test it |
 |---|---|
@@ -149,7 +149,7 @@ The project collects no usage data, so each measure is something a person can ru
 | A new user gets a cited search result by following the README only | Clean machine, one pass each for local Python and Docker. Note every step that fails | Not on a clean machine. An AI agent following only the docs got there on 2026-12-22 with dependencies already installed |
 | Each cited page contains the cited passage | Ask the sample questions, open every citation, count the misses | Not recorded |
 | The app says when the model is down | Stop Ollama during a session. Health shows degraded and no answer is marked grounded | Covered by tests; no manual run recorded |
-| Retrieval does not get worse | Rerun `scripts/eval_retrieval.py` before and after a ranking change | [Architecture](../ARCHITECTURE.md#measured) has the figures: last measured on 2026-12-23 without the models, and in PR #41 with them |
+| Retrieval does not get worse | Rerun `scripts/eval_retrieval.py` before and after a ranking change | [Architecture](../ARCHITECTURE.md#measured) has the figures, and CI prints them for every pull request |
 | Every "in code" row in section 5 passes its tests | A green CI run on the merged commit | Not merged |
 | People outside the project use it | Count issues from outside accounts that describe real use | None |
 

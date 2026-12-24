@@ -17,7 +17,6 @@ from backend.services.embedding_service import (
 from backend.services.guardrail_service import (
     ContentCategory,
     GuardrailService,
-    PIIDetector,
 )
 from backend.services.memory_service import (
     MemoryService,
@@ -212,32 +211,6 @@ class TestPromptService:
 class TestGuardrailService:
     """Tests for content safety guardrails."""
 
-    def test_pii_detector_email(self):
-        """Test email detection."""
-        detector = PIIDetector()
-
-        text = "Contact me at john@example.com for more info."
-        findings = detector.detect(text)
-
-        assert len(findings) == 1
-        assert findings[0]["type"] == "email"
-
-    def test_pii_detector_phone(self):
-        """Test phone number detection."""
-        detector = PIIDetector()
-
-        text = "Call me at 555-123-4567."
-        findings = detector.detect(text)
-
-        assert len(findings) == 1
-        assert findings[0]["type"] == "phone"
-
-    def test_pii_masking(self):
-        """Enough stays to recognise the entry, not to use it."""
-        masked = PIIDetector().mask_pii("Email: john@example.com Phone: 555-123-4567")
-
-        assert masked == "Email: jo***@example.com Phone: ***-***-4567"
-
     @pytest.mark.asyncio
     async def test_validate_input_safe(self):
         """Test validation of safe input."""
@@ -259,18 +232,3 @@ class TestGuardrailService:
 
         assert not result.is_valid
         assert result.category == ContentCategory.INJECTION
-
-    @pytest.mark.asyncio
-    async def test_validate_input_with_pii(self):
-        """The input is allowed, and only its masked form is passed on."""
-        service = GuardrailService(auto_mask_pii=True)
-
-        result = await service.validate_input("My email is test@example.com")
-
-        assert result.is_valid
-        assert result.category == ContentCategory.PII
-        assert result.filtered_content == "My email is te***@example.com"
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

@@ -23,6 +23,26 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 #: Longer than either built-in default, so both are refused.
 MIN_PRODUCTION_PASSWORD_LENGTH = 12
 
+#: What a PostgreSQL URL can set after the ``?``: the arguments of SQLAlchemy's
+#: asyncpg driver that work as text, and the two libpq names translated for it.
+DATABASE_URL_OPTIONS = {
+    "channel_binding",
+    "database",
+    "gsslib",
+    "host",
+    "krbsrvname",
+    "passfile",
+    "password",
+    "port",
+    "prepared_statement_cache_size",
+    "service",
+    "servicefile",
+    "ssl",
+    "sslmode",
+    "target_session_attrs",
+    "user",
+}
+
 # The placeholder shipped in .env.example. Refused outside development.
 INSECURE_SECRET_KEYS = {
     "your-secret-key-change-in-production",
@@ -237,6 +257,12 @@ class Settings(BaseSettings):
                     if key != "channel_binding"
                     and not (key == "sslmode" and "ssl" in keys)
                 ]
+            )
+        # The driver would fail on others at the first connection.
+        if unknown := sorted(keys - DATABASE_URL_OPTIONS):
+            raise ValueError(
+                "DATABASE_URL has options that the asyncpg driver cannot use: "
+                f"{', '.join(unknown)}. Remove them."
             )
         return f"postgresql+asyncpg://{location}" + (f"?{query}" if query else "")
 

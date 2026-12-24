@@ -325,9 +325,10 @@ jobs:
           # Liveness must not wait for the model download, so it gets a short
           # limit. Readiness does wait for it.
           wait_for() {
-            for second in $(seq 1 "$2"); do
-              if curl -fsS "http://127.0.0.1:8000/api/health/$1" > /dev/null 2>&1; then
-                echo "$1 after ${second}s"
+            local start=$SECONDS
+            while [ $((SECONDS - start)) -lt "$2" ]; do
+              if curl -fsS -m 5 "http://127.0.0.1:8000/api/health/$1" > /dev/null 2>&1; then
+                echo "$1 after $((SECONDS - start)) s"
                 return 0
               fi
               docker ps -q --filter name=roneira-ci | grep -q . || break
@@ -367,10 +368,11 @@ jobs:
             -e ENVIRONMENT=development \
             -e REQUIRE_REAL_EMBEDDINGS=true \
             roneira-document-intelligence:baked
-          for second in $(seq 1 60); do
+          start=$SECONDS
+          while [ $((SECONDS - start)) -lt 60 ]; do
             if docker exec roneira-baked \
-              curl -fsS http://127.0.0.1:8000/api/health/ready > /dev/null 2>&1; then
-              echo "ready after ${second}s"
+              curl -fsS -m 5 http://127.0.0.1:8000/api/health/ready > /dev/null 2>&1; then
+              echo "ready after $((SECONDS - start)) s"
               docker exec roneira-baked curl -fsS http://127.0.0.1:8000/api/health
               docker image ls roneira-document-intelligence
               exit 0
@@ -388,3 +390,25 @@ jobs:
             -v "$PWD/docs/samples:/app/docs/samples:ro" \
             roneira-document-intelligence:baked \
             python scripts/eval_retrieval.py --compare --minimum 9
+
+      # The command from the README, used through the web container.
+      - name: docker compose up serves the web app and the API
+        run: |
+          docker compose up --build --detach --wait --wait-timeout 180
+          site=http://localhost:3000
+          curl -fsS "$site/" | grep -q '<div id="root">'
+          token=$(curl -fsS "$site/api/auth/token" -d "username=demo&password=demo" | jq -er .access_token)
+          document=$(curl -fsS "$site/api/documents/upload" -H "Authorization: Bearer $token" \
+            -F "file=@docs/samples/INV-2025-1001.pdf" | jq -er .document_id)
+          for _ in $(seq 1 90); do
+            status=$(curl -fsS "$site/api/documents/$document/status" -H "Authorization: Bearer $token" | jq -er .status)
+            [ "$status" = completed ] && break
+            sleep 1
+          done
+          curl -fsS "$site/api/search" -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            -d '{"query": "What is the total due on INV-2025-1001?", "top_k": 1}' | tee /dev/stderr \
+            | jq -e '.embeddings_are_real and .results[0].metadata.filename == "INV-2025-1001.pdf"'
+
+      - name: Logs of docker compose
+        if: failure()
+        run: docker compose logs --tail 100

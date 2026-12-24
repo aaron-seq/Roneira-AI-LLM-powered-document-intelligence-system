@@ -14,13 +14,13 @@ import os
 # --- Server Socket ---
 # The address and port to bind the server to.
 # Using '0.0.0.0' makes the server accessible from outside the container.
-bind = f"0.0.0.0:{os.getenv('PORT', '8000')}"
+bind = f"0.0.0.0:{os.getenv('PORT') or '8000'}"
 
 # --- Worker Processes ---
 # Conversations, upload progress and rate limits are kept in the memory of one
 # process. With more, a user would lose their conversation whenever another
 # process answers.
-workers = int(os.getenv("WORKERS", "1"))
+workers = int(os.getenv("WORKERS") or "1")
 if workers > 1:
     raise RuntimeError(
         f"WORKERS={workers} is not supported: conversations, upload progress "
@@ -36,18 +36,18 @@ worker_class = "uvicorn.workers.UvicornWorker"
 # Seconds the event loop may stand still before Gunicorn replaces the worker.
 # This does not limit a request: one that waits for the model leaves the loop
 # free, and OLLAMA_TIMEOUT limits that wait.
-timeout = int(os.getenv('WORKER_TIMEOUT', '180'))
+timeout = int(os.getenv('WORKER_TIMEOUT') or '180')
 # Seconds a stopping worker may take to finish its requests.
-graceful_timeout = int(os.getenv('GRACEFUL_TIMEOUT', '30'))
+graceful_timeout = int(os.getenv('GRACEFUL_TIMEOUT') or '30')
 # Seconds an idle connection stays open. Behind a load balancer that reuses
 # connections, set this above the balancer's own idle timeout, or it can send a
 # request on a connection that the worker is closing.
-keepalive = int(os.getenv('KEEPALIVE', '5'))
+keepalive = int(os.getenv('KEEPALIVE') or '5')
 
 # --- Logging ---
 # No access log: the application writes that line, with the correlation ID.
 errorlog = "-"
-loglevel = os.getenv('LOG_LEVEL', 'info').lower()
+loglevel = (os.getenv('LOG_LEVEL') or 'info').lower()
 
 # The application logs JSON in production. The worker hands Gunicorn's handlers
 # to Uvicorn, so this makes the lines of both servers JSON as well.
