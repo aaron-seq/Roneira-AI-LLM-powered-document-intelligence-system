@@ -6,7 +6,6 @@ SHELL := bash
 PYTHON ?= python3
 VENV   ?= $(or $(VIRTUAL_ENV),.venv)
 PY     := $(VENV)/bin/python
-PY_SRC := backend/ research/ migrations/ tests/ scripts/
 
 .DEFAULT_GOAL := help
 .PHONY: help install dev-api dev-web samples test lint format types migrate-check build check up down clean
@@ -35,12 +34,12 @@ test: ## Run the backend, research and frontend tests
 	npm test
 
 lint: ## Check style: Ruff rules and format, ESLint
-	$(PY) -m ruff check $(PY_SRC)
-	$(PY) -m ruff format --check $(PY_SRC)
+	$(PY) -m ruff check .
+	$(PY) -m ruff format --check .
 	npm run lint
 
 format: ## Rewrite Python files to the Ruff format
-	$(PY) -m ruff format $(PY_SRC)
+	$(PY) -m ruff format .
 
 types: ## Check types: mypy and TypeScript
 	$(PY) -m mypy backend/core backend/api backend/repositories --ignore-missing-imports --no-strict-optional --follow-imports=silent

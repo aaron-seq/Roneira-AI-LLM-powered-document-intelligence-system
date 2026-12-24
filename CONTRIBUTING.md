@@ -15,8 +15,8 @@ On Linux and macOS, `make check` runs every check below, and `make help` lists t
 ```bash
 pytest
 pytest tests/ --no-cov
-ruff check backend/ research/ migrations/ tests/ scripts/
-ruff format --check backend/ research/ migrations/ tests/ scripts/
+ruff check .
+ruff format --check .
 mypy backend/core backend/api backend/repositories --ignore-missing-imports --no-strict-optional --follow-imports=silent
 alembic upgrade head && alembic check
 npm test && npm run type-check && npm run lint && npm run build

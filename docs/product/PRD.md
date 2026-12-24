@@ -3,7 +3,7 @@
 Roneira is a self-hosted app for asking questions of your own documents and checking the answers.
 This page says who it is for, what it must do, what it will not do, and how sure we are of each claim.
 
-- **Reviewed:** 2026-12-24, against commit `f027c1d` on `claude/epic-bell-bhg4kt`.
+- **Reviewed:** 2026-12-24, against commit `b7c89aa` on `claude/epic-bell-bhg4kt`.
 - **Drafted by:** an AI agent, from the code, the GitHub issues and public sources. No person has reviewed it, and the
   owner has not accepted it yet.
 - **Ids:** GitHub issues cite the `FR-`, `NFR-`, `PRIN-`, `NONG-`, `POS-` and `FEAT-` ids defined here. `GAP-` and `CLM-`

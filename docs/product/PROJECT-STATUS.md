@@ -10,16 +10,20 @@ Last updated 2026-12-24. Work and decisions live in [issues](https://github.com/
 
 ## Last full check
 
-Linux, Python 3.13, at `f027c1d`, on 2026-12-24.
+Linux, Python 3.13, at `b7c89aa`, on 2026-12-24.
 
 | Check | Result |
 |---|---|
-| Backend and research tests | 1,201 passed, 2 skipped (no re-ranking model here; CI has it) |
-| Web app tests, types, lint, build | 168 passed, clean |
+| Backend and research tests | 1,203 passed, 2 skipped (no re-ranking model here; CI has it) |
+| Web app tests, types, lint, build | 174 passed, clean |
 | Ruff, mypy | Clean |
 | Docker image and `docker compose up` | Passed in CI |
 
 Not checked: screen readers, macOS and Windows.
+
+## Accepted
+
+- CVE-2026-137940 in Pillow, a crash in ImageMath division. Nothing here calls ImageMath, and no fixed release exists. Once there is one, upgrade and remove the exception in `ci.yml`.
 
 ## To continue
 

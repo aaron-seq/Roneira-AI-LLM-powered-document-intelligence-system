@@ -59,12 +59,10 @@ jobs:
           pip install -r requirements.txt
 
       - name: Lint (ruff)
-        # Every Python tree in the repository. A directory left out of this list
-        # is checked by nothing.
-        run: ruff check backend/ research/ migrations/ tests/ scripts/
+        run: ruff check .
 
       - name: Format check (ruff)
-        run: ruff format --check backend/ research/ migrations/ tests/ scripts/
+        run: ruff format --check .
 
       - name: Type check (mypy)
         # --follow-imports=silent keeps the gate on the packages named here
@@ -288,8 +286,8 @@ jobs:
         run: |
           accepted=(
             # Pillow: a crash in ImageMath division, which neither this code nor
-            # any package it installs calls. No fixed release exists.
-            # https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/90
+            # any package it installs calls. No fixed release exists. Listed under
+            # "Accepted" in docs/product/PROJECT-STATUS.md: remove both together.
             --ignore-vuln CVE-2026-137940
           )
           pip-audit --requirement requirements.txt --strict --timeout 60 "${accepted[@]}"
