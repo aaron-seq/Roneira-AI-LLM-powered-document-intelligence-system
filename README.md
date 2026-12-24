@@ -48,7 +48,7 @@ cp .env.example .env
 
 > [!TIP]
 > On Linux without an NVIDIA graphics card, run `export PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu`
-> before `pip install`. It saves about 5 GB of graphics libraries.
+> before `pip install`. It saves more than 4 GB of graphics libraries.
 
 **2. Start the API, and in a second terminal the web app**
 
@@ -87,6 +87,7 @@ Recorded with [quickstart.tape](docs/assets/quickstart.tape), which loads only t
 </details>
 
 Open <http://localhost:3000>, sign in as `demo` with password `demo`, and ask *"What is the total due on INV-2025-1001?"*
+`INV-2025-1001.pdf`, page 1, should be the first source.
 
 For written answers and summaries, also [install Ollama](docs/DEPLOYMENT.md#ollama). Everything else works without it.
 
@@ -121,13 +122,20 @@ Add `--profile observability` for Prometheus (port 9090) and Grafana (port 3001)
 
 <img src="docs/assets/demo.gif" width="860" alt="Two leases are uploaded, a question is typed, and the answer appears with its sources">
 
-<sub>Recorded in the real app. The waiting is cut: @@CUT@@</sub>
+<sub>Recorded in the real app. The waiting is cut: 119 seconds of processing and 21 seconds of answering, on a busy machine with four processor cores and no graphics card.</sub>
 
 ### Compare two documents
 
 Open a document, choose another one and press **Compare**. No language model takes part, so nothing is made up.
 
 <img src="docs/assets/compare.png" width="860" alt="Comparison of two leases: counts of changed, added and removed paragraphs, then each change with the old text struck through above the new text">
+
+<details>
+<summary><strong>What a document page shows</strong></summary>
+
+<img src="docs/assets/document.png" width="860" alt="Document page: a warning about possible personal data, a summary, extracted email, phone number and amounts, the text, and a box for questions about this document">
+
+</details>
 
 ### Use the API
 
