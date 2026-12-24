@@ -50,15 +50,18 @@ import {
     formatFeedback,
     formatFileSize,
     getStatusMeta,
+    healthProblems,
     listQueries,
     mergeListings,
     PAGE_SIZE,
     rangeLabel,
-    searchIndexNotice,
 } from './indicators';
 
 
 type StatusFilter = 'all' | DocumentStatus;
+
+/** In place of a number that the server has not said. */
+const UNKNOWN = '–';
 
 interface DocumentListItem {
     document_id: string;
@@ -180,7 +183,8 @@ const DistributionBar = ({
     label: string;
     value: number;
     color: string;
-    count: number;
+    /** Null when the server has not said it. */
+    count: number | null;
 }) => (
     <Box sx={{ mb: 2 }}>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.75 }}>
@@ -191,7 +195,7 @@ const DistributionBar = ({
                 {label}
             </Typography>
             <Typography variant="caption" sx={{ fontWeight: 600, color }}>
-                {count} docs
+                {count === null ? UNKNOWN : `${count} docs`}
             </Typography>
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
@@ -207,7 +211,7 @@ const DistributionBar = ({
                 }}
             />
             <Typography variant="caption" sx={{ width: 38, textAlign: 'right', color: 'text.secondary' }}>
-                {Math.round(value)}%
+                {count === null ? UNKNOWN : `${Math.round(value)}%`}
             </Typography>
         </Box>
     </Box>
@@ -340,9 +344,10 @@ const Dashboard = () => {
     const listedTotal = listing?.total ?? 0;
     const hasMore = loaded.length < listedTotal;
     const hasNoDocuments = listing !== null && listedTotal === 0 && statusFilter === 'all';
-    const indexNotice = searchIndexNotice(health?.components);
+    const problems = healthProblems(health?.components);
 
-    const total = metrics?.total_documents ?? listedTotal;
+    // Before the first answer there is no number to show, not even zero.
+    const total = metrics?.total_documents ?? 0;
     const byStatus = metrics?.documents_by_status ?? {};
     const completedCount = byStatus.completed ?? 0;
     const processingCount = byStatus.processing ?? 0;
@@ -432,8 +437,8 @@ const Dashboard = () => {
                 <Grid item xs={12} sm={6} lg={4}>
                     <MetricCard
                         title="Documents"
-                        value={total}
-                        subValue={`${completedCount} completed`}
+                        value={metrics ? total : UNKNOWN}
+                        subValue={metrics ? `${completedCount} completed` : undefined}
                         icon={<Storage sx={{ color: palette.ochre }} />}
                         accentColor={palette.ochre}
                         loading={loading}
@@ -452,8 +457,12 @@ const Dashboard = () => {
                 <Grid item xs={12} sm={6} lg={4}>
                     <MetricCard
                         title="Indexed chunks"
-                        value={metrics?.indexed_chunks ?? 0}
-                        subValue={`${(metrics?.total_words ?? 0).toLocaleString()} words`}
+                        value={metrics ? (metrics.indexed_chunks ?? 0) : UNKNOWN}
+                        subValue={
+                            metrics
+                                ? `${(metrics.total_words ?? 0).toLocaleString()} words`
+                                : undefined
+                        }
                         icon={<Memory sx={{ color: palette.slate }} />}
                         accentColor={palette.slate}
                         loading={loading}
@@ -475,25 +484,25 @@ const Dashboard = () => {
                             <DistributionBar
                                 label="Completed"
                                 value={total > 0 ? (completedCount / total) * 100 : 0}
-                                count={completedCount}
+                                count={metrics && completedCount}
                                 color={palette.moss}
                             />
                             <DistributionBar
                                 label="Processing"
                                 value={total > 0 ? (processingCount / total) * 100 : 0}
-                                count={processingCount}
+                                count={metrics && processingCount}
                                 color={palette.amber}
                             />
                             <DistributionBar
                                 label="Queued"
                                 value={total > 0 ? (queuedCount / total) * 100 : 0}
-                                count={queuedCount}
+                                count={metrics && queuedCount}
                                 color={palette.slate}
                             />
                             <DistributionBar
                                 label="Failed"
                                 value={total > 0 ? (failedCount / total) * 100 : 0}
-                                count={failedCount}
+                                count={metrics && failedCount}
                                 color={palette.oxide}
                             />
 
@@ -582,7 +591,7 @@ const Dashboard = () => {
                                                 Processing
                                             </Typography>
                                             <Typography variant="body1" sx={{ fontWeight: 600, color: palette.amber }}>
-                                                {processingCount} docs
+                                                {metrics ? `${processingCount} docs` : UNKNOWN}
                                             </Typography>
                                         </Box>
                                         <Box sx={{ textAlign: 'right' }}>
@@ -595,9 +604,11 @@ const Dashboard = () => {
                                         </Box>
                                     </Box>
                                 </CardContent>
-                                {indexNotice && (
+                                {problems.length > 0 && (
                                     <Alert severity="warning" sx={{ mx: 3, mb: 3 }}>
-                                        {indexNotice}
+                                        {problems.map((problem) => (
+                                            <div key={problem}>{problem}</div>
+                                        ))}
                                     </Alert>
                                 )}
                             </Card>

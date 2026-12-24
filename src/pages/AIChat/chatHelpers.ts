@@ -60,7 +60,7 @@ export function buildChatRequestPayload(opts: {
     return payload;
 }
 
-export const LEFT_EARLY = 'You left before this answer arrived.';
+export const LEFT_EARLY = 'This page closed before the answer arrived.';
 
 export const CUT_OFF_NOTE = 'This answer was cut off at the length limit.';
 
@@ -171,6 +171,22 @@ export function findForgottenAnswerIds(
     return forgotten;
 }
 
+/** Fill in the last answer if the server finished it after the page had closed. */
+export function withLateAnswer<T extends ChatMessageLike>(
+    messages: T[],
+    serverMessages: Array<{ role: string; content: string }>,
+): T[] {
+    const last = messages.at(-1);
+    const [question, answer] = serverMessages.slice(-2);
+    const isFinished =
+        last?.error === INTERRUPTED &&
+        answer?.role === 'assistant' &&
+        question.role === 'user' &&
+        question.content === messages.at(-2)?.content;
+    if (!isFinished) return messages;
+    return [...messages.slice(0, -1), { ...last, content: answer.content, error: undefined }];
+}
+
 export function prepareRegenerate<T extends ChatMessageLike>(
     messages: T[],
     targetAssistantId: string,
@@ -231,7 +247,7 @@ export function deriveModelDisplay(
     return { label: 'Checking server...', isDegraded: false };
 }
 
-const INTERRUPTED = `${LEFT_EARLY} Regenerate it to try again.`;
+const INTERRUPTED = `${LEFT_EARLY} Reload it to look again, or regenerate the answer.`;
 
 export function getChatSessionKey(userId?: string | null): string {
     return `${CHAT_SESSION_KEY_PREFIX}${userId || 'anonymous'}`;

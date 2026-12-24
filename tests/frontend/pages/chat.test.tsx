@@ -68,7 +68,7 @@ test('the search switch and the detail setting decide what is asked of the serve
 
     await user.click(screen.getByLabelText('Chat settings'));
     await user.click(await screen.findByLabelText('Enable RAG'));
-    await user.click(screen.getByLabelText('Detailed context (8 chunks vs 3)'));
+    await user.click(screen.getByLabelText('Detailed context (up to 8 passages instead of 3)'));
     await user.click(screen.getByText('Close'));
     await waitFor(() => expect(screen.queryByText('Chat Settings')).toBeNull());
     await ask('Second?');
@@ -145,6 +145,41 @@ test('after a server restart the page says what was forgotten and counts without
     await screen.findByText('Answer 1 to: Third?');
     expect(server.questions().map((sent) => sent.truncate_history_to)).toEqual([0, 2, 0]);
     screen.getByText(/The server no longer has the earlier messages/);
+});
+
+test('an answer that was written after you left is there when you return', async () => {
+    const finished = later<void>();
+    const history: Array<{ role: string; content: string }> = [];
+    const server = chatServer({
+        'POST /chat': async ({ body }: ApiRequest) => {
+            history.push({ role: 'user', content: (body as ChatRequest).message });
+            if (history.length === 1) await finished.answer;
+            history.push({ role: 'assistant', content: `Answer to: ${history.at(-1)?.content}` });
+            return { message: history.at(-1)?.content, grounded: true, sources: [SOURCE] };
+        },
+        'GET /memory/*': () => ({ messages: history }),
+    });
+    const leaveAndReturn = async () => {
+        fireEvent.click(screen.getByText('Upload'));
+        await screen.findByText('Upload Documents');
+        fireEvent.click(screen.getByText('Ask'));
+        await questionBox();
+    };
+    openApp('/chat');
+    await ask('First?');
+    await waitFor(() => expect(history).toHaveLength(1));
+
+    await leaveAndReturn();
+    await screen.findByText(/^This page closed before the answer arrived\. Reload it/);
+
+    finished.send();
+    await leaveAndReturn();
+    await screen.findByText('Answer to: First?');
+    expect(screen.queryByText(/^This page closed before/)).toBeNull();
+
+    await ask('Second?');
+    await screen.findByText('Answer to: Second?');
+    expect(server.questions().map((sent) => sent.truncate_history_to)).toEqual([0, 2]);
 });
 
 test('feedback names the conversation that it is about', async () => {

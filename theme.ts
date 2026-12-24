@@ -105,7 +105,10 @@ export const theme = createTheme({
         '@media (prefers-reduced-motion: reduce)': {
           '*': {
             animationDuration: '0.01ms !important',
-            transitionDuration: '0.01ms !important',
+            // Not nearly zero, but zero: a transition of any length keeps an
+            // opening menu hidden for a moment, and hidden things take no focus.
+            transitionDuration: '0s !important',
+            transitionDelay: '0s !important',
             scrollBehavior: 'auto !important',
           },
         },

@@ -161,6 +161,21 @@ class TestModelAnalysisOfTheWrongShape:
 
 
 class TestSourcesMatchThePrompt:
+    async def test_the_model_reads_as_many_passages_as_were_asked_for(self, open_library):
+        """#61: eight were promised, but five or six fitted."""
+        async with open_library() as library:
+            clauses = [
+                f"Clause {i} of the zebra lease covers rent item {i}. " + "Detail. " * 115
+                for i in range(12)
+            ]
+            await library.add("z" * 200, "\n\n".join(clauses))
+            found = await library.retrieval.retrieve(
+                "zebra lease rent", top_k=8, owner_id="owner"
+            )
+
+        assert len(found.context_results) == 8
+        assert all(hit.content in found.combined_context for hit in found.results)
+
     async def test_only_passages_in_the_context_count_as_sources(self, open_library):
         async with open_library() as library:
             clauses = [
@@ -169,7 +184,7 @@ class TestSourcesMatchThePrompt:
             ]
             await library.add(text="\n\n".join(clauses))
             found = await library.retrieval.retrieve(
-                "zebra lease rent", top_k=8, owner_id="owner"
+                "zebra lease rent", top_k=8, owner_id="owner", max_context_length=4000
             )
 
         in_context = found.combined_context.count("[Source ")

@@ -324,7 +324,7 @@ class RetrievalService:
         owner_id: Optional[str],
         top_k: int = 5,
         min_score: Optional[float] = None,
-        max_context_length: int = 4000,
+        max_context_length: Optional[int] = None,
         max_context_tokens: Optional[int] = None,
         document_ids: Optional[List[str]] = None,
     ) -> RetrievalContext:
@@ -337,7 +337,8 @@ class RetrievalService:
             top_k: Number of chunks to retrieve
             min_score: Minimum similarity score. Defaults to
                 ``RETRIEVAL_MIN_SCORE``; pass 0.0 to disable thresholding.
-            max_context_length: Maximum combined context length
+            max_context_length: Maximum combined context length. By default it
+                has room for ``top_k`` whole passages.
             max_context_tokens: Tokens that the combined context may take
             document_ids: Restrict results to this set of documents
 
@@ -395,6 +396,8 @@ class RetrievalService:
 
         filtered_results = candidates[:top_k]
 
+        if max_context_length is None:
+            max_context_length = top_k * (self.chunk_size + SOURCE_LABEL_LENGTH)
         context_parts = self._context_parts(
             filtered_results, max_context_length, max_context_tokens
         )
@@ -540,6 +543,9 @@ class RetrievalService:
 
 #: How many candidates to pull per requested result before ranking.
 CANDIDATE_MULTIPLIER = 4
+
+#: Room for the label above a passage, which has the file name in it.
+SOURCE_LABEL_LENGTH = 300
 
 #: BM25 parameters. Standard defaults; the corpus here is a handful of chunks,
 #: so tuning them is not where the wins are.

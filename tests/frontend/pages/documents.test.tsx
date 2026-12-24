@@ -109,6 +109,33 @@ test('a delete that fails says why and keeps the document', async () => {
     expect(rows()).toBe(3);
 });
 
+test('the dashboard says what is missing when the server works only in part', async () => {
+    serve({
+        'GET /health': {
+            status: 'degraded',
+            components: {
+                database: { status: 'ok' },
+                reranking: { status: 'degraded', detail: 'Passages are not re-ranked: no model.' },
+                ocr: { status: 'disabled', detail: 'Switched off (ENABLE_OCR=false)' },
+            },
+        },
+    });
+    openApp('/dashboard');
+
+    await screen.findByText('Reduced capabilities');
+    screen.getByText('Passages are not re-ranked: no model.');
+    expect(screen.queryByText(/ENABLE_OCR/)).toBeNull();
+});
+
+test('while the server is down the dashboard claims no numbers', async () => {
+    const down = fail(503, 'The server is restarting.');
+    serve({ 'GET /documents': down, 'GET /health': down, 'GET /dashboard/metrics': down });
+    openApp('/dashboard');
+
+    await screen.findByText('The server is restarting.');
+    expect(screen.queryByText(/^0( |$)/)).toBeNull();
+});
+
 test('an answer about one document comes from that one and says so', async () => {
     const source = { chunk_id: 'c1', page_number: 4, score: 0.62, content_preview: 'Ends in March.' };
     const replies = [true, false].map((embeddings_are_real) => ({
@@ -124,6 +151,8 @@ test('an answer about one document comes from that one and says so', async () =>
     });
     openApp('/documents/d1');
     const box = await screen.findByLabelText('Ask a question about the document');
+    // jsdom computes no heights.
+    Object.defineProperty(screen.getByRole('log'), 'scrollHeight', { value: 700 });
     await user.type(box, 'When does it end?{Enter}');
 
     await screen.findByText('Written from this document. Check the cited pages.');
@@ -133,6 +162,7 @@ test('an answer about one document comes from that one and says so', async () =>
 
     await user.type(box, 'And without a search model?{Enter}');
     await screen.findByText('Keyword-only search');
+    expect(screen.getByRole('log').scrollTop).toBe(700);
     expect(screen.getAllByText('Sources (1)')).toHaveLength(2);
     expect(screen.getAllByText(/similar in meaning/)).toHaveLength(1);
 });

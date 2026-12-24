@@ -49,7 +49,11 @@ class ContentFilter:
         """Check for prompt injection attempts."""
         for pattern in self.INJECTION_PATTERNS:
             if pattern.search(text):
-                return True, f"Potential injection detected: {pattern.pattern}"
+                logger.info("Question refused: it matches %r", pattern.pattern)
+                return True, (
+                    "This question looks like an attempt to change the instructions of "
+                    "the assistant. Please ask it in other words."
+                )
         return False, ""
 
     def check_spam(self, text: str) -> Tuple[bool, str]:
@@ -109,7 +113,10 @@ class GuardrailService:
                 is_valid=False,
                 category=ContentCategory.SPAM,
                 confidence=1.0,
-                details=f"Input exceeds maximum length of {self.max_input_length}",
+                details=(
+                    f"This question is longer than {self.max_input_length:,} characters. "
+                    "Please shorten it."
+                ),
             )
 
         # Empty check
@@ -118,7 +125,7 @@ class GuardrailService:
                 is_valid=False,
                 category=ContentCategory.SAFE,
                 confidence=1.0,
-                details="Input is empty",
+                details="This question is empty.",
             )
 
         # Content filter checks

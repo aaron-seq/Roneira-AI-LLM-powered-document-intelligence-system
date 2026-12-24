@@ -151,6 +151,7 @@ const DocumentViewer = () => {
     const activeDocumentIdRef = useRef(documentId);
     const historyRequestRef = useRef<AbortController | null>(null);
     const questionRef = useRef<HTMLInputElement>(null);
+    const conversationRef = useRef<HTMLDivElement>(null);
 
     /** Resolves to true once this document is on screen. */
     const fetchDocument = useCallback(async () => {
@@ -209,6 +210,12 @@ const DocumentViewer = () => {
             activeDocumentIdRef.current = undefined;
         };
     }, [documentId, fetchDocument]);
+
+    // Only the conversation scrolls, not the page around it.
+    useEffect(() => {
+        const conversation = conversationRef.current;
+        if (conversation) conversation.scrollTop = conversation.scrollHeight;
+    }, [chatHistory]);
 
     const stillProcessing = isInProgress(documentData?.status);
     useEffect(() => {
@@ -408,7 +415,9 @@ const DocumentViewer = () => {
     return (
         <Grid container spacing={3}>
             <Grid item xs={12}>
-                <Typography variant="h5">{documentData.filename || 'Document'}</Typography>
+                <Typography variant="h5" sx={{ overflowWrap: 'anywhere' }}>
+                    {documentData.filename || 'Document'}
+                </Typography>
 
                 <Stack direction="row" spacing={1} sx={{ mt: 1, flexWrap: 'wrap', gap: 1 }}>
                     <Chip
@@ -612,6 +621,7 @@ const DocumentViewer = () => {
                     </Typography>
 
                     <Box
+                        ref={conversationRef}
                         role="log"
                         aria-label="Conversation about this document"
                         sx={{ flexGrow: 1, overflowY: 'auto', mb: 2 }}

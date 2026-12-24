@@ -24,6 +24,7 @@ import UploadFileIcon from '@mui/icons-material/UploadFile';
 import toast from 'react-hot-toast';
 import { apiClient } from '../../api/client';
 import { uploadDocument } from '../../api/documents';
+import { TOKEN_STORAGE_KEY } from '../../contexts/authHelpers';
 import { DocumentStatus, isInProgress } from '../../utils/documentStatus';
 import { extractErrorMessage, isNotFound, isUnauthorized } from '../../utils/errors';
 import { newId } from '../../utils/newId';
@@ -71,8 +72,6 @@ const DocumentUpload = () => {
     const [dropRejectionErrors, setDropRejectionErrors] = useState<string[]>([]);
     const [isUploading, setIsUploading] = useState(false);
 
-    const isMountedRef = useRef(true);
-
     // Fetch backend format capabilities on mount so dropzone & banners stay accurate.
     useEffect(() => {
         let cancelled = false;
@@ -116,13 +115,6 @@ const DocumentUpload = () => {
         setFiles((prev) =>
             prev.map((item) => (item.localId === localId ? { ...item, ...updates } : item)),
         );
-    }, []);
-
-    useEffect(() => {
-        isMountedRef.current = true;
-        return () => {
-            isMountedRef.current = false;
-        };
     }, []);
 
     const statusesRef = useRef(processingStatuses);
@@ -252,7 +244,13 @@ const DocumentUpload = () => {
 
         setIsUploading(true);
 
-        await runBoundedUploadQueue(
+        // The files belong to whoever chose them, so another session sends none.
+        const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+        // They go on when another page is opened, but not when the tab is closed.
+        const warnBeforeClosing = (event: BeforeUnloadEvent) => event.preventDefault();
+        window.addEventListener('beforeunload', warnBeforeClosing);
+
+        const results = await runBoundedUploadQueue(
             targets,
             async (fileWrapper) => {
                 updateFileState(fileWrapper.localId, {
@@ -262,13 +260,9 @@ const DocumentUpload = () => {
                     errorMessage: undefined,
                 });
 
-                const document_id = await uploadDocument(fileWrapper.file, (percent) => {
-                    if (!isMountedRef.current) return;
-                    updateFileState(fileWrapper.localId, { uploadProgress: percent });
-                });
-                if (!isMountedRef.current) {
-                    return document_id;
-                }
+                const document_id = await uploadDocument(fileWrapper.file, (percent) =>
+                    updateFileState(fileWrapper.localId, { uploadProgress: percent }),
+                );
                 updateFileState(fileWrapper.localId, {
                     uploadStatus: 'uploaded',
                     id: document_id,
@@ -286,9 +280,9 @@ const DocumentUpload = () => {
             {
                 maxConcurrent: MAX_CONCURRENT_UPLOADS,
                 maxRetriesOn429: 2,
-                shouldContinue: () => isMountedRef.current,
+                shouldContinue: () => localStorage.getItem(TOKEN_STORAGE_KEY) === token,
                 onItemSettled: (result) => {
-                    if (result.status !== 'rejected' || !isMountedRef.current) return;
+                    if (result.status !== 'rejected') return;
                     const message = extractErrorMessage(
                         result.error,
                         'Upload failed. Please try again.',
@@ -302,9 +296,14 @@ const DocumentUpload = () => {
             },
         );
 
-        if (!isMountedRef.current) return;
-
+        window.removeEventListener('beforeunload', warnBeforeClosing);
         setIsUploading(false);
+
+        const notSent = results.filter((result) => result.status === 'not-started');
+        if (notSent.length > 0) {
+            const names = notSent.map((result) => result.item.file.name).join(', ');
+            toast.error(`Not uploaded, because your session ended: ${names}`);
+        }
     };
 
     const allCompleted =
@@ -410,6 +409,7 @@ const DocumentUpload = () => {
                                     </ListItemIcon>
                                     <ListItemText
                                         primary={fileWrapper.file.name}
+                                        primaryTypographyProps={{ sx: { overflowWrap: 'anywhere' } }}
                                         secondaryTypographyProps={{ component: 'div' }}
                                         secondary={
                                             <Box sx={{ width: '100%', mt: 0.75 }}>

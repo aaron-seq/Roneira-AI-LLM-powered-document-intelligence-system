@@ -143,7 +143,7 @@ POST /api/chat
   ├─ refuse an empty, very long or clearly manipulative message
   ├─ find the user's documents          ◄ nobody else's text can enter an answer
   ├─ refuse with 409 if the question names a document that is unfinished or failed
-  ├─ search, keep the passages that fit in 4,000 characters and in the model's context window
+  ├─ search, keep the passages that fit in the model's context window
   ├─ add the latest earlier messages that still fit, up to 2,000 tokens
   ├─ ask the model, each passage labelled [Source N: file, page]
   └─ answer, sources, grounded, documents_waiting, embeddings_are_real, answer_truncated

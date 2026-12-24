@@ -107,6 +107,49 @@ test.each([
     expect(screen.queryByText('a.txt')).toBeNull();
 });
 
+test('files that wait their turn are still sent after you leave the page', async () => {
+    const slow = later<object>();
+    const server = uploadServer({
+        'POST /documents/upload': async (request: ApiRequest) => {
+            await slow.answer;
+            if (nameOf(request) === 'd.txt') return fail(500, 'Disk full.');
+            return { document_id: nameOf(request) };
+        },
+    });
+    openApp('/upload');
+    await drop(file('a.txt'), file('b.txt'), file('c.txt'), file('d.txt'));
+    await user.click(await screen.findByText('Upload 4 Files'));
+    await waitFor(() => expect(server.uploaded()).toHaveLength(2));
+
+    fireEvent.click(screen.getByText('Ask'));
+    await screen.findByPlaceholderText('Ask about your documents...');
+    slow.send({});
+
+    await screen.findByText('Uploaded c.txt');
+    await screen.findByText(/^Failed to upload d\.txt: Disk full/);
+    expect(server.uploaded()).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+});
+
+test('signing out during an upload stops the files that were waiting, and says so', async () => {
+    const slow = later<object>();
+    const server = uploadServer({
+        'POST /documents/upload': async (request: ApiRequest) => {
+            await slow.answer;
+            return { document_id: nameOf(request) };
+        },
+    });
+    openApp('/upload');
+    await drop(file('a.txt'), file('b.txt'), file('c.txt'));
+    await user.click(await screen.findByText('Upload 3 Files'));
+    await waitFor(() => expect(server.uploaded()).toHaveLength(2));
+
+    fireEvent.click(screen.getByLabelText('Sign out'));
+    slow.send({});
+
+    await screen.findByText(/^Not uploaded, because your session ended: c\.txt/);
+    expect(server.uploaded()).toEqual(['a.txt', 'b.txt']);
+});
+
 test('a document can be opened once it is ready, and the page stops asking', async () => {
     const server = uploadServer({
         'GET /documents': {

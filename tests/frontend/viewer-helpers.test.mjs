@@ -134,7 +134,7 @@ test('stored history goes before what was asked while it loaded', () => {
 test('stored history that ends with a question says the answer had not arrived', () => {
     const [question, note, ...rest] = withStoredHistory([ask('Q1')], []);
     assert.deepEqual(question, ask('Q1'));
-    assert.match(note.content, /^You left before this answer arrived\./);
+    assert.match(note.content, /^This page closed before the answer arrived\./);
     assert.equal(note.role, 'assistant');
     assert.equal(note.error, note.content);
     assert.deepEqual(rest, []);

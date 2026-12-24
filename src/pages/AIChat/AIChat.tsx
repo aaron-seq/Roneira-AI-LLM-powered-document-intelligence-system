@@ -53,6 +53,7 @@ import {
     SOURCE_ORDER_NOTE,
     deriveModelDisplay,
     waitingLabel,
+    withLateAnswer,
     findForgottenAnswerIds,
     loadChatSession,
     prepareRegenerate,
@@ -105,6 +106,8 @@ function getSafeSessionStorage(): Storage | undefined {
     return typeof window !== 'undefined' ? window.sessionStorage : undefined;
 }
 
+const DETAILED_LABEL = 'Detailed context (up to 8 passages instead of 3)';
+
 const AIChat = () => {
     const navigate = useNavigate();
     const { user } = useAuth();
@@ -148,25 +151,31 @@ const AIChat = () => {
         }
     }, [userId]);
 
-    // The transcript outlives the server's memory, which a restart empties. Compare
-    // the two before relying on it, so the page never implies context the server
-    // has lost and never counts turns the server does not hold.
-    const markForgotten = useCallback(
+    // The transcript outlives the server's memory, which a restart empties, and the
+    // server finishes an answer that this page did not wait for. Compare the two
+    // before relying on the transcript, so it never implies context the server has
+    // lost and never counts turns the server does not hold.
+    const matchServer = useCallback(
         async (transcript: ChatMessage[], session: string): Promise<ChatMessage[]> => {
-            if (countStoredMessages(transcript) === 0) return transcript;
+            if (!transcript.some((msg) => msg.role === 'user')) return transcript;
             try {
                 const response = await apiClient.get<{
                     messages?: Array<{ role: string; content: string }>;
                 }>(`/memory/${session}`);
-                const forgotten = findForgottenAnswerIds(
-                    transcript,
-                    response.data?.messages ?? [],
+                const stored = response.data?.messages ?? [];
+                const complete = withLateAnswer(transcript, stored);
+                const forgotten = findForgottenAnswerIds(complete, stored);
+                const matched = complete.map((msg) =>
+                    forgotten.has(msg.id) ? { ...msg, forgotten: true } : msg,
                 );
-                if (forgotten.size === 0) return transcript;
-                const mark = (list: ChatMessage[]) =>
-                    list.map((msg) => (forgotten.has(msg.id) ? { ...msg, forgotten: true } : msg));
-                setMessages(mark);
-                return mark(transcript);
+                const changed = new Map(
+                    matched.flatMap((msg, i) => (msg === transcript[i] ? [] : [[msg.id, msg]])),
+                );
+                // More may have been asked in the meantime.
+                if (changed.size > 0) {
+                    setMessages((prev) => prev.map((msg) => changed.get(msg.id) ?? msg));
+                }
+                return matched;
             } catch {
                 return transcript;
             }
@@ -176,8 +185,8 @@ const AIChat = () => {
 
     useEffect(() => {
         const opened = loadChatSession(getSafeSessionStorage(), userId);
-        if (opened) markForgotten(opened.messages as ChatMessage[], opened.sessionId);
-    }, [userId, markForgotten]);
+        if (opened) matchServer(opened.messages as ChatMessage[], opened.sessionId);
+    }, [userId, matchServer]);
 
     // Persist active session & non-loading turns in sessionStorage keyed by user_id.
     useEffect(() => {
@@ -291,7 +300,7 @@ const AIChat = () => {
             const data = await queryLLM(
                 promptText,
                 detailedMode,
-                countStoredMessages(await markForgotten(messages, sessionId)),
+                countStoredMessages(await matchServer(messages, sessionId)),
             );
             setMessages((prev) =>
                 prev.map((msg) =>
@@ -353,7 +362,7 @@ const AIChat = () => {
         setIsLoading(true);
         // The button goes away while the answer is written, and keyboard focus with it.
         questionRef.current?.focus();
-        const current = await markForgotten(messages, sessionId);
+        const current = await matchServer(messages, sessionId);
         const prepared = prepareRegenerate(current, messageId);
         if (!prepared) {
             setIsLoading(false);
@@ -437,6 +446,8 @@ const AIChat = () => {
                 display: 'flex',
                 flexDirection: 'column',
                 height: { xs: 'calc(100dvh - 88px)', md: 'calc(100dvh - 108px)' },
+                // A phone held sideways has less room than this, so there the page scrolls.
+                minHeight: 480,
                 bgcolor: palette.ink,
                 border: `1px solid ${palette.rule}`,
                 borderRadius: 1.5,
@@ -484,9 +495,13 @@ const AIChat = () => {
                     </Box>
 
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                        <Tooltip describeChild title="Detailed context (8 chunks vs 3)">
+                        <Tooltip describeChild title={DETAILED_LABEL}>
                             <Chip
-                                label={detailedMode ? 'Detailed (8 chunks)' : 'Concise (3 chunks)'}
+                                label={
+                                    detailedMode
+                                        ? 'Detailed (up to 8 passages)'
+                                        : 'Concise (up to 3 passages)'
+                                }
                                 onClick={() => setDetailedMode((prev) => !prev)}
                                 color={detailedMode ? 'primary' : 'default'}
                                 sx={{ fontWeight: 600 }}
@@ -1064,13 +1079,11 @@ const AIChat = () => {
                         />
                     }
                     label={
-                        <Typography sx={{ color: 'text.primary' }}>
-                            Detailed context (8 chunks vs 3)
-                        </Typography>
+                        <Typography sx={{ color: 'text.primary' }}>{DETAILED_LABEL}</Typography>
                     }
                 />
                 <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 2.5 }}>
-                    Controls how many matching document passages are retrieved per turn.
+                    How many matching passages of your documents the model reads for each answer.
                 </Typography>
 
                 <Divider sx={{ mb: 2.5 }} />

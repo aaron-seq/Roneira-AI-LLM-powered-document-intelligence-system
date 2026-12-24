@@ -66,6 +66,15 @@ export function searchIndexNotice(
     return index.detail || 'The search index is incomplete, so some documents may not be found.';
 }
 
+/** What each part that is not working says about itself. A part that is off is not one. */
+export function healthProblems(
+    components?: Record<string, { status?: string; detail?: string | null }>,
+): string[] {
+    return Object.values(components ?? {}).flatMap(({ status, detail }) =>
+        detail && status !== 'ok' && status !== 'disabled' ? [detail] : [],
+    );
+}
+
 export function formatFeedback(metrics?: DashboardIndicators | null): string {
     const feedback = metrics?.feedback;
     if (!feedback) return 'Unavailable';
