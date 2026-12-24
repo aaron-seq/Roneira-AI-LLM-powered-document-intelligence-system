@@ -120,6 +120,7 @@ class Document(Base):
             "ocr_skipped_pages": metadata.get("ocr_skipped_pages")
             or metadata.get("pages_without_text_layer")
             or [],
+            "unreadable_characters": metadata.get("unreadable_characters", 0),
             "embeddings_are_real": self.embeddings_are_real,
             "ai_insights": self.ai_analysis or None,
         }

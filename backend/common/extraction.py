@@ -4,7 +4,9 @@ The process has a time limit, and a memory limit where the operating system has 
 (Linux, not macOS or Windows). The server goes on answering while a file is read, and
 gets back text of a limited length or a reason.
 
-``python -m backend.common.extraction FILE`` is that process.
+``python -m backend.common.extraction FILE FOLDER`` is that process, and FOLDER is for
+its temporary files. It ends when its standard input is closed, so it does not
+outlive the server.
 """
 
 from __future__ import annotations
@@ -14,16 +16,20 @@ import itertools
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import warnings
 import weakref
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Tuple
+from tempfile import TemporaryDirectory
+from typing import IO, Any, AsyncIterator, Dict, Tuple
 
 from backend.common import helpers, ocr
 from backend.common.helpers import TEXT_EXTENSIONS, TOO_COMPLEX, TextExtractionError
@@ -96,42 +102,21 @@ async def extract_text_from_file(file_path: str) -> Tuple[str, Dict[str, Any]]:
 
 
 def _read_in_process(file_path: str, given_up: threading.Event) -> Dict[str, Any]:
-    settings = get_settings()
-    process = subprocess.Popen(  # noqa: S603 - this program, not a shell
-        [sys.executable, "-m", __name__, file_path],
-        env={
-            # One thread per page: with more, a few scans take every core.
-            "OMP_THREAD_LIMIT": "1",
-            **os.environ,
-            "ENABLE_OCR": str(settings.enable_ocr),
-            "TESSERACT_PATH": settings.tesseract_path or "",
-            "PYTHONPATH": os.pathsep.join(
-                [_ROOT, *filter(None, [os.environ.get("PYTHONPATH")])]
-            ),
-        },
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        # Its own group, so that tesseract is stopped with it.
-        start_new_session=True,
-    )
-    until = time.monotonic() + MAX_SECONDS
-    with process:
-        try:
-            while True:
-                try:
-                    output, notes = process.communicate(timeout=0.5)
-                    break
-                except subprocess.TimeoutExpired:
-                    if given_up.is_set() or not os.path.exists(file_path):
-                        raise TextExtractionError("The document was deleted.") from None
-                    if time.monotonic() > until:
-                        logger.warning(
-                            "Gave up on %s after %s seconds", file_path, MAX_SECONDS
-                        )
-                        raise TextExtractionError(TOO_COMPLEX) from None
-        finally:
-            _stop(process)
+    # Nothing is written to it. The system closes it when the server ends, however
+    # that happens.
+    process_end, server_end = os.pipe()
+    with (
+        os.fdopen(process_end, "rb") as stdin,
+        os.fdopen(server_end, "wb"),
+        # A process that is stopped leaves pictures of pages behind.
+        TemporaryDirectory(prefix="roneira-", ignore_cleanup_errors=True) as folder,
+    ):
+        process = _start(file_path, folder, stdin)
+        with process:
+            try:
+                output, notes = _wait(process, file_path, given_up)
+            finally:
+                _stop(process)
 
     if notes:
         logger.warning(
@@ -147,13 +132,63 @@ def _read_in_process(file_path: str, given_up: threading.Event) -> Dict[str, Any
     return json.loads(output)
 
 
-def _stop(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
+def _start(file_path: str, folder: str, stdin: IO[bytes]) -> "subprocess.Popen[bytes]":
+    settings = get_settings()
+    return subprocess.Popen(  # noqa: S603 - this program, not a shell
+        [sys.executable, "-m", __name__, file_path, folder],
+        env={
+            # One thread per page: with more, a few scans take every core.
+            "OMP_THREAD_LIMIT": "1",
+            **os.environ,
+            "ENABLE_OCR": str(settings.enable_ocr),
+            "TESSERACT_PATH": settings.tesseract_path or "",
+            "PYTHONPATH": os.pathsep.join(
+                [_ROOT, *filter(None, [os.environ.get("PYTHONPATH")])]
+            ),
+        },
+        stdin=stdin,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        # Its own group, so that tesseract is stopped with it.
+        start_new_session=True,
+    )
+
+
+def _wait(
+    process: "subprocess.Popen[bytes]", file_path: str, given_up: threading.Event
+) -> Tuple[bytes, bytes]:
+    """Return what the process wrote, unless there is a reason to give up."""
+    until = time.monotonic() + MAX_SECONDS
+    while True:
+        try:
+            return process.communicate(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            if given_up.is_set() or not threading.main_thread().is_alive():
+                raise TextExtractionError("The server is stopping.") from None
+            if not os.path.exists(file_path):
+                raise TextExtractionError("The document was deleted.") from None
+            if time.monotonic() > until:
+                logger.warning("Gave up on %s after %s seconds", file_path, MAX_SECONDS)
+                raise TextExtractionError(TOO_COMPLEX) from None
+
+
+def _stop(process: "subprocess.Popen[bytes]") -> None:
+    """End the process, or a tesseract process that a crash left behind."""
+    if process.poll() == 0:
         return
     if os.name == "posix":
-        os.killpg(process.pid, signal.SIGKILL)
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
     else:
         process.kill()
+
+
+def _end_with_the_server(folder: str) -> None:
+    os.read(sys.stdin.fileno(), 1)
+    shutil.rmtree(folder, ignore_errors=True)
+    if os.name == "posix" and os.getpgrp() == os.getpid():
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+    os._exit(1)
 
 
 def _limit_this_process() -> None:
@@ -177,9 +212,11 @@ def _limit_this_process() -> None:
             logger.debug("No limit for %s on this system", kind)
 
 
-def main(file_path: str) -> None:
+def main(file_path: str, folder: str) -> None:
     """Read one file and write the result to standard output as JSON."""
     _limit_this_process()
+    threading.Thread(target=_end_with_the_server, args=(folder,), daemon=True).start()
+    tempfile.tempdir = folder
     ocr.deadline = time.monotonic() + MAX_SECONDS_BEFORE_LAST_PAGE
 
     # Whatever a parser prints goes to the log, not into the result.
@@ -190,6 +227,8 @@ def main(file_path: str) -> None:
     handler.addFilter(lambda _record: next(lines) <= MAX_LOG_LINES)
     logging.basicConfig(level=logging.WARNING, handlers=[handler])
     logging.getLogger("pdfminer").setLevel(logging.ERROR)
+    # Pillow warns about images that are within our own limit.
+    warnings.simplefilter("ignore")
 
     result: Dict[str, Any]
     try:
@@ -197,7 +236,7 @@ def main(file_path: str) -> None:
         result = {"text": text, "metadata": metadata}
     except TextExtractionError as exc:
         if exc.__cause__:
-            logger.warning("%s", exc, exc_info=exc)
+            logger.warning("%s", exc, exc_info=exc.__cause__)
         result = {"error": str(exc), "metadata": exc.metadata}
     except MemoryError:
         result = {"error": TOO_COMPLEX, "metadata": None}
@@ -206,4 +245,4 @@ def main(file_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

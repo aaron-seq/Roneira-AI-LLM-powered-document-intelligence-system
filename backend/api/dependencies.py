@@ -207,6 +207,7 @@ async def cleanup_services(app=None) -> None:
         return
 
     for name, close in (
+        ("documents", container.document_processor.close),
         ("chat", container.chat_service.cleanup),
         ("llm", container.llm_service.close),
         ("database", container.db_manager.close),

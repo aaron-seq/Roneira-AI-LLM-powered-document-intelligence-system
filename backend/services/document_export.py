@@ -108,6 +108,11 @@ def render_markdown(document: Dict[str, Any]) -> str:
     if document.get("ocr_skipped_pages"):
         pages = ", ".join(str(p) for p in document["ocr_skipped_pages"])
         caveats.append(f"Page(s) {pages} could not be read, so nothing here covers them.")
+    if document.get("unreadable_characters"):
+        caveats.append(
+            f"{document['unreadable_characters']} character(s) could not be read. "
+            "\ufffd stands in their place."
+        )
     if document.get("embeddings_are_real") is False:
         caveats.append(
             "Indexed without an embedding model, so it is matched on keywords "
@@ -173,6 +178,12 @@ def render_comparison_markdown(comparison: Dict[str, Any]) -> str:
             pages = ", ".join(str(p) for p in comparison[f"{side}_unread_pages"])
             lines += [
                 f"> Could not be read and so not compared: page(s) {pages} of {name}.",
+                "",
+            ]
+        if comparison.get(f"{side}_unreadable_characters"):
+            lines += [
+                f"> {comparison[f'{side}_unreadable_characters']} character(s) of "
+                f"{name} could not be read. \ufffd stands in their place.",
                 "",
             ]
 

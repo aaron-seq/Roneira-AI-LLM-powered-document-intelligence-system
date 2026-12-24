@@ -83,7 +83,6 @@ MAX_WEBSOCKET_MESSAGE = 8192
     summary="Upload a document for processing",
 )
 async def upload_document(
-    background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="Document file to process"),
     enhance_with_ai: bool = Form(default=True),
     user: CurrentUser = Depends(get_current_user),
@@ -113,15 +112,16 @@ async def upload_document(
             detail="Document upload failed. Please try again.",
         ) from exc
 
-    background_tasks.add_task(
-        _process_document_task,
-        processor,
-        websocket_manager,
-        document_id,
-        user.user_id,
-        stored.path,
-        options,
-        os.path.basename(file.filename),
+    processor.start(
+        _process_document_task(
+            processor,
+            websocket_manager,
+            document_id,
+            user.user_id,
+            stored.path,
+            options,
+            os.path.basename(file.filename),
+        )
     )
 
     return DocumentUploadResponse(
@@ -249,7 +249,9 @@ async def compare(
     result["left_filename"] = documents["left"].filename
     result["right_filename"] = documents["right"].filename
     for side, document in documents.items():
-        result[f"{side}_unread_pages"] = document.to_status_dict()["ocr_skipped_pages"]
+        reading = document.to_status_dict()
+        result[f"{side}_unread_pages"] = reading["ocr_skipped_pages"]
+        result[f"{side}_unreadable_characters"] = reading["unreadable_characters"]
 
     if fmt == "markdown":
         return PlainTextResponse(
@@ -273,6 +275,8 @@ async def compare(
         similarity=result["similarity"],
         left_unread_pages=result["left_unread_pages"],
         right_unread_pages=result["right_unread_pages"],
+        left_unreadable_characters=result["left_unreadable_characters"],
+        right_unreadable_characters=result["right_unreadable_characters"],
         truncated=result["truncated"],
     )
 
