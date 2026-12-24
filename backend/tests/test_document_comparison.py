@@ -9,8 +9,11 @@ from __future__ import annotations
 import time
 
 import pytest
+from docx import Document as DocxDocument
 
+from backend.common.helpers import extract_text_from_file
 from backend.services.document_comparison import compare_documents, split_paragraphs
+from backend.tests.conftest import pdf_with_lines
 
 CONTRACT_V1 = (
     "--- Page 1 ---\n"
@@ -49,6 +52,76 @@ class TestParagraphSplitting:
         )
         pages = [p.page for p in split_paragraphs(content)]
         assert pages == [1, 2]
+
+
+class TestParagraphsInFiles:
+    """One edit must not mark a whole page or file as changed."""
+
+    TERMS = [
+        "The tenant pays the rent on the",
+        "first day of every month.",
+        "The deposit is 900 euros.",
+        "Pets need written permission.",
+    ]
+
+    @staticmethod
+    def _pdf(terms):
+        # The first two lines are one paragraph, set closer than the others.
+        return pdf_with_lines(list(zip((700, 686, 660, 634), terms, strict=True)))
+
+    @pytest.mark.asyncio
+    async def test_a_pdf_keeps_its_paragraphs(self, tmp_path):
+        texts = []
+        for name, deposit in (("a.pdf", "900"), ("b.pdf", "950")):
+            path = tmp_path / name
+            path.write_bytes(
+                self._pdf([line.replace("900", deposit) for line in self.TERMS])
+            )
+            texts.append((await extract_text_from_file(str(path)))[0])
+
+        result = compare_documents(*texts)
+
+        assert [p.text for p in split_paragraphs(texts[0])] == [
+            "The tenant pays the rent on the first day of every month.",
+            "The deposit is 900 euros.",
+            "Pets need written permission.",
+        ]
+        assert (result["changed"], result["unchanged_paragraphs"]) == (1, 2)
+
+    @pytest.mark.asyncio
+    async def test_a_word_file_keeps_its_paragraphs_and_table_rows(self, tmp_path):
+        document = DocxDocument()
+        document.add_paragraph("The lease starts in March.")
+        document.add_paragraph("Pets need written permission.")
+        table = document.add_table(rows=2, cols=2)
+        for row, cells in zip(
+            table.rows, (("Rent", "1450"), ("Deposit", "900")), strict=True
+        ):
+            for cell, text in zip(row.cells, cells, strict=True):
+                cell.text = text
+        path = tmp_path / "lease.docx"
+        document.save(str(path))
+
+        text, _ = await extract_text_from_file(str(path))
+
+        assert [p.text for p in split_paragraphs(text)] == [
+            "The lease starts in March.",
+            "Pets need written permission.",
+            "Rent | 1450",
+            "Deposit | 900",
+        ]
+
+    def test_text_without_paragraphs_is_compared_by_line(self):
+        """A CSV file, or a PDF read before its paragraphs were kept."""
+        rows = [f"item {number},{number * 10}" for number in range(40)]
+        edited = [*rows[:20], "item 20,999", *rows[21:]]
+
+        result = compare_documents("\n".join(rows), "\n".join(edited))
+
+        assert (result["changed"], result["unchanged_paragraphs"]) == (1, 39)
+        # The other side may well mark its paragraphs.
+        mixed = compare_documents("\n".join(rows), "\n\n".join(edited))
+        assert (mixed["changed"], mixed["unchanged_paragraphs"]) == (1, 39)
 
 
 class TestShortParagraphs:

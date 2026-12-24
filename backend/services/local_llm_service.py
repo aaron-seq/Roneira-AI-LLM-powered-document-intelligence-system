@@ -245,7 +245,7 @@ Respond ONLY with valid JSON, no additional text.
         """Generate response from local LLM with runtime degradation tracking.
 
         ``as_json`` lets Ollama allow only valid JSON. A small model told so in
-        the prompt alone often leaves out the last brace.
+        the prompt alone sometimes leaves out the last brace.
         """
         reason: Optional[str] = None
         started = time.perf_counter()

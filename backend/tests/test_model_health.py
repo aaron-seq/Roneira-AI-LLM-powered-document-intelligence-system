@@ -183,7 +183,7 @@ class TestRepliesThatAreNotAnswers:
         assert result["key_points"] == []
 
     async def test_ollama_must_return_json_for_a_summary_but_not_for_chat(self, ollama):
-        """Without it, Llama 3.2 3B leaves out the last brace and nothing parses."""
+        """Without it, Llama 3.2 3B leaves out the last brace of some replies."""
         llm = await _started()
 
         await llm.enhance_document_data("The rent is due on Monday.", {})
