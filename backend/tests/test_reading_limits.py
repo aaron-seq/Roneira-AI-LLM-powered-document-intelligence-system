@@ -15,7 +15,13 @@ import pytest
 
 from backend.common.helpers import TextExtractionError, extract_text_from_file
 from backend.core.models import DocumentStatus
-from backend.tests.test_text_extraction import _wait, requires_ocr
+from backend.tests.test_document_contents import PAGE, _scan_pdf
+from backend.tests.test_text_extraction import (
+    SCAN_LINES,
+    _render_scan,
+    _wait,
+    requires_ocr,
+)
 
 
 def _is_running(pid: int) -> bool:
@@ -114,6 +120,31 @@ class TestOneFile:
 
     @requires_ocr
     @pytest.mark.asyncio
+    async def test_a_scan_keeps_the_pages_that_were_read_in_time(
+        self, tmp_path, monkeypatch
+    ):
+        """OCR stops before the time limit, so the pages until then are not lost."""
+        from backend.common import helpers, ocr
+
+        path = _scan_pdf(
+            tmp_path / "long.pdf",
+            [(_render_scan(SCAN_LINES, PAGE), 1, []) for _ in range(3)],
+        )
+        read_page = ocr._image_to_text
+
+        def the_last_page_in_time(image):
+            text = read_page(image)
+            monkeypatch.setattr(ocr, "deadline", time.monotonic())
+            return text
+
+        monkeypatch.setattr(ocr, "_image_to_text", the_last_page_in_time)
+        text, metadata = await helpers.extract_text_from_file(path)
+        assert "INV-2025-1001" in text
+        assert metadata["ocr_pages"] == [1]
+        assert metadata["ocr_skipped_pages"] == [2, 3]
+
+    @requires_ocr
+    @pytest.mark.asyncio
     async def test_deleting_the_file_ends_it(self, endless_file, readers):
         from backend.common import extraction
 
@@ -175,26 +206,39 @@ class TestOneFile:
             process.communicate()
 
     @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
-    def test_its_child_processes_end_with_it(self, tmp_path):
-        """OCR runs in a program of its own, also when the reader crashes."""
+    def test_only_its_own_child_processes_end_with_it(self):
+        """OCR runs in a program of its own, which a crash of the reader leaves.
+
+        Another server on the same machine keeps the programs that it started.
+        """
         from backend.common import extraction
 
         program = (
-            "import os, subprocess, sys;"
+            "import os, subprocess;"
             "print(subprocess.Popen(['sleep', '60']).pid, flush=True);"
             "os.abort()"
         )
-        process = subprocess.Popen(
-            [sys.executable, "-c", program],
-            stdout=subprocess.PIPE,
-            start_new_session=True,
-        )
-        child = int(process.stdout.readline())
-        process.wait()
+        readers = [
+            subprocess.Popen(
+                [sys.executable, "-c", program],
+                stdout=subprocess.PIPE,
+                start_new_session=True,
+            )
+            for _ in range(2)
+        ]
+        child, child_of_another = (int(r.stdout.readline()) for r in readers)
+        for reader in readers:
+            reader.wait()
         assert _is_running(child)
-        extraction._stop(process)
+
+        extraction._stop(readers[0])
         assert _ends(child)
-        process.stdout.close()
+        assert _is_running(child_of_another)
+
+        extraction._stop(readers[1])
+        assert _ends(child_of_another)
+        for reader in readers:
+            reader.stdout.close()
 
 
 class TestSeveralFiles:

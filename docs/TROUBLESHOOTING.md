@@ -47,7 +47,8 @@ working and why. For a failed request, search the server log for the `X-Correlat
 ### Reading files
 
 - **Limits for one file:** 10 minutes, 5,000,000 characters of text (about 1,500 pages) and, on Linux, 1.5 GB of memory.
-  A file that needs more fails with that reason. Split it into smaller files.
+  A file that needs more fails with that reason. A long scan keeps the pages that were read in the first 9 minutes, and
+  the document lists the others as not read. Split such files into smaller ones.
 - **Queue:** two to four files are read at a time, and one user cannot take the last place. The others stay "queued".
 - **Word files:** headers, footers and notes are put at the end of the text. Comments, equations, charts, diagrams and
   text that was deleted with tracked changes are left out.
