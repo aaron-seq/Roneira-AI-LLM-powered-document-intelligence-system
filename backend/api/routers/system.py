@@ -41,9 +41,7 @@ class FeedbackRequest(BaseModel):
 class DashboardMetricsResponse(BaseModel):
     """Aggregate figures for the dashboard.
 
-    Every field is measured. The previous implementation returned a
-    hard-coded 98.5% average confidence whenever no document carried one,
-    which made the dashboard look healthy regardless of reality.
+    Every field is measured. A confidence nothing was measured for is null.
     """
 
     total_documents: int

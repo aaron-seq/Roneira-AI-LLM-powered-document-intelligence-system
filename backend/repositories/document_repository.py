@@ -117,9 +117,7 @@ class DocumentRepository:
     ) -> tuple[List[Document], int]:
         """Return a page of documents plus the total matching count.
 
-        The total is what lets a client render real pagination; the previous
-        implementation reported ``total = len(page)``, so the UI could never
-        tell whether more documents existed.
+        The total tells a client whether more documents exist.
 
         ``extracted_text`` is not loaded, and reading it from a listed document
         raises; use ``get`` for the full record.

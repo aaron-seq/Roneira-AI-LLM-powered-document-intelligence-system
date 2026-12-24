@@ -1,9 +1,7 @@
 """SQLAlchemy models for durable application state.
 
-Before this module existed the document lifecycle lived in a per-process
-dictionary: a restart (or a second worker) lost every upload, and the
-``/documents`` listing showed whatever happened to be in *that* worker's
-memory. Anything a user can see in the UI is persisted here instead.
+Anything a user can see in the UI is stored here, so it survives a restart and
+is the same for every worker.
 """
 
 from __future__ import annotations
@@ -102,10 +100,6 @@ class Document(Base):
         Index("ix_documents_owner_created", "owner_id", "created_at"),
     )
 
-    @property
-    def is_terminal(self) -> bool:
-        return self.status in (DocumentStatus.COMPLETED, DocumentStatus.FAILED)
-
     def to_status_dict(self, include_text: bool = False) -> Dict[str, Any]:
         """Shape used by the status/list API responses."""
         metadata = self.doc_metadata or {}
@@ -194,9 +188,7 @@ class DocumentVectors(Base):
 class ChatFeedback(Base):
     """Thumbs up/down on an assistant answer.
 
-    Feedback previously lived in a counter on a singleton service, so the
-    "accuracy" number on the dashboard reset on every deploy and could not be
-    attributed to a message, a user, or a point in time.
+    One row per vote, so each belongs to a message, a user and a time.
     """
 
     __tablename__ = "chat_feedback"

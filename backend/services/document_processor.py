@@ -544,8 +544,9 @@ class DocumentProcessorService:
             if result is not None and hasattr(result, "__await__"):
                 await result
         except Exception as exc:
-            # A disconnected websocket must not fail the pipeline.
-            logger.debug(f"Progress callback failed: {exc}")
+            # A lost connection is handled before this, so an error here is a
+            # defect. It must be seen, but must not fail the document.
+            logger.warning(f"Progress callback failed: {exc!r}")
 
     async def fail_interrupted(self) -> int:
         """Fail what a previous run left unfinished. Call only at startup."""

@@ -164,17 +164,10 @@ class DatabaseManager:
         """Bring the schema up to date, tolerating a concurrent migrator.
 
         Gunicorn starts every worker at once and each one runs this, so
-        whatever happens here has to survive losing a race. The previous
-        implementation used ``create_all``, whose ``checkfirst=True`` probes
-        for the table and *then* issues CREATE TABLE — two workers could both
-        see it missing, both try, and the loser's process died during startup
-        with "table documents already exists". That race is timing-dependent,
-        so the same image passed CI on one run and exited on the next.
-
-        Alembic has the same shape of problem (two workers both finding the
-        database below head) and the same resolution: losing is harmless as
-        long as the schema actually arrived, which the recheck establishes. An
-        error for any other reason still raises.
+        whatever happens here has to survive losing a race: two workers can
+        both find the database below head. Losing is harmless as long as the
+        schema actually arrived, which the recheck establishes. An error for
+        any other reason still raises.
         """
         settings = get_settings()
         if not settings.db_auto_migrate:

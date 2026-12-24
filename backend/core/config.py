@@ -93,8 +93,8 @@ class Settings(BaseSettings):
     #: never applied by whichever replica happens to boot first.
     db_auto_migrate: bool = Field(default=True)
 
-    #: Log every SQL statement. Separate from ``debug``, which is on by default
-    #: and used to print over a hundred of them on each development boot.
+    #: Log every SQL statement. Separate from ``debug``, which is on by default:
+    #: one development start runs over a hundred of them.
     db_echo: bool = Field(default=False)
 
     # ---------------------------------------------------------------- llm
@@ -319,10 +319,6 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
-
-    @property
-    def has_ollama_config(self) -> bool:
-        return bool(self.ollama_base_url and self.ollama_model)
 
     @property
     def docs_enabled(self) -> bool:

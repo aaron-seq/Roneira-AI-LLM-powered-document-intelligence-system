@@ -1,9 +1,6 @@
 """Logging configuration.
 
-One logging setup for the whole process. Previously ``utils/telemetry`` and
-``observability/structured_logging`` each configured logging independently and
-whichever ran last won, so the correlation-ID-aware formatter was installed but
-never used.
+The only place that sets up logging: with two, whichever runs last wins.
 
 Handlers are attached to the root logger, and the structured formatter from
 ``observability`` supplies correlation IDs from the request context.

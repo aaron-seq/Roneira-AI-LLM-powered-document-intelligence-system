@@ -39,15 +39,6 @@ class RetrievalContext:
     #: reached the model, so an answer may cite only these.
     context_results: List[SearchResult] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "query": self.query,
-            "results": [r.to_dict() for r in self.results],
-            "combined_context": self.combined_context,
-            "total_chunks": self.total_chunks,
-            "avg_score": self.avg_score,
-        }
-
 
 @dataclass
 class PreparedIndex:
@@ -401,9 +392,8 @@ class RetrievalService:
 
         Each chunk is prefixed with its citation marker so the model can
         reference a specific source, and the whole block is fenced with an
-        explicit boundary. Untrusted document text was previously pasted
-        straight into the prompt, where instructions inside a document read
-        exactly like instructions from the operator.
+        explicit boundary: without it, instructions inside an untrusted
+        document read exactly like instructions from the operator.
         """
         context_parts: List[str] = []
         current_length = 0
@@ -460,16 +450,6 @@ class RetrievalService:
         await self.embedding_service.cleanup()
         self.vector_index.clear()
         logger.info("RetrievalService cleaned up")
-
-
-# --------------------------------------------------------------------------
-# Page tracking
-#
-# The extractor emits "--- Page N ---" separators (``PAGE_MARKER``, defined
-# beside the code that writes them). Mapping chunk offsets back to those
-# markers is what turns a retrieved chunk into a citation a user can verify
-# ("page 7 of the contract") rather than an opaque chunk id.
-# --------------------------------------------------------------------------
 
 
 # --------------------------------------------------------------------------
