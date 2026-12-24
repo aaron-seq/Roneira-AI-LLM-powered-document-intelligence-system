@@ -219,18 +219,18 @@ class VectorIndex:
             metadata=metadata,
         )
 
-    async def embed_missing(self) -> None:
+    async def embed_missing(self) -> bool:
         """Make the vectors that the current model has not made yet.
 
         For documents that were indexed by an earlier version, by another model
-        or while no model could be loaded.
+        or while no model could be loaded. Returns False if any of them failed.
         """
         model = self.model
         if model is None:
-            return
+            return True
         waiting = await self._repository.list_unembedded(model)
         if not waiting:
-            return
+            return True
         logger.info("Preparing %s document(s) for search with %s", len(waiting), model)
         failed = 0
         for document_id in waiting:
@@ -250,6 +250,16 @@ class VectorIndex:
             len(waiting) - failed,
             failed,
         )
+        return not failed
+
+    async def count_waiting(
+        self, owner_id: Optional[str], document_ids: Optional[Collection[str]] = None
+    ) -> int:
+        """How many of a user's documents a search cannot look into yet."""
+        waiting = await self._repository.list_waiting(self.model, owner_id=owner_id)
+        if document_ids is None:
+            return len(waiting)
+        return len(set(waiting) & set(document_ids))
 
     async def get_stats(self) -> Dict[str, Any]:
         """The size of the index, and how much of it cannot be searched yet."""

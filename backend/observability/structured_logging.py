@@ -32,11 +32,32 @@ def _record_correlation_id(record: logging.LogRecord) -> str:
     return getattr(record, "correlation_id", "") or correlation_id_var.get()
 
 
+def _extra_fields(record: logging.LogRecord) -> Dict[str, Any]:
+    """The fields that the application logged next to the message."""
+    extra = dict(getattr(record, "extra_fields", {}))
+    # Only the application's own fields. A library may attach a request, and
+    # with it a header or a URL that holds a credential.
+    if record.name.split(".")[0] == "backend":
+        extra.update(
+            (key, value)
+            for key, value in vars(record).items()
+            if key not in _STANDARD_RECORD_FIELDS and key != "correlation_id"
+        )
+    return extra
+
+
 class TextFormatter(logging.Formatter):
-    """Plain-text formatter that ends each request's lines with its correlation ID."""
+    """Plain text: the message, its extra fields and the correlation ID."""
 
     def formatMessage(self, record: logging.LogRecord) -> str:
         line = super().formatMessage(record)
+        for name, value in _extra_fields(record).items():
+            text = f"{value:.1f}" if isinstance(value, float) else str(value)
+            # The first line only: a database error goes on with the values of
+            # its statement, and they include the text of documents.
+            text = text.strip().split("\n", 1)[0][:300]
+            if value not in (None, "", {}, []) and text not in record.message:
+                line += f" {name}={text}"
         correlation_id = _record_correlation_id(record)
         return f"{line} [{correlation_id}]" if correlation_id else line
 
@@ -108,15 +129,7 @@ class StructuredFormatter(logging.Formatter):
                 "traceback": self.formatException(record.exc_info),
             }
 
-        extra = dict(getattr(record, "extra_fields", {}))
-        # Only the application's own fields. A library may attach a request, and
-        # with it a header or a URL that holds a credential.
-        if record.name.split(".")[0] == "backend":
-            extra.update(
-                (key, value)
-                for key, value in vars(record).items()
-                if key not in _STANDARD_RECORD_FIELDS and key != "correlation_id"
-            )
+        extra = _extra_fields(record)
         if extra:
             log_entry["extra"] = extra
 

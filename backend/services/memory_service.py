@@ -50,32 +50,6 @@ class ConversationSession:
         self.messages.append(message)
         return message
 
-    def get_messages_for_context(
-        self, max_messages: int = 10, max_tokens: Optional[int] = None
-    ) -> List[Message]:
-        """Get recent messages for context."""
-        if not self.messages:
-            return []
-
-        recent = self.messages[-max_messages:]
-
-        if max_tokens:
-            # Rough token estimation (4 chars per token)
-            filtered = []
-            total_chars = 0
-            max_chars = max_tokens * 4
-
-            for msg in reversed(recent):
-                if total_chars + len(msg.content) <= max_chars:
-                    filtered.insert(0, msg)
-                    total_chars += len(msg.content)
-                else:
-                    break
-
-            return filtered
-
-        return recent
-
     def clear(self) -> None:
         """Clear all messages."""
         self.messages.clear()
@@ -117,19 +91,16 @@ class MemoryService:
     """
     Main service for conversation memory management.
 
-    Provides session-based memory with context window management
-    for multi-turn conversations.
+    Provides session-based memory for multi-turn conversations.
     """
 
     def __init__(
         self,
         max_sessions: int = 1000,
         default_context_messages: int = 10,
-        default_context_tokens: int = 4000,
     ):
         self.store = MemoryStore(max_sessions=max_sessions)
         self.default_context_messages = default_context_messages
-        self.default_context_tokens = default_context_tokens
         self.is_initialized = True
 
         logger.info("MemoryService initialized")
@@ -152,11 +123,11 @@ class MemoryService:
         self,
         session_id: str,
         max_messages: Optional[int] = None,
-        max_tokens: Optional[int] = None,
     ) -> List[Dict[str, str]]:
         """
-        Get messages formatted for LLM context.
+        Get the latest messages formatted for LLM context.
 
+        The caller leaves out what does not fit in the model's context window.
         Returns messages in the format expected by chat models:
         [{"role": "user", "content": "..."}, ...]
         """
@@ -164,12 +135,8 @@ class MemoryService:
         if not session:
             return []
 
-        messages = session.get_messages_for_context(
-            max_messages=max_messages or self.default_context_messages,
-            max_tokens=max_tokens or self.default_context_tokens,
-        )
-
-        return [{"role": m.role, "content": m.content} for m in messages]
+        latest = session.messages[-(max_messages or self.default_context_messages) :]
+        return [{"role": m.role, "content": m.content} for m in latest]
 
     async def get_conversation_history(self, session_id: str) -> List[Dict[str, Any]]:
         """Get full conversation history."""
@@ -204,7 +171,6 @@ class MemoryService:
             "active_sessions": self.store.session_count,
             "max_sessions": self.store.max_sessions,
             "default_context_messages": self.default_context_messages,
-            "default_context_tokens": self.default_context_tokens,
         }
 
     async def cleanup(self) -> None:

@@ -175,6 +175,15 @@ class EmbeddingCache:
         return len(self._cache)
 
 
+def load_failure(name: str, exc: Exception) -> str:
+    """Log why a model did not load. Returns a reason that health may show.
+
+    The error itself can hold paths and addresses of the server.
+    """
+    logger.error("Could not load '%s': %s: %s", name, type(exc).__name__, exc)
+    return f"could not load '{name}' ({type(exc).__name__}, see the server log)"
+
+
 class EmbeddingService:
     """
     Main service for generating text embeddings.
@@ -269,7 +278,7 @@ class EmbeddingService:
                 self._dimension,
             )
         except Exception as exc:
-            self._degrade(f"failed to load model '{self.model_name}': {exc}")
+            self._degrade(load_failure(self.model_name, exc))
 
     def _degrade(self, reason: str) -> None:
         """Enter (or refuse to enter) the deterministic fallback mode."""

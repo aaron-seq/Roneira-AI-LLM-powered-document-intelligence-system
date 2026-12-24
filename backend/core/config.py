@@ -123,6 +123,9 @@ class Settings(BaseSettings):
     ollama_base_url: str = Field(default="http://localhost:11434")
     ollama_model: str = Field(default="llama3.2:3b")
     ollama_timeout: int = Field(default=120, ge=1)
+    #: Tokens for a prompt and its answer together. Ollama keeps memory for all
+    #: of them, whether they are used or not.
+    ollama_num_ctx: int = Field(default=8192, ge=2048)
 
     # ---------------------------------------------------- document intake
     upload_directory: str = Field(default="./uploads")

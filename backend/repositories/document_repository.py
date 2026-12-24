@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Final, List, Optional, Sequence, Tuple, Union
 
-from sqlalchemy import Row, delete, func, insert, select, tuple_, update
+from sqlalchemy import Row, and_, delete, func, insert, select, tuple_, update
 from sqlalchemy.orm import defer
 
 from backend.core.database import DatabaseManager
@@ -403,6 +403,27 @@ class DocumentRepository:
         async with self._db.get_session() as session:
             stmt = select(DocumentVectors.document_id).where(
                 DocumentVectors.model.is_distinct_from(model)
+            )
+            return list((await session.execute(stmt)).scalars().all())
+
+    async def list_waiting(
+        self, model: Optional[str], *, owner_id: Optional[str]
+    ) -> List[str]:
+        """A user's documents that are still processed or lack ``model``'s vectors.
+
+        Without a model no vectors are needed.
+        """
+        waiting = Document.status.in_([DocumentStatus.QUEUED, DocumentStatus.PROCESSING])
+        if model:
+            waiting |= and_(
+                DocumentVectors.document_id.is_not(None),
+                DocumentVectors.model.is_distinct_from(model),
+            )
+        async with self._db.get_session() as session:
+            stmt = (
+                select(Document.id)
+                .outerjoin(DocumentVectors, DocumentVectors.document_id == Document.id)
+                .where(Document.owner_id == owner_id, waiting)
             )
             return list((await session.execute(stmt)).scalars().all())
 

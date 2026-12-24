@@ -21,6 +21,12 @@ from backend.utils.exceptions import LLMUnavailableError
 # Initialize structured logger for telemetry
 logger = get_logger(__name__)
 
+#: The longest answer. A longer one is cut off and marked so.
+REPLY_TOKENS = 1000
+
+#: Kept free for what the model's own template adds: 34 tokens for llama3.2:3b.
+_TEMPLATE_TOKENS = 64
+
 
 @dataclass(frozen=True)
 class LLMReply:
@@ -47,6 +53,21 @@ class LocalLLMService:
         self._runtime_degraded = False
         self._degraded_reason: Optional[str] = None
         self._next_probe_at: float = 0.0
+        self.is_downloading = False
+        self._pull_task: Optional["asyncio.Task[None]"] = None
+        #: The longest context the model was made for, where Ollama tells it.
+        self._model_limit: Optional[int] = None
+
+    @property
+    def context_window(self) -> int:
+        """Tokens that a prompt and its answer may take together."""
+        window = self.settings.ollama_num_ctx
+        return min(window, self._model_limit or window)
+
+    @property
+    def prompt_tokens(self) -> int:
+        """Tokens that a prompt may take, so that the answer still fits."""
+        return self.context_window - REPLY_TOKENS - _TEMPLATE_TOKENS
 
     @property
     def is_available(self) -> bool:
@@ -94,7 +115,7 @@ class LocalLLMService:
 
     @with_correlation_id
     async def initialize(self):
-        """Connect to Ollama and pull the model if it is missing.
+        """Connect to Ollama and start to download the model if it is missing.
 
         Ollama is optional, so a failure here never stops the app. Callers that
         share this service may each call it; only the first call does the work.
@@ -109,8 +130,13 @@ class LocalLLMService:
         with logger.timed("llm_initialization_check"):
             problem = await self._find_problem()
             if problem == self._model_missing:
-                await self._pull_model()
-                problem = await self._find_problem()
+                # Not awaited: it can take minutes, and the server answers no
+                # request, not even a health check, until this returns.
+                self.is_downloading = True
+                self._pull_task = asyncio.create_task(
+                    self._pull_model(), name="ollama-pull"
+                )
+                problem = self._model_missing
 
         if problem is None:
             self._mark_available()
@@ -120,6 +146,8 @@ class LocalLLMService:
     @property
     def _model_missing(self) -> str:
         model = self.settings.ollama_model
+        if self.is_downloading:
+            return f"Ollama is downloading the model {model}"
         return f"The model is not installed in Ollama (run: ollama pull {model})"
 
     async def _find_problem(self) -> Optional[str]:
@@ -130,7 +158,7 @@ class LocalLLMService:
             )
             if response.status_code != 200:
                 return f"Ollama returned HTTP {response.status_code}"
-            installed = [model["name"] for model in response.json()["models"]]
+            installed = {model["name"]: model for model in response.json()["models"]}
         except Exception as exc:
             logger.debug("Could not list Ollama models", error=repr(exc))
             # The public health page shows this, so it must not hold the address.
@@ -138,12 +166,14 @@ class LocalLLMService:
 
         # Ollama adds ":latest" to a name given without a tag.
         wanted = self.settings.ollama_model
-        if wanted in installed or f"{wanted}:latest" in installed:
-            return None
-        return self._model_missing
+        found = installed.get(wanted) or installed.get(f"{wanted}:latest")
+        if found is None:
+            return self._model_missing
+        self._model_limit = (found.get("details") or {}).get("context_length")
+        return None
 
-    async def _pull_model(self):
-        """Pull the configured model. The caller checks whether it arrived."""
+    async def _pull_model(self) -> None:
+        """Download the configured model, then check whether it arrived."""
         model = self.settings.ollama_model
         logger.info(f"Pulling model {model}...")
         try:
@@ -155,6 +185,10 @@ class LocalLLMService:
                     logger.error(f"Ollama could not pull {model}: {error}")
         except Exception as exc:
             logger.error(f"Error pulling model {model}", error=repr(exc))
+        finally:
+            self.is_downloading = False
+        self._next_probe_at = 0.0
+        await self.check_recovery()
 
     @with_correlation_id
     async def enhance_document_data(
@@ -256,10 +290,15 @@ Respond ONLY with valid JSON, no additional text.
                 "model": self.settings.ollama_model,
                 "prompt": prompt,
                 "stream": False,
+                # Refuse a prompt that is too long. By default Ollama drops half
+                # of the context window, sources first, and says nothing.
+                "truncate": False,
+                "shift": False,
                 "options": {
                     "temperature": 0.1,  # Low temperature for more consistent results
                     "top_p": 0.9,
-                    "num_predict": 1000,  # Limit response length
+                    "num_ctx": self.context_window,
+                    "num_predict": REPLY_TOKENS,
                 },
             }
 
@@ -268,11 +307,19 @@ Respond ONLY with valid JSON, no additional text.
 
             response = await self.client.post("/api/generate", json=payload)
 
+            if response.status_code == 400 and "context" in response.text:
+                raise self._prompt_too_long(response.text)
             if response.status_code != 200:
                 reason = f"Ollama returned HTTP {response.status_code}"
                 raise RuntimeError(f"{reason}: {response.text}")
 
             body = response.json()
+            # An older Ollama does not know "truncate". A word takes at least one
+            # token, so fewer tokens than words means that it left some out.
+            words, read = len(prompt.split()), body.get("prompt_eval_count")
+            if read and read < words:
+                raise self._prompt_too_long(f"read {read} tokens of {words} words")
+
             text = body.get("response")
             self._mark_available()
             outcome = "success"
@@ -281,6 +328,9 @@ Respond ONLY with valid JSON, no additional text.
                 truncated=body.get("done_reason") == "length",
             )
 
+        except LLMUnavailableError:
+            self._mark_available()  # it answered, only not this prompt
+            raise
         except Exception as exc:
             if isinstance(exc, httpx.TimeoutException):
                 reason = "Ollama request timed out"
@@ -303,6 +353,18 @@ Respond ONLY with valid JSON, no additional text.
                 prompt_tokens=body.get("prompt_eval_count") or 0,
                 completion_tokens=body.get("eval_count") or 0,
             )
+
+    def _prompt_too_long(self, ollama_said: str) -> LLMUnavailableError:
+        """The error for a prompt that Ollama did not read to the end."""
+        logger.error(
+            "The prompt does not fit in the model's context window",
+            context_window=self.context_window,
+            ollama_said=ollama_said,
+        )
+        return LLMUnavailableError(
+            "The conversation is too long for the language model. Start a new one, "
+            "or ask a shorter question."
+        )
 
     async def _parse_ai_response(
         self, ai_response: str, original_text: str
@@ -381,11 +443,16 @@ Respond ONLY with valid JSON, no additional text.
         """
         if not self.is_initialized and not await self.check_recovery():
             raise LLMUnavailableError(
-                "The language model is not available, so answers cannot be written."
+                "The language model is still being downloaded, so answers cannot be "
+                "written yet."
+                if self.is_downloading
+                else "The language model is not available, so answers cannot be written."
             )
 
         try:
             reply = await self._generate_response(prompt)
+        except LLMUnavailableError:
+            raise
         except Exception as e:
             # The exception text can carry the configured endpoint URL, so it
             # is logged, never returned to the caller.
@@ -402,7 +469,11 @@ Respond ONLY with valid JSON, no additional text.
         return reply
 
     async def close(self):
-        """Close the HTTP client"""
+        """Stop a download that is still running and close the HTTP client."""
+        if self._pull_task is not None:
+            self._pull_task.cancel()
+            await asyncio.gather(self._pull_task, return_exceptions=True)
+            self._pull_task = None
         if self.client:
             await self.client.aclose()
             self.client = None

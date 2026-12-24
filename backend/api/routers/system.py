@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -17,6 +18,7 @@ from backend.api.dependencies import (
     get_websocket_manager,
 )
 from backend.api.security import CurrentUser, get_current_user
+from backend.common.ocr import ocr_availability
 from backend.core.config import get_settings
 from backend.core.database import DatabaseManager
 from backend.models.responses import ComponentHealth, HealthCheckResponse
@@ -115,23 +117,55 @@ async def health_check(
             ),
         )
 
+    reranker = retrieval.reranker
+    if not reranker.is_enabled:
+        components["reranking"] = ComponentHealth(
+            status="disabled", detail="Switched off (RERANK_RESULTS=false)"
+        )
+    elif reranker.degraded_reason:
+        components["reranking"] = ComponentHealth(
+            status="degraded",
+            detail=f"Passages are not re-ranked: {reranker.degraded_reason}",
+        )
+    else:
+        components["reranking"] = ComponentHealth(
+            status="starting" if retrieval.models_loading else "ok"
+        )
+
     if db_ok:
         index = await retrieval.vector_index.get_stats()
         waiting = index["documents_waiting"]
-        components["vector_store"] = ComponentHealth(
-            status="degraded" if waiting else "ok",
-            detail=(
-                f"Search cannot find {waiting} document(s) yet, because they are "
-                "still being prepared. If this number stays the same, see the "
-                "server log."
-                if waiting
-                else f"backend={index['backend']}, chunks={index['document_count']}"
-            ),
-        )
+        if waiting:
+            reason = (
+                "preparing them failed. It is tried again automatically; the server "
+                "log has the reason"
+                if retrieval.embed_missing_failed
+                else "they are still being prepared"
+            )
+            components["vector_store"] = ComponentHealth(
+                status="degraded",
+                detail=f"Search cannot find {waiting} document(s) yet, because {reason}.",
+            )
+        else:
+            components["vector_store"] = ComponentHealth(
+                status="ok",
+                detail=f"backend={index['backend']}, chunks={index['document_count']}",
+            )
     else:
         components["vector_store"] = ComponentHealth(
             status="unavailable", detail="Kept in the database, which is unavailable"
         )
+
+    # In a thread: the first call starts the tesseract program.
+    ocr_works, ocr_detail = await asyncio.to_thread(ocr_availability)
+    if not settings.enable_ocr:
+        ocr_status = "disabled"
+    elif ocr_works:
+        ocr_status = "ok"
+    else:
+        ocr_status = "degraded"
+        ocr_detail = f"Scans and images cannot be read: {ocr_detail}"
+    components["ocr"] = ComponentHealth(status=ocr_status, detail=ocr_detail)
 
     # Asks Ollama now, unless it was asked a few seconds ago.
     if await processor.llm_service.check_recovery():
@@ -141,7 +175,8 @@ async def health_check(
         )
     else:
         components["llm"] = ComponentHealth(
-            status="degraded",
+            # Like a search model that is still loading, a download ends by itself.
+            status="starting" if processor.llm_service.is_downloading else "degraded",
             detail=(
                 f"{processor.llm_service.degraded_reason}. Documents can be searched, "
                 "but answers and generated summaries are unavailable."

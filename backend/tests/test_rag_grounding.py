@@ -7,22 +7,29 @@ assembly, and the honesty signals attached to every response.
 
 from __future__ import annotations
 
+import asyncio
+import random
+import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from backend.common.helpers import extract_text_from_file
+from backend.models.chat_models import MAX_QUERY_LENGTH
 from backend.services.embedding_service import (
     EmbeddingModelUnavailable,
     EmbeddingService,
 )
+from backend.services.guardrail_service import GuardrailService
 from backend.services.local_llm_service import LLMReply
 from backend.services.retrieval_service import (
     RetrievalService,
     _rank_hybrid,
     _tokenise,
 )
+from backend.services.token_estimate import estimate_tokens
 from backend.services.vector_index import SearchResult
 
 
@@ -43,27 +50,34 @@ class TestContextAssembly:
         )
 
     def test_each_chunk_is_labelled_with_its_source(self):
-        service = RetrievalService(None)
-        context = service._combine_context([self._result("Revenue rose.", page=2)], 4000)
-        assert "[Source 1: report.pdf, page 2]" in context
-        assert "Revenue rose." in context
+        (part,) = RetrievalService._context_parts(
+            [self._result("Revenue rose.", page=2)], 4000
+        )
+        assert part == "[Source 1: report.pdf, page 2]\nRevenue rose."
 
     def test_context_respects_the_length_budget(self):
-        """An overlong context silently truncates the prompt at the model."""
-        service = RetrievalService(None)
         results = [self._result("x" * 500) for _ in range(20)]
-        context = service._combine_context(results, max_length=1000)
-        assert len(context) <= 1200  # budget plus per-chunk headers
+        parts = RetrievalService._context_parts(results, max_length=1000)
+        assert len("\n\n".join(parts)) <= 1000 + len("...")
+
+    @pytest.mark.parametrize("max_tokens", [40, 200, 500, 1000, 2000])
+    def test_context_respects_the_token_budget(self, max_tokens):
+        """The best matches stay, and the last one that fits is shortened."""
+        results = [self._result(f"{n} " + "1 2 3 4 " * 60) for n in range(5)]
+        parts = RetrievalService._context_parts(results, 10_000, max_tokens)
+
+        assert estimate_tokens("\n\n".join(parts)) <= max_tokens
+        assert len(parts) == {40: 0, 200: 1, 500: 1, 1000: 2, 2000: 4}[max_tokens]
+        assert all(f"\n{n} 1 2" in part for n, part in enumerate(parts))
 
     def test_no_results_produce_empty_context(self):
-        assert RetrievalService(None)._combine_context([], 4000) == ""
+        assert RetrievalService._context_parts([], 4000) == []
 
     def test_sources_are_numbered_so_an_answer_can_reference_them(self):
-        service = RetrievalService(None)
-        context = service._combine_context(
+        first, second = RetrievalService._context_parts(
             [self._result("First."), self._result("Second.")], 4000
         )
-        assert "[Source 1:" in context and "[Source 2:" in context
+        assert first.startswith("[Source 1:") and second.startswith("[Source 2:")
 
 
 class TestLexicalFallback:
@@ -204,6 +218,54 @@ class TestHybridRanking:
                 )
                 assert found.results[0].document_id == number
 
+    async def test_ranking_for_a_long_query_does_not_stop_other_requests(
+        self, open_library, monkeypatch
+    ):
+        """The longest query, the most passages, each as long as CHUNK_SIZE allows."""
+        rng = random.Random(1)
+        words = ["".join(rng.choices("abcdefghij", k=5)) for _ in range(3000)]
+        query = " ".join(rng.choices(words, k=2000))[:MAX_QUERY_LENGTH]
+        passages = [
+            self._result(f"c{n}", " ".join(rng.choices(words, k=1300)), 0.5)
+            for n in range(50 * 4)
+        ]
+        async with open_library(model="test-model") as library:
+            search = AsyncMock(return_value=passages)
+            monkeypatch.setattr(library.index, "search", search)
+
+            longest, stop = 0.0, asyncio.Event()
+
+            async def other_requests():
+                nonlocal longest
+                while not stop.is_set():
+                    began = time.perf_counter()
+                    await asyncio.sleep(0.001)
+                    longest = max(longest, time.perf_counter() - began)
+
+            watcher = asyncio.create_task(other_requests())
+            await asyncio.sleep(0.01)
+            found = await library.retrieval.retrieve(query, owner_id="owner", top_k=50)
+            stop.set()
+            await watcher
+
+        assert len(found.results) == 50
+        assert longest < 0.25, f"nothing else ran for {longest:.2f} s"
+
+    def test_a_search_query_has_the_length_limit_of_a_chat_message(
+        self, client, admin_headers
+    ):
+        def status_and_error(query):
+            response = client.post(
+                "/api/search", headers=admin_headers, json={"query": query}
+            )
+            return response.status_code, response.json()
+
+        assert GuardrailService().max_input_length == MAX_QUERY_LENGTH
+        assert status_and_error("x" * MAX_QUERY_LENGTH)[0] == 200
+        status, body = status_and_error("x" * (MAX_QUERY_LENGTH + 1))
+        assert status == 422
+        assert "at most 10000 characters" in str(body)
+
     def test_identifiers_survive_tokenisation(self):
         """Splitting on '-' would make INV-2025-1001 match any invoice."""
         assert "inv-2025-1001" in _tokenise("Invoice INV-2025-1001 issued")
@@ -262,7 +324,10 @@ class TestChatGrounding:
 
             async def retrieve(self, **_):
                 return SimpleNamespace(
-                    results=[hit], context_results=[hit], combined_context="ctx"
+                    results=[hit],
+                    context_results=[hit],
+                    combined_context="ctx",
+                    documents_waiting=0,
                 )
 
         class Memory:
@@ -272,11 +337,14 @@ class TestChatGrounding:
                 return []
 
         class Prompts:
+            SYSTEM_PROMPT = ""
+
             def build_chat_messages(self, **_):
                 return [{"role": "user", "content": "q"}]
 
         class DeadLLM:
             settings = SimpleNamespace(ollama_model="llama3.2:3b")
+            prompt_tokens = 7000
 
             async def generate_chat_response(self, _prompt):
                 raise LLMUnavailableError("The language model is unavailable.")
@@ -315,7 +383,10 @@ class TestChatGrounding:
 
             async def retrieve(self, **_):
                 return SimpleNamespace(
-                    results=[], context_results=[], combined_context=""
+                    results=[],
+                    context_results=[],
+                    combined_context="",
+                    documents_waiting=0,
                 )
 
         class Memory:
@@ -325,11 +396,14 @@ class TestChatGrounding:
                 return []
 
         class Prompts:
+            SYSTEM_PROMPT = ""
+
             def build_chat_messages(self, **_):
                 return [{"role": "user", "content": "q"}]
 
         class LeakyLLM:
             settings = SimpleNamespace(ollama_model="llama3.2:3b")
+            prompt_tokens = 7000
 
             async def generate_chat_response(self, _prompt):
                 raise LLMUnavailableError(
@@ -354,8 +428,6 @@ class TestChatGrounding:
     @staticmethod
     def _chat_service():
         """Real memory and prompts around a recording retriever and model."""
-        from unittest.mock import AsyncMock
-
         from backend.services.chat_service import ChatService
 
         service = ChatService(
@@ -363,12 +435,16 @@ class TestChatGrounding:
                 embeddings_are_real=True,
                 retrieve=AsyncMock(
                     return_value=SimpleNamespace(
-                        results=[], context_results=[], combined_context=""
+                        results=[],
+                        context_results=[],
+                        combined_context="",
+                        documents_waiting=0,
                     )
                 ),
             ),
             llm_service=SimpleNamespace(
                 settings=SimpleNamespace(ollama_model="llama3.2:3b"),
+                prompt_tokens=7000,
                 generate_chat_response=AsyncMock(return_value=LLMReply("First answer.")),
             ),
         )
@@ -389,8 +465,6 @@ class TestChatGrounding:
     @pytest.mark.asyncio
     async def test_a_late_answer_cannot_land_inside_the_next_turn(self):
         """After leaving the page mid-answer, the old answer must not join the new question."""
-        import asyncio
-
         service = self._chat_service()
         first_started, release_first = asyncio.Event(), asyncio.Event()
 
@@ -424,8 +498,6 @@ class TestChatGrounding:
     @pytest.mark.asyncio
     async def test_clearing_waits_for_the_answer_being_written(self):
         """Otherwise the answer arrives after the clear and is all that is left."""
-        import asyncio
-
         service = self._chat_service()
         started, release = asyncio.Event(), asyncio.Event()
 
@@ -472,6 +544,7 @@ class TestChatGrounding:
             results=[given, left_out],
             context_results=[given],
             combined_context=given.content,
+            documents_waiting=0,
         )
 
         answer = await service.chat("When does the lease end?", session_id="s")

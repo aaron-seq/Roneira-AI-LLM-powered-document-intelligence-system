@@ -14,6 +14,7 @@ from backend.api.dependencies import (
     get_guardrail_service,
 )
 from backend.api.security import CurrentUser, get_current_user
+from backend.core.models import DocumentStatus
 from backend.models.chat_models import (
     ChatMessageModel,
     ChatRequest,
@@ -37,6 +38,32 @@ from backend.utils.exceptions import AppError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _require_searchable(
+    document_id: str, user: CurrentUser, repository: DocumentRepository
+) -> None:
+    """Refuse a question about a document that cannot answer it.
+
+    "Nothing found" would be wrong, because nothing was searched. A document of
+    someone else is answered like one that does not exist.
+    """
+    document = await repository.get(document_id, owner_id=user.user_id, with_text=False)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document not found: {document_id}",
+        )
+    if document.status != DocumentStatus.COMPLETED:
+        failed = document.status == DocumentStatus.FAILED
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{document.filename} cannot be searched"
+                f"{', because processing it failed' if failed else ' yet'}. "
+                f"Its status is '{document.status.value}'."
+            ),
+        )
 
 
 @router.post(
@@ -65,6 +92,8 @@ async def chat_completion(
                 detail=f"Input validation failed: {validation.details}",
             )
 
+    if request.document_id:
+        await _require_searchable(request.document_id, user, repository)
     allowed_ids = await repository.owned_document_ids(user.user_id)
 
     try:
@@ -95,6 +124,7 @@ async def chat_completion(
         grounded=bool(response.usage.get("grounded")),
         answer_truncated=bool(response.usage.get("answer_truncated")),
         embeddings_are_real=bool(response.usage.get("embeddings_are_real")),
+        documents_waiting=response.usage.get("documents_waiting", 0),
     )
 
 
@@ -111,10 +141,12 @@ async def semantic_search(
     repository: DocumentRepository = Depends(get_document_repository),
 ) -> SearchResponse:
     """Search indexed chunks and return them with their citation metadata."""
+    if request.document_id:
+        await _require_searchable(request.document_id, user, repository)
     allowed_ids = await repository.owned_document_ids(user.user_id)
 
     try:
-        results = await chat_service.search_documents(
+        found = await chat_service.search_documents(
             query=request.query,
             top_k=request.top_k,
             min_score=request.min_score,
@@ -133,9 +165,10 @@ async def semantic_search(
 
     return SearchResponse(
         query=request.query,
-        results=[SearchResult.model_validate(r) for r in results],
-        total_results=len(results),
+        results=[SearchResult.model_validate(r.to_dict()) for r in found.results],
+        total_results=len(found.results),
         embeddings_are_real=chat_service.retrieval.embeddings_are_real,
+        documents_waiting=found.documents_waiting,
     )
 
 
