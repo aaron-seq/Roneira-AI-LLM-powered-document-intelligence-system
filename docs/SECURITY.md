@@ -129,6 +129,6 @@ advisories with the reason for each, so a local run can show more.
 
 Please **do not** open a public issue, and keep the details out of pull requests.
 
-This repository has no private reporting channel yet. [Issue #56](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/56)
+This repository has no private reporting channel yet. [Issue #56](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/56)
 tracks that. Until there is one, use a private contact method you already have, or open an issue that says only that
 you want to report a security problem.

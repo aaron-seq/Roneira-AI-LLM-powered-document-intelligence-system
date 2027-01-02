@@ -8,7 +8,7 @@
 
 For people who want to check what a document says, and developers who want a small, readable RAG app.
 
-[![CI](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/actions/workflows/ci.yml/badge.svg)](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/actions/workflows/ci.yml)
+[![CI](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/actions/workflows/ci.yml/badge.svg)](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11 to 3.13](https://img.shields.io/badge/python-3.11%20to%203.13-blue.svg)
 
@@ -37,7 +37,7 @@ You need Python 3.11 to 3.13 and Node.js 22.12 or newer.
 **1. Install**
 
 ```bash
-git clone https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system.git roneira
+git clone https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system.git roneira
 cd roneira
 python3 -m venv .venv
 source .venv/bin/activate
@@ -296,7 +296,7 @@ scripts/      Load samples, measure search quality
 
 ## Roadmap and contributing
 
-The [roadmap](docs/product/PRD.md#7-roadmap) and [open issues](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues)
+The [roadmap](docs/product/PRD.md#7-roadmap) and [open issues](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues)
 show what is next. [Feature decisions](docs/product/PRD.md#6-feature-decisions) say what was turned down, and why.
 
 New here? Read [CONTRIBUTING.md](CONTRIBUTING.md) and pick one of the [good first tasks](CONTRIBUTING.md#good-first-tasks).
@@ -305,9 +305,9 @@ To report a security problem, [read this first](docs/SECURITY.md#reporting-a-vul
 <details>
 <summary>Contributors and star history</summary>
 
-[![Contributors](https://contrib.rocks/image?repo=aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system)](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/graphs/contributors)
+[![Contributors](https://contrib.rocks/image?repo=Roneira/Roneira-AI-LLM-powered-document-intelligence-system)](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/graphs/contributors)
 
-[![Star history chart](https://api.star-history.com/svg?repos=aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system&type=Date)](https://star-history.com/#aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system&Date)
+[![Star history chart](https://api.star-history.com/svg?repos=Roneira/Roneira-AI-LLM-powered-document-intelligence-system&type=Date)](https://star-history.com/#Roneira/Roneira-AI-LLM-powered-document-intelligence-system&Date)
 
 </details>
 

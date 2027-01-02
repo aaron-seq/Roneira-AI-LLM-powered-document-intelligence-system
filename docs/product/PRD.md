@@ -42,8 +42,8 @@ their account. **Assumption** means we have no direct evidence. All sources were
 | Among developers who use or develop AI agents, 51.1% used Ollama (n = 3,758) and 19.7% used ChromaDB (n = 3,398) | Reported | [Stack Overflow 2025, AI](https://survey.stackoverflow.co/2025/ai). A small subgroup. The 2026 lists we opened omit both tools |
 | Page-level citations can break in mature tools too | Reported | [Open WebUI #35108](https://github.com/open-webui/open-webui/issues/35108), one report, now closed |
 | Some self-hosted users ask for single sign-on | Reported | [AnythingLLM #7306](https://github.com/Mintplex-Labs/anything-llm/issues/7306), one open request. It says nothing about Roneira |
-| Outside interest in this repo is small: 2 stars, 3 forks, no issues from outside accounts, 5 pull requests from 2 outside accounts | Observed | [Repository](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system). Pull requests show contributor interest, not use |
-| On the sample set, the right document comes first for 69% of questions and in the top three for 92% (MRR 0.814) | Observed | [Architecture](../ARCHITECTURE.md#measured). 13 questions by the author, aimed at 5 of the 22 synthetic files; measured by CI on 2026-12-24 with all models. [PR #41](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/41) had reported 77%, 100% and 0.859 with older indexing code |
+| Outside interest in this repo is small: 2 stars, 3 forks, no issues from outside accounts, 5 pull requests from 2 outside accounts | Observed | [Repository](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system). Pull requests show contributor interest, not use |
+| On the sample set, the right document comes first for 69% of questions and in the top three for 92% (MRR 0.814) | Observed | [Architecture](../ARCHITECTURE.md#measured). 13 questions by the author, aimed at 5 of the 22 synthetic files; measured by CI on 2026-12-24 with all models. [PR #41](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/pull/41) had reported 77%, 100% and 0.859 with older indexing code |
 
 | Assumption | How to test it |
 |---|---|
@@ -131,11 +131,11 @@ issues, except where marked "proposed here". [#92] and [#93] are already closed 
 
 These are the GitHub milestones. There are no dates.
 
-- **[M1](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/1),
+- **[M1](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/milestone/1),
   "New users can boot, configure, and run Roneira reliably".** Built, in [pull request 100].
-- **[M2](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/2),
+- **[M2](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/milestone/2),
   "Users can upload, inspect, search, chat, and delete documents accurately".** Built, in the same pull request.
-- **[M3](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/milestone/3),
+- **[M3](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/milestone/3),
   "Operators and maintainers have accurate observability, clean research tools, and CI hygiene".** Built, except a private
   channel for security reports ([#56]), which only the owner can switch on.
 - **Next, proposed:** the owner's answers in section 8, then the five-person test in section 2.
@@ -151,7 +151,7 @@ The project collects no usage data, so each measure is something a person can ru
 | Each cited page contains the cited passage | Ask the sample questions, open every citation, count the misses | Not recorded |
 | The app says when the model is down | Stop Ollama during a session. Health shows degraded and no answer is marked grounded | Done on 2026-12-24 with a real model |
 | Retrieval does not get worse | Rerun `scripts/eval_retrieval.py` before and after a ranking change | [Architecture](../ARCHITECTURE.md#measured) has the figures, and CI prints them for every pull request |
-| Every "in code" row in section 5 passes its tests | A green CI run on `main` | See the [CI runs](https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/actions/workflows/ci.yml?query=branch%3Amain) |
+| Every "in code" row in section 5 passes its tests | A green CI run on `main` | See the [CI runs](https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/actions/workflows/ci.yml?query=branch%3Amain) |
 | People outside the project use it | Count issues from outside accounts that describe real use | None |
 
 **Questions for the owner**
@@ -165,44 +165,44 @@ The project collects no usage data, so each measure is something a person can ru
 6. The WebSocket in [#75] works, but the web app asks for the status repeatedly instead. Keep it for other clients, or remove it?
 7. Will you run the five-person test in section 2 before any "Later" work starts?
 
-[pull request 100]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/pull/100
-[#46]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/46
-[#49]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/49
-[#50]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/50
-[#56]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/56
-[#58]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/58
-[#59]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/59
-[#60]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/60
-[#61]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/61
-[#62]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/62
-[#63]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/63
-[#64]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/64
-[#65]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/65
-[#70]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/70
-[#71]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/71
-[#72]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/72
-[#73]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/73
-[#74]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/74
-[#75]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/75
-[#76]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/76
-[#77]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/77
-[#78]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/78
-[#79]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/79
-[#80]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/80
-[#81]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/81
-[#82]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/82
-[#83]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/83
-[#84]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/84
-[#85]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/85
-[#86]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/86
-[#87]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/87
-[#88]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/88
-[#89]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/89
-[#90]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/90
-[#91]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/91
-[#92]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/92
-[#93]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/93
-[#95]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/95
-[#96]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/96
-[#97]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/97
-[#99]: https://github.com/aaron-seq/Roneira-AI-LLM-powered-document-intelligence-system/issues/99
+[pull request 100]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/pull/100
+[#46]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/46
+[#49]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/49
+[#50]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/50
+[#56]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/56
+[#58]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/58
+[#59]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/59
+[#60]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/60
+[#61]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/61
+[#62]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/62
+[#63]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/63
+[#64]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/64
+[#65]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/65
+[#70]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/70
+[#71]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/71
+[#72]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/72
+[#73]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/73
+[#74]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/74
+[#75]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/75
+[#76]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/76
+[#77]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/77
+[#78]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/78
+[#79]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/79
+[#80]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/80
+[#81]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/81
+[#82]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/82
+[#83]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/83
+[#84]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/84
+[#85]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/85
+[#86]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/86
+[#87]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/87
+[#88]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/88
+[#89]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/89
+[#90]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/90
+[#91]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/91
+[#92]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/92
+[#93]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/93
+[#95]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/95
+[#96]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/96
+[#97]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/97
+[#99]: https://github.com/Roneira/Roneira-AI-LLM-powered-document-intelligence-system/issues/99
